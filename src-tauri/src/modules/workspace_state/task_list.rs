@@ -9,6 +9,7 @@ pub const MAX_NOTE: usize = 240;
 pub const MAX_RUNS: usize = 8;
 pub const MAX_PER_MINUTE: usize = 30;
 pub const RATE_WINDOW_MS: u64 = 60_000;
+const MAX_FORGOTTEN: usize = 100;
 const MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +94,8 @@ pub struct Task {
     pub person_revision: u64,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_run: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,6 +103,8 @@ pub struct Task {
 pub struct TaskList {
     pub next_id: u32,
     pub tasks: Vec<Task>,
+    #[serde(default)]
+    pub forgotten: Vec<String>,
 }
 
 impl Default for TaskList {
@@ -110,7 +115,7 @@ impl Default for TaskList {
 
 impl TaskList {
     pub fn new() -> Self {
-        Self { next_id: 1, tasks: Vec::new() }
+        Self { next_id: 1, tasks: Vec::new(), forgotten: Vec::new() }
     }
 
     pub fn task(&self, id: u32) -> Option<&Task> {
@@ -295,19 +300,55 @@ fn next_id(list: &mut TaskList) -> u32 {
     id
 }
 
-fn record_run(task: &mut Task, run: &str) {
-    if run.is_empty() || task.runs.iter().any(|existing| existing == run) {
-        return;
+fn remember_forgotten(list: &mut TaskList, ids: &[String]) {
+    for id in ids {
+        if id.is_empty() {
+            continue;
+        }
+        list.forgotten.retain(|existing| existing != id);
+        list.forgotten.push(id.clone());
     }
-    task.runs.push(run.to_owned());
-    if task.runs.len() > MAX_RUNS {
-        let drop = task.runs.len() - MAX_RUNS;
-        task.runs.drain(..drop);
+    if list.forgotten.len() > MAX_FORGOTTEN {
+        let drop = list.forgotten.len() - MAX_FORGOTTEN;
+        list.forgotten.drain(..drop);
     }
 }
 
-fn trim_closed(tasks: &mut Vec<Task>) {
-    let closed: Vec<(u64, u32)> = tasks
+fn record_run(task: &mut Task, run: &str) -> Vec<String> {
+    let mut dropped = Vec::new();
+    if run.is_empty() || task.runs.iter().any(|existing| existing == run) {
+        return dropped;
+    }
+    task.runs.push(run.to_owned());
+    while task.runs.len() > MAX_RUNS {
+        dropped.push(task.runs.remove(0));
+    }
+    dropped
+}
+
+/// A start makes its run the newest, also when it was known before, and
+/// clears a reported-done mark.
+fn start_run(task: &mut Task, run: &str) -> Vec<String> {
+    let mut dropped = Vec::new();
+    if run.is_empty() {
+        return dropped;
+    }
+    task.runs.retain(|existing| existing != run);
+    task.runs.push(run.to_owned());
+    while task.runs.len() > MAX_RUNS {
+        dropped.push(task.runs.remove(0));
+    }
+    task.reported_run = None;
+    dropped
+}
+
+fn is_newest_run(task: &Task, run: &str) -> bool {
+    task.runs.last().is_some_and(|newest| newest == run)
+}
+
+fn trim_closed(list: &mut TaskList) {
+    let mut closed: Vec<(u64, u32)> = list
+        .tasks
         .iter()
         .filter(|task| task.status.is_closed())
         .map(|task| (task.updated_at, task.id))
@@ -315,14 +356,20 @@ fn trim_closed(tasks: &mut Vec<Task>) {
     if closed.len() <= MAX_CLOSED {
         return;
     }
-    let mut order = closed;
-    order.sort_unstable();
-    let drop: Vec<u32> = order
-        .into_iter()
-        .take(tasks.iter().filter(|task| task.status.is_closed()).count() - MAX_CLOSED)
-        .map(|(_, id)| id)
+    closed.sort_unstable();
+    let drop_ids: Vec<u32> = closed[..closed.len() - MAX_CLOSED]
+        .iter()
+        .map(|(_, id)| *id)
         .collect();
-    tasks.retain(|task| !task.status.is_closed() || !drop.contains(&task.id));
+    let mut forgotten = Vec::new();
+    for task in &list.tasks {
+        if task.status.is_closed() && drop_ids.contains(&task.id) {
+            forgotten.extend(task.runs.iter().cloned());
+        }
+    }
+    list.tasks
+        .retain(|task| !task.status.is_closed() || !drop_ids.contains(&task.id));
+    remember_forgotten(list, &forgotten);
 }
 
 fn lookup(list: &TaskList, id: u32) -> Result<usize, TaskError> {
@@ -355,6 +402,7 @@ pub fn create(
         person_revision: 0,
         created_at: now,
         updated_at: now,
+        reported_run: None,
     };
     list.tasks.push(task.clone());
     Ok(task)
@@ -416,7 +464,7 @@ pub fn person_update(
         return Ok(Update { task: old, changed: false });
     };
     list.tasks[index] = task.clone();
-    trim_closed(&mut list.tasks);
+    trim_closed(list);
     Ok(Update { task, changed: true })
 }
 
@@ -454,7 +502,7 @@ pub fn agent_update(
         return Ok(Update { task: old, changed: false });
     };
     list.tasks[index] = task.clone();
-    trim_closed(&mut list.tasks);
+    trim_closed(list);
     Ok(Update { task, changed: true })
 }
 
@@ -474,13 +522,26 @@ pub fn worker_event(
     }
     let mut task = old.clone();
     let mut explicit_note: Option<String> = None;
+    let dropped: Vec<String>;
+    let unchanged = |task: Task| Ok(Update { task, changed: false });
     match event {
-        WorkerEvent::Started { run } | WorkerEvent::Progress { run } => {
-            record_run(&mut task, &run);
+        WorkerEvent::Started { run } => {
+            dropped = start_run(&mut task, &run);
+            task.status = Status::InProgress;
+        }
+        WorkerEvent::Progress { run } => {
+            if !is_newest_run(&task, &run) {
+                return unchanged(old);
+            }
+            dropped = record_run(&mut task, &run);
             task.status = Status::InProgress;
         }
         WorkerEvent::ReportedDone { run } => {
-            record_run(&mut task, &run);
+            if !is_newest_run(&task, &run) {
+                return unchanged(old);
+            }
+            dropped = record_run(&mut task, &run);
+            task.reported_run = Some(run);
             if coordinator_live {
                 task.status = Status::Waiting;
                 explicit_note = Some("Reported, coordinator checks it".to_owned());
@@ -489,19 +550,28 @@ pub fn worker_event(
             }
         }
         WorkerEvent::Failed { run, reason } => {
-            record_run(&mut task, &run);
+            if !is_newest_run(&task, &run) {
+                return unchanged(old);
+            }
+            dropped = record_run(&mut task, &run);
             let note = clean_note_or(reason.as_deref(), "Failed");
             task.status = if coordinator_live { Status::Waiting } else { Status::NeedsYou };
             explicit_note = Some(note);
         }
         WorkerEvent::Ended { run, reason } => {
-            record_run(&mut task, &run);
+            if !is_newest_run(&task, &run) || task.reported_run.as_deref() == Some(run.as_str()) {
+                return unchanged(old);
+            }
+            dropped = record_run(&mut task, &run);
             let note = clean_note_or(reason.as_deref(), "Result unknown");
             task.status = if coordinator_live { Status::Waiting } else { Status::NeedsYou };
             explicit_note = Some(note);
         }
         WorkerEvent::Stopped { run } => {
-            record_run(&mut task, &run);
+            if !is_newest_run(&task, &run) {
+                return unchanged(old);
+            }
+            dropped = record_run(&mut task, &run);
             task.status = Status::Waiting;
             explicit_note = Some("Stopped".to_owned());
         }
@@ -515,9 +585,31 @@ pub fn worker_event(
     task.set_by = SetBy::Terax;
     task.revision = old.revision.saturating_add(1);
     task.updated_at = now;
+    if !dropped.is_empty() {
+        remember_forgotten(list, &dropped);
+    }
     list.tasks[index] = task.clone();
-    trim_closed(&mut list.tasks);
+    trim_closed(list);
     Ok(Update { task, changed: true })
+}
+
+/// Clears the closed tasks, keeping their run ids so import cannot bring
+/// them back. Returns the closed tasks removed.
+pub fn clear_closed(list: &mut TaskList) -> usize {
+    let mut forgotten = Vec::new();
+    let mut cleared = 0;
+    for task in &list.tasks {
+        if task.status.is_closed() {
+            cleared += 1;
+            forgotten.extend(task.runs.iter().cloned());
+        }
+    }
+    if cleared == 0 {
+        return 0;
+    }
+    list.tasks.retain(|task| !task.status.is_closed());
+    remember_forgotten(list, &forgotten);
+    cleared
 }
 
 /// The coordinator ended: its own tasks without a worker wait for the person.
@@ -562,6 +654,7 @@ pub fn import_runs(list: &mut TaskList, records: &[RunRecord], now: u64) -> usiz
         .tasks
         .iter()
         .flat_map(|task| task.runs.iter().cloned())
+        .chain(list.forgotten.iter().cloned())
         .collect();
     let mut added = 0;
     for record in records {
@@ -589,11 +682,12 @@ pub fn import_runs(list: &mut TaskList, records: &[RunRecord], now: u64) -> usiz
             person_revision: 0,
             created_at: at,
             updated_at: at,
+            reported_run: None,
         });
         added += 1;
     }
     if added > 0 {
-        trim_closed(&mut list.tasks);
+        trim_closed(list);
     }
     added
 }
@@ -607,8 +701,13 @@ pub fn tasklist_path(workspace: &Path, space: &str, root: &str) -> Result<PathBu
 /// new one is written.
 pub fn load(path: &Path) -> TaskList {
     use std::io::Read;
-    let Ok(file) = std::fs::File::open(path) else {
-        return TaskList::new();
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return TaskList::new(),
+        Err(_) => {
+            quarantine(path);
+            return TaskList::new();
+        }
     };
     let mut bytes = Vec::new();
     let read_ok = file
@@ -906,6 +1005,7 @@ mod tests {
     fn table_c_worker_done_waits_for_a_live_coordinator() {
         let mut list = TaskList::new();
         let task = create(&mut list, "Build backend", "", 10).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "run-1".into() }, true, 15).unwrap();
         let update = worker_event(
             &mut list,
             task.id,
@@ -918,6 +1018,7 @@ mod tests {
         assert_eq!(update.task.note, "Reported, coordinator checks it");
 
         let other = create(&mut list, "Second", "", 30).unwrap();
+        worker_event(&mut list, other.id, WorkerEvent::Started { run: "run-2".into() }, false, 35).unwrap();
         let update = worker_event(
             &mut list,
             other.id,
@@ -933,6 +1034,7 @@ mod tests {
     fn table_c_worker_failed_or_ended_with_and_without_a_coordinator() {
         let mut list = TaskList::new();
         let task = create(&mut list, "Build backend", "", 10).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "run-1".into() }, true, 15).unwrap();
         let update = worker_event(
             &mut list,
             task.id,
@@ -945,6 +1047,7 @@ mod tests {
         assert_eq!(update.task.note, "Tests failed");
 
         let second = create(&mut list, "Second", "", 30).unwrap();
+        worker_event(&mut list, second.id, WorkerEvent::Started { run: "run-2".into() }, true, 35).unwrap();
         let update = worker_event(
             &mut list,
             second.id,
@@ -957,6 +1060,7 @@ mod tests {
         assert_eq!(update.task.note, "Result unknown");
 
         let third = create(&mut list, "Third", "", 50).unwrap();
+        worker_event(&mut list, third.id, WorkerEvent::Started { run: "run-3".into() }, false, 55).unwrap();
         let update = worker_event(
             &mut list,
             third.id,
@@ -969,6 +1073,7 @@ mod tests {
         assert_eq!(update.task.note, "Failed");
 
         let fourth = create(&mut list, "Fourth", "", 70).unwrap();
+        worker_event(&mut list, fourth.id, WorkerEvent::Started { run: "run-4".into() }, false, 75).unwrap();
         let update = worker_event(
             &mut list,
             fourth.id,
@@ -985,6 +1090,7 @@ mod tests {
     fn table_c_worker_stopped_leaves_a_canceled_task_alone() {
         let mut list = TaskList::new();
         let task = create(&mut list, "Build backend", "", 10).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "run-1".into() }, true, 15).unwrap();
         let update = worker_event(
             &mut list,
             task.id,
@@ -997,6 +1103,8 @@ mod tests {
         assert_eq!(update.task.note, "Stopped");
 
         let task = create(&mut list, "Second", "", 30).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "run-2".into() }, true, 35).unwrap();
+        let task = list.task(task.id).unwrap().clone();
         let canceled = person_update(
             &mut list,
             task.id,
@@ -1296,5 +1404,312 @@ mod tests {
         // The panes keep their own tally.
         let mut other = Rate::default();
         assert!(other.allow(1000));
+    }
+
+    #[test]
+    fn older_run_events_do_not_move_a_task_with_a_newer_run() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Build backend", "", 10).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "A".into() }, true, 20).unwrap();
+        let b = worker_event(&mut list, task.id, WorkerEvent::Started { run: "B".into() }, true, 30).unwrap();
+        assert_eq!(b.task.runs, vec!["A", "B"]);
+        let baseline = b.task.clone();
+        let events = [
+            WorkerEvent::ReportedDone { run: "A".into() },
+            WorkerEvent::Failed { run: "A".into(), reason: Some("old failed".into()) },
+            WorkerEvent::Ended { run: "A".into(), reason: None },
+            WorkerEvent::Stopped { run: "A".into() },
+            WorkerEvent::Progress { run: "A".into() },
+        ];
+        for (i, event) in events.into_iter().enumerate() {
+            let update = worker_event(&mut list, task.id, event, true, 40 + i as u64).unwrap();
+            assert!(!update.changed, "old run event {i} changed the task");
+            assert_eq!(update.task, baseline);
+        }
+        let done = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::ReportedDone { run: "B".into() },
+            true,
+            60,
+        )
+        .unwrap();
+        assert!(done.changed);
+        assert_eq!(done.task.status, Status::Waiting);
+        assert_eq!(done.task.note, "Reported, coordinator checks it");
+    }
+
+    #[test]
+    fn started_makes_a_known_run_the_newest_again() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Build backend", "", 10).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "A".into() }, true, 20).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "B".into() }, true, 30).unwrap();
+        let again = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Started { run: "A".into() },
+            true,
+            40,
+        )
+        .unwrap();
+        assert!(again.changed);
+        assert_eq!(again.task.runs, vec!["B", "A"]);
+        assert_eq!(again.task.status, Status::InProgress);
+        let done = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::ReportedDone { run: "A".into() },
+            true,
+            50,
+        )
+        .unwrap();
+        assert_eq!(done.task.status, Status::Waiting);
+
+        // A new start of the same run clears the reported marker.
+        let restarted = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Started { run: "A".into() },
+            true,
+            60,
+        )
+        .unwrap();
+        assert_eq!(restarted.task.status, Status::InProgress);
+        let ended = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Ended { run: "A".into(), reason: None },
+            true,
+            70,
+        )
+        .unwrap();
+        assert!(ended.changed);
+        assert_eq!(ended.task.status, Status::Waiting);
+        assert_eq!(ended.task.note, "Result unknown");
+    }
+
+    #[test]
+    fn ended_after_reported_done_changes_nothing() {
+        let mut list = TaskList::new();
+        let task = create(&mut list, "With coordinator", "", 10).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "A".into() }, true, 20).unwrap();
+        let reported = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::ReportedDone { run: "A".into() },
+            true,
+            30,
+        )
+        .unwrap();
+        assert_eq!(reported.task.note, "Reported, coordinator checks it");
+        for (i, live) in [true, false].into_iter().enumerate() {
+            let ended = worker_event(
+                &mut list,
+                task.id,
+                WorkerEvent::Ended { run: "A".into(), reason: None },
+                live,
+                40 + i as u64,
+            )
+            .unwrap();
+            assert!(!ended.changed);
+            assert_eq!(ended.task.status, Status::Waiting);
+            assert_eq!(ended.task.revision, reported.task.revision);
+        }
+
+        let task = create(&mut list, "No coordinator", "", 50).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "B".into() }, false, 55).unwrap();
+        let done = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::ReportedDone { run: "B".into() },
+            false,
+            60,
+        )
+        .unwrap();
+        assert_eq!(done.task.status, Status::Done);
+        let ended = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Ended { run: "B".into(), reason: None },
+            false,
+            65,
+        )
+        .unwrap();
+        assert!(!ended.changed);
+        assert_eq!(ended.task.status, Status::Done);
+
+        let task = create(&mut list, "Moved on", "", 70).unwrap();
+        worker_event(&mut list, task.id, WorkerEvent::Started { run: "C".into() }, true, 75).unwrap();
+        let reported = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::ReportedDone { run: "C".into() },
+            true,
+            80,
+        )
+        .unwrap();
+        let moved = agent_update(
+            &mut list,
+            task.id,
+            reported.task.revision,
+            Change {
+                status: Some(Status::NeedsYou),
+                note: Some("Which file?".into()),
+                ..Change::default()
+            },
+            WorkerView::default(),
+            85,
+        )
+        .unwrap();
+        let ended = worker_event(
+            &mut list,
+            task.id,
+            WorkerEvent::Ended { run: "C".into(), reason: None },
+            true,
+            90,
+        )
+        .unwrap();
+        assert!(!ended.changed);
+        assert_eq!(ended.task.status, Status::NeedsYou);
+        assert_eq!(ended.task.note, "Which file?");
+        assert_eq!(ended.task.revision, moved.task.revision);
+    }
+
+    #[test]
+    fn forgotten_run_ids_are_kept_and_skipped_on_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasklist-test.json");
+        let mut list = TaskList::new();
+        let task = create(&mut list, "Many runs", "", 10).unwrap();
+        for i in 0..10 {
+            worker_event(
+                &mut list,
+                task.id,
+                WorkerEvent::Started { run: format!("run-{i}") },
+                true,
+                20 + i as u64,
+            )
+            .unwrap();
+        }
+        let kept = list.task(task.id).unwrap();
+        assert_eq!(kept.runs.len(), MAX_RUNS);
+        assert_eq!(kept.runs.first().map(String::as_str), Some("run-2"));
+        assert_eq!(list.forgotten, vec!["run-0", "run-1"]);
+        let records: Vec<RunRecord> = (0..10)
+            .map(|i| RunRecord {
+                run_id: format!("run-{i}"),
+                title: "Old".into(),
+                state: "done".into(),
+                at: 1,
+            })
+            .collect();
+        assert_eq!(import_runs(&mut list, &records, 500), 0);
+
+        save(&path, &list).unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["forgotten"], serde_json::json!(["run-0", "run-1"]));
+        let mut loaded = load(&path);
+        assert_eq!(loaded.forgotten, vec!["run-0", "run-1"]);
+        assert_eq!(import_runs(&mut loaded, &records, 501), 0);
+        let fresh = vec![RunRecord {
+            run_id: "run-10".into(),
+            title: "Fresh".into(),
+            state: "done".into(),
+            at: 2,
+        }];
+        assert_eq!(import_runs(&mut loaded, &fresh, 502), 1);
+
+        let mut many = TaskList::new();
+        let task = create(&mut many, "Many", "", 1).unwrap();
+        for i in 0..115 {
+            worker_event(
+                &mut many,
+                task.id,
+                WorkerEvent::Started { run: format!("r-{i:03}") },
+                true,
+                10 + i as u64,
+            )
+            .unwrap();
+        }
+        assert_eq!(many.forgotten.len(), 100);
+        assert_eq!(many.forgotten.first().map(String::as_str), Some("r-007"));
+        assert_eq!(many.forgotten.last().map(String::as_str), Some("r-106"));
+    }
+
+    #[test]
+    fn trimmed_and_cleared_closed_tasks_forget_their_runs() {
+        let mut list = TaskList::new();
+        for i in 0..55u64 {
+            let task = create(&mut list, &format!("T{i}"), "", 100 + i).unwrap();
+            worker_event(
+                &mut list,
+                task.id,
+                WorkerEvent::Started { run: format!("run-{i}") },
+                true,
+                200 + i,
+            )
+            .unwrap();
+            let revision = list.task(task.id).unwrap().revision;
+            person_update(
+                &mut list,
+                task.id,
+                revision,
+                Change { status: Some(Status::Done), ..Change::default() },
+                300 + i,
+            )
+            .unwrap();
+        }
+        assert_eq!(list.closed_count(), MAX_CLOSED);
+        assert!(list.task(1).is_none());
+        for i in 0..5 {
+            assert!(list.forgotten.contains(&format!("run-{i}")), "run-{i}");
+        }
+        let trimmed: Vec<RunRecord> = (0..5)
+            .map(|i| RunRecord {
+                run_id: format!("run-{i}"),
+                title: "Old".into(),
+                state: "done".into(),
+                at: 1,
+            })
+            .collect();
+        assert_eq!(import_runs(&mut list, &trimmed, 400), 0);
+
+        let open = create(&mut list, "Open", "", 401).unwrap();
+        let next_before = list.next_id;
+        let cleared = clear_closed(&mut list);
+        assert_eq!(cleared, MAX_CLOSED);
+        assert_eq!(list.tasks.len(), 1);
+        assert_eq!(list.tasks[0].id, open.id);
+        assert_eq!(list.next_id, next_before, "ids are not reused");
+        assert_eq!(list.closed_count(), 0);
+        assert!(list.forgotten.contains(&"run-54".to_string()));
+        let all: Vec<RunRecord> = (0..55)
+            .map(|i| RunRecord {
+                run_id: format!("run-{i}"),
+                title: "Old".into(),
+                state: "done".into(),
+                at: 1,
+            })
+            .collect();
+        assert_eq!(import_runs(&mut list, &all, 500), 0);
+        assert_eq!(clear_closed(&mut list), 0);
+    }
+
+    #[test]
+    fn only_a_missing_file_is_empty_and_an_unreadable_file_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.json");
+        let list = load(&missing);
+        assert!(list.tasks.is_empty());
+        assert!(list.forgotten.is_empty());
+        assert!(!dir.path().join("missing.json.bad").exists());
+
+        let path = dir.path().join("tasklist-dir.json");
+        std::fs::create_dir(&path).unwrap();
+        let list = load(&path);
+        assert!(list.tasks.is_empty());
+        assert!(!path.exists());
+        assert!(dir.path().join("tasklist-dir.json.bad").is_dir());
     }
 }
