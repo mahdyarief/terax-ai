@@ -55,6 +55,7 @@ const fullAccess = (): RemoteContext => ({
 let inventory: Device[] = [];
 let inventoryCalls = 0;
 let running = true;
+let https = true;
 let refuseUpdate: unknown = null;
 
 function installInvoke() {
@@ -65,7 +66,7 @@ function installInvoke() {
           return {
             running,
             viewers: 0,
-            https: true,
+            https,
             bind: "tailscale",
             port: 8443,
             urls: ["http://192.168.1.2:8443"],
@@ -106,6 +107,7 @@ beforeEach(() => {
   inventory = [];
   inventoryCalls = 0;
   running = true;
+  https = true;
   refuseUpdate = null;
   localStorage.clear();
   localStorage.setItem(
@@ -147,7 +149,10 @@ describe("RemoteSection in a browser", () => {
       device(),
     ];
     const view = render(() => <RemoteSection />);
-    const app = await view.findByRole("checkbox", { name: "Laptop app" });
+    fireEvent.click(
+      await view.findByRole("button", { name: "Access for Laptop" }),
+    );
+    const app = await view.findByRole("checkbox", { name: "Laptop App" });
     expect((app as HTMLInputElement).checked).toBe(false);
 
     fireEvent.change(app, { target: { checked: true } });
@@ -171,7 +176,7 @@ describe("RemoteSection in a browser", () => {
       }),
     );
 
-    fireEvent.click(view.getByRole("button", { name: "Revoke" }));
+    fireEvent.click(view.getByRole("button", { name: "Revoke Laptop" }));
     await vi.waitFor(() =>
       expect(harness.invoke).toHaveBeenCalledWith("remote_device_revoke", {
         id: "def456",
@@ -189,12 +194,43 @@ describe("RemoteSection in a browser", () => {
       device(),
     ];
     const view = render(() => <RemoteSection />);
-    await view.findByRole("checkbox", { name: "Laptop app" });
+    await view.findByRole("button", { name: "Access for Laptop" });
     const own = view.getByText("This device").closest("li");
     expect(own).toBeTruthy();
     expect(own?.querySelectorAll("input, button")).toHaveLength(0);
-    expect(view.queryByRole("checkbox", { name: /This browser/ })).toBeNull();
-    expect(view.queryAllByRole("button", { name: "Revoke" })).toHaveLength(1);
+    expect(own?.textContent).toContain("Full access");
+    expect(view.queryByRole("button", { name: /This browser/ })).toBeNull();
+    expect(view.queryAllByRole("button", { name: /^Revoke/ })).toHaveLength(1);
+  });
+
+  it("numbers devices with one name and keeps their access closed until asked", async () => {
+    inventory = [device(), device({ id: "xyz", spaceIds: [] })];
+    const view = render(() => <RemoteSection />);
+    const second = await view.findByRole("button", {
+      name: "Access for Laptop (2)",
+    });
+    expect(view.queryByRole("checkbox")).toBeNull();
+    expect(second.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(second);
+    fireEvent.change(
+      await view.findByRole("checkbox", { name: "Laptop (2) App" }),
+      { target: { checked: true } },
+    );
+    await vi.waitFor(() =>
+      expect(harness.invoke).toHaveBeenCalledWith(
+        "remote_device_update",
+        expect.objectContaining({ id: "xyz" }),
+      ),
+    );
+    fireEvent.click(view.getByRole("button", { name: "Revoke Laptop (2)" }));
+    expect(window.confirm).toHaveBeenCalledWith("Revoke Laptop (2)?");
+  });
+
+  it("shows HTTPS as the host reports it, not as this browser last chose it", async () => {
+    https = false;
+    const view = render(() => <RemoteSection />);
+    const row = (await view.findByText("HTTPS")).parentElement?.parentElement;
+    await vi.waitFor(() => expect(row?.textContent).toBe("HTTPSOff"));
   });
 
   it("keeps the read-only list without full access and says what is needed", async () => {
@@ -220,39 +256,27 @@ describe("RemoteSection in a browser", () => {
     const view = render(() => <RemoteSection />);
     expect(await view.findByText("Phone")).toBeTruthy();
     expect(view.getByText("Changing devices needs full access.")).toBeTruthy();
-    expect(view.queryByRole("checkbox", { name: "Laptop app" })).toBeNull();
+    expect(view.getByText(/^Can type ·/)).toBeTruthy();
+    expect(view.queryByRole("checkbox")).toBeNull();
+    expect(view.queryByRole("switch")).toBeNull();
     expect(
-      (view.getByRole("switch", { name: "Phone Type" }) as HTMLInputElement)
-        .disabled,
-    ).toBe(true);
-    expect(
-      (view.getByRole("switch", { name: "Phone Tabs" }) as HTMLInputElement)
-        .disabled,
-    ).toBe(true);
-    const deleteButton = view.getByRole("button", { name: "Delete" });
-    expect((deleteButton as HTMLButtonElement).disabled).toBe(true);
+      view.queryByRole("button", { name: /^(Access|Revoke|Delete)/ }),
+    ).toBeNull();
     expect(harness.invoke).not.toHaveBeenCalledWith("remote_devices_inventory");
   });
 
-  it("keeps listener controls disabled with the headless line and keeps pairing", async () => {
+  it("shows the listener as plain values with the headless line and keeps pairing", async () => {
     harness.context = {
       ...fullAccess(),
       session: { id: "sess", label: "remote-abc123", headless: true },
     };
     const view = render(() => <RemoteSection />);
-    expect(await view.findByText("Remote access is on")).toBeTruthy();
-    expect(
-      (view.getByRole("switch", { name: "Remote access" }) as HTMLInputElement)
-        .disabled,
-    ).toBe(true);
-    expect((view.getByLabelText("Port") as HTMLInputElement).disabled).toBe(
-      true,
-    );
-    expect(
-      (view.getByRole("switch", { name: "Use HTTPS" }) as HTMLInputElement)
-        .disabled,
-    ).toBe(true);
-    expect(view.queryByRole("button", { name: "Bind" })).toBeNull();
+    expect(await view.findByText("On · 0 viewers")).toBeTruthy();
+    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.queryByLabelText("Port")).toBeNull();
+    expect(view.queryByRole("button", { name: /^Network/ })).toBeNull();
+    expect(view.getByText("8443")).toBeTruthy();
+    expect(view.getByText("Tailscale")).toBeTruthy();
     expect(
       view.getByText("Set by the options Terax was started with."),
     ).toBeTruthy();
@@ -266,7 +290,7 @@ describe("RemoteSection in a browser", () => {
         undefined,
       ),
     );
-    expect(await view.findByText("abc")).toBeTruthy();
+    expect(await view.findByText("abc", { exact: true })).toBeTruthy();
     cleanup();
 
     harness.context = {
@@ -277,16 +301,10 @@ describe("RemoteSection in a browser", () => {
     expect(
       await desktop.findByText("Change this in the Terax window."),
     ).toBeTruthy();
-    expect(
-      (
-        desktop.getByRole("switch", {
-          name: "Remote access",
-        }) as HTMLInputElement
-      ).disabled,
-    ).toBe(true);
+    expect(desktop.queryByRole("switch")).toBeNull();
   });
 
-  it("a desktop App switch turns on Type and Tabs and Type off turns App off", async () => {
+  it("on the desktop App turns on Type and Tabs and Type off turns App off", async () => {
     harness.remote = false;
     harness.context = null;
     const target = device({
@@ -303,13 +321,16 @@ describe("RemoteSection in a browser", () => {
           urls: ["http://192.168.1.2:8443"],
         };
       }
-      if (cmd === "remote_devices_list") return [target];
+      if (cmd === "remote_devices_inventory") return [target];
       if (cmd === "remote_audit_log") return [];
       if (cmd === "remote_device_update") return null;
       return null;
     });
     const view = render(() => <RemoteSection />);
-    const app = await view.findByRole("switch", { name: "Laptop App" });
+    fireEvent.click(
+      await view.findByRole("button", { name: "Access for Laptop" }),
+    );
+    const app = await view.findByRole("checkbox", { name: "Laptop App" });
     expect(
       view.getByText(
         "App gives full control of this computer: it turns on Type and Tabs too.",
@@ -317,31 +338,28 @@ describe("RemoteSection in a browser", () => {
     ).toBeTruthy();
     fireEvent.change(app, { target: { checked: true } });
     await vi.waitFor(() =>
-      expect(harness.invoke).toHaveBeenCalledWith(
-        "remote_device_update",
-        {
-          id: "def456",
-          grant: { input: true, tabs: true, app: true },
-        },
-        undefined,
-      ),
+      expect(harness.invoke).toHaveBeenCalledWith("remote_device_update", {
+        id: "def456",
+        expectedEpoch: 4,
+        grant: { input: true, tabs: true, app: true },
+      }),
     );
 
     harness.invoke.mockClear();
     cleanup();
     target.grant = { input: true, tabs: true, app: true };
     const typed = render(() => <RemoteSection />);
-    const type = await typed.findByRole("switch", { name: "Laptop Type" });
+    fireEvent.click(
+      await typed.findByRole("button", { name: "Access for Laptop" }),
+    );
+    const type = await typed.findByRole("checkbox", { name: "Laptop Type" });
     fireEvent.change(type, { target: { checked: false } });
     await vi.waitFor(() =>
-      expect(harness.invoke).toHaveBeenCalledWith(
-        "remote_device_update",
-        {
-          id: "def456",
-          grant: { input: false, tabs: true, app: false },
-        },
-        undefined,
-      ),
+      expect(harness.invoke).toHaveBeenCalledWith("remote_device_update", {
+        id: "def456",
+        expectedEpoch: 4,
+        grant: { input: false, tabs: true, app: false },
+      }),
     );
   });
 
@@ -349,7 +367,10 @@ describe("RemoteSection in a browser", () => {
     inventory = [device()];
     refuseUpdate = new Error("device changed elsewhere");
     const view = render(() => <RemoteSection />);
-    const app = await view.findByRole("checkbox", { name: "Laptop app" });
+    fireEvent.click(
+      await view.findByRole("button", { name: "Access for Laptop" }),
+    );
+    const app = await view.findByRole("checkbox", { name: "Laptop App" });
     expect(inventoryCalls).toBe(1);
     fireEvent.change(app, { target: { checked: true } });
     expect(await view.findByText("device changed elsewhere")).toBeTruthy();

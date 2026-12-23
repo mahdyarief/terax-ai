@@ -92,7 +92,8 @@ describe("RemoteAccessPill", () => {
     const view = render(() => <RemoteAccessPill bridge={bridge} />);
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
     fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
-    const appGrant = await view.findByRole("checkbox", { name: "Phone app" });
+    fireEvent.click(await view.findByRole("button", { name: "Access for Phone" }));
+    const appGrant = await view.findByRole("checkbox", { name: "Phone App" });
     fireEvent.change(appGrant, { target: { checked: true } });
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("remote_device_update", {
@@ -111,7 +112,8 @@ describe("RemoteAccessPill", () => {
     const view = render(() => <RemoteAccessPill bridge={bridge} />);
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
     fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
-    const appGrant = await view.findByRole("checkbox", { name: "Phone app" });
+    fireEvent.click(await view.findByRole("button", { name: "Access for Phone" }));
+    const appGrant = await view.findByRole("checkbox", { name: "Phone App" });
     expect(
       view.getByText(
         "App gives full control of this computer: it turns on Type and Tabs too.",
@@ -135,7 +137,8 @@ describe("RemoteAccessPill", () => {
     const view = render(() => <RemoteAccessPill bridge={bridge} />);
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
     fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
-    const inputGrant = await view.findByRole("checkbox", { name: "Phone input" });
+    fireEvent.click(await view.findByRole("button", { name: "Access for Phone" }));
+    const inputGrant = await view.findByRole("checkbox", { name: "Phone Type" });
     fireEvent.change(inputGrant, { target: { checked: false } });
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("remote_device_update", {
@@ -152,7 +155,8 @@ describe("RemoteAccessPill", () => {
     const view = render(() => <RemoteAccessPill bridge={bridge} />);
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
     fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
-    const appGrant = await view.findByRole("checkbox", { name: "Phone app" });
+    fireEvent.click(await view.findByRole("button", { name: "Access for Phone" }));
+    const appGrant = await view.findByRole("checkbox", { name: "Phone App" });
     invoke.mockRejectedValueOnce(new Error("stale_epoch"));
     tauriInvoke.mockResolvedValueOnce([device({ grantEpoch: 5 })]);
     fireEvent.change(appGrant, { target: { checked: true } });
@@ -174,7 +178,7 @@ describe("RemoteAccessPill", () => {
     expect(tauriInvoke).toHaveBeenNthCalledWith(2, "remote_devices_inventory");
     expect(await view.findByText("Device changed, try again")).toBeTruthy();
     expect(
-      (view.getByRole("checkbox", { name: "Phone app" }) as HTMLInputElement)
+      (view.getByRole("checkbox", { name: "Phone App" }) as HTMLInputElement)
         .checked,
     ).toBe(false);
   });
@@ -187,6 +191,7 @@ describe("RemoteAccessPill", () => {
     ));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
     fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    fireEvent.click(await view.findByRole("button", { name: "Access for Phone" }));
     fireEvent.click(await view.findByRole("button", { name: "Orchestration permissions for Phone in Alpha" }));
     expect(view.queryByRole("button", { name: /permissions for Phone in Beta/ })).toBeNull();
     const manage = await view.findByRole("checkbox", { name: "Phone Alpha manage" });
@@ -214,6 +219,7 @@ describe("RemoteAccessPill", () => {
     ));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
     fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    fireEvent.click(await view.findByRole("button", { name: "Access for Phone" }));
     fireEvent.click(await view.findByRole("button", { name: "Orchestration permissions for Phone in Alpha" }));
     const decisions = await view.findByRole("checkbox", { name: "Phone Alpha CLI decisions" });
     expect((decisions as HTMLInputElement).checked).toBe(false);
@@ -237,6 +243,7 @@ describe("RemoteAccessPill", () => {
     ));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
     fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    fireEvent.click(await view.findByRole("button", { name: "Access for Phone" }));
     fireEvent.click(await view.findByRole("button", { name: "Orchestration permissions for Phone in Alpha" }));
     const read = await view.findByRole("checkbox", { name: "Phone Alpha Usage read" });
     expect(view.getByRole("checkbox", { name: "Phone Alpha Usage quota" })).toBeTruthy();
@@ -261,6 +268,7 @@ describe("RemoteAccessPill", () => {
     ));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
     fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    fireEvent.click(await view.findByRole("button", { name: "Access for Phone" }));
     fireEvent.click(await view.findByRole("button", { name: "Orchestration permissions for Phone in Alpha" }));
     const box = (name: string) =>
       view.getByRole("checkbox", { name: `Phone Alpha ${name}` }) as HTMLInputElement;
@@ -294,6 +302,7 @@ describe("RemoteAccessPill", () => {
     ));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
     fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    fireEvent.click(await view.findByRole("button", { name: "Access for Phone" }));
     const beta = await view.findByRole("checkbox", { name: "Phone space Beta" });
     fireEvent.change(beta, { target: { checked: true } });
     await vi.waitFor(() =>
@@ -341,6 +350,7 @@ describe("RemoteAccessPill", () => {
     ));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("remote_access_status"));
     fireEvent.click(view.getByRole("button", { name: "Remote access off" }));
+    fireEvent.click(await view.findByRole("button", { name: "Access for Phone" }));
     const alpha = await view.findByRole("checkbox", { name: "Phone space Alpha" });
     fireEvent.change(alpha, { target: { checked: false } });
     await vi.waitFor(() => expect(tauriInvoke).toHaveBeenCalledTimes(3));

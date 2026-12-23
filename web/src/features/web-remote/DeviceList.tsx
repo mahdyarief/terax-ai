@@ -1,6 +1,15 @@
 import type { Grant_Deserialize } from "@/core/bindings";
 import { errorMessage } from "@/core/errorMessage";
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { ROW, SettingGroup } from "@/features/settings/form";
+import { Button } from "@/ui/button";
+import {
+  createEffect,
+  createSignal,
+  type Element,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import {
   type DeviceInventoryEntry,
   type OrchestrationGrant,
@@ -23,7 +32,33 @@ const actionLabel = (action: keyof OrchestrationGrant) =>
         ? "Usage quota"
         : action;
 
-/** The device list shown in the remote access pill and in browser settings. */
+const GRANTS = [
+  ["input", "Type"],
+  ["tabs", "Tabs"],
+  ["app", "App"],
+] as const;
+
+const CHECK = "flex min-h-7 min-w-0 items-center gap-2 pointer-coarse:min-h-11";
+
+function rights(grant: DeviceInventoryEntry["grant"]) {
+  if (grant.app && grant.input && grant.tabs) return "Full access";
+  const able = GRANTS.filter(([key]) => grant[key]).map(([key]) =>
+    key === "input"
+      ? "type"
+      : key === "tabs"
+        ? "manage tabs"
+        : "use the whole app",
+  );
+  return able.length ? `Can ${able.join(" and ")}` : "Can only watch";
+}
+
+/** Device times come from the store in seconds since the epoch. */
+const seenAt = (seconds: number) =>
+  seconds > 0
+    ? `seen ${new Date(seconds * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" })}`
+    : "never seen";
+
+/** The one list of paired devices: in the remote access pill and in Settings. */
 export function DeviceList(props: {
   bridge: {
     invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
@@ -34,9 +69,17 @@ export function DeviceList(props: {
   selfDeviceId?: string | null;
   /** Optional reactive key that reloads the list when it changes. */
   refreshOn?: () => unknown;
+  /** Names, rights and times only, for a browser that may not change devices. */
+  readOnly?: boolean;
+  /** Shown right of the heading, under it, and above the first device. */
+  action?: Element;
+  note?: Element;
+  children?: Element;
+  class?: string;
 }) {
   const [devices, setDevices] = createSignal<DeviceInventoryEntry[]>([]);
   const [deviceError, setDeviceError] = createSignal<string | null>(null);
+  const [openDevice, setOpenDevice] = createSignal<string | null>(null);
   const [grantTarget, setGrantTarget] = createSignal<{
     device: string;
     space: string;
@@ -45,7 +88,12 @@ export function DeviceList(props: {
 
   const refreshDevices = async () => {
     try {
-      const next = await remoteDevicesInventory();
+      // The inventory needs full access; the plain list does not.
+      const next = props.readOnly
+        ? await props.bridge.invoke<DeviceInventoryEntry[]>(
+            "remote_devices_list",
+          )
+        : await remoteDevicesInventory();
       setDevices(Array.isArray(next) ? next : []);
       setDeviceError(null);
     } catch (err) {
@@ -57,19 +105,13 @@ export function DeviceList(props: {
   const timer = setInterval(() => void refreshDevices(), 10000);
   onCleanup(() => clearInterval(timer));
   let seenRefresh: unknown;
-  let firstRefresh = true;
   createEffect(
     () => props.refreshOn?.(),
     (key) => {
-      if (firstRefresh) {
-        firstRefresh = false;
-        seenRefresh = key;
-        return;
-      }
-      if (key !== seenRefresh) {
-        seenRefresh = key;
-        void refreshDevices();
-      }
+      // The first value is no change: the list was only just asked for.
+      const changed = seenRefresh != null && key !== seenRefresh;
+      seenRefresh = key;
+      if (changed) void refreshDevices();
     },
   );
 
@@ -159,7 +201,7 @@ export function DeviceList(props: {
   const revoke = async (device: DeviceInventoryEntry) => {
     if (
       typeof window !== "undefined" &&
-      !window.confirm(`Revoke ${device.name || device.id}?`)
+      !window.confirm(`Revoke ${label(device)}?`)
     )
       return;
     setDeviceError(null);
@@ -171,12 +213,27 @@ export function DeviceList(props: {
     }
   };
 
+  // Devices with one name stay apart by a number, in the order of the list.
+  const label = (device: DeviceInventoryEntry) => {
+    const name = device.name || device.id;
+    const same = devices().filter(
+      (other) => !ownDevice(other) && (other.name || other.id) === name,
+    );
+    const at = same.findIndex((other) => other.id === device.id);
+    return at > 0 ? `${name} (${at + 1})` : name;
+  };
+
   return (
-    <div class="mt-3 border-t border-border/60 pt-2">
-      <div class="text-xs font-medium">Devices</div>
+    <SettingGroup
+      title="Devices"
+      class={props.class ?? "mt-3"}
+      action={props.action}
+      note={props.note}
+    >
+      {props.children}
       <Show when={deviceError()}>
         {(e) => (
-          <p role="alert" class="mt-1 text-xs text-destructive">
+          <p role="alert" class="px-3 py-2 text-[11px] text-destructive">
             {e()}
           </p>
         )}
@@ -184,172 +241,205 @@ export function DeviceList(props: {
       <Show
         when={devices().length > 0}
         fallback={
-          <p class="mt-1 text-xs text-muted-foreground">No paired devices.</p>
+          <p class="px-3 py-2 text-[11px] text-muted-foreground">
+            No paired devices.
+          </p>
         }
       >
-        <ul class="mt-1 flex flex-col gap-2">
-          <For each={devices()}>
-            {(device) => (
-              <li class="rounded border border-border/60 p-2 text-xs">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="min-w-0 truncate font-medium">
-                    {ownDevice(device)
-                      ? "This device"
-                      : device.name || device.id}
-                  </span>
-                  <Show when={!ownDevice(device)}>
-                    <button
-                      type="button"
-                      onClick={() => void revoke(device)}
-                      class="shrink-0 rounded border border-destructive/40 px-1.5 py-0.5 text-[11px] text-destructive hover:bg-destructive/10"
-                    >
-                      Revoke
-                    </button>
-                  </Show>
-                </div>
-                <div class="mt-1 text-muted-foreground">
-                  Last seen{" "}
-                  {device.lastSeen > 0
-                    ? new Date(device.lastSeen * 1000).toLocaleString()
-                    : "never"}
-                </div>
-                <Show when={!ownDevice(device)}>
-                  <div class="mt-1 flex gap-3">
-                    <For each={["input", "tabs", "app"] as const}>
-                      {(key) => (
-                        <label class="flex items-center gap-1">
-                          <input
-                            type="checkbox"
-                            checked={device.grant[key]}
-                            aria-label={`${device.name || device.id} ${key}`}
-                            onChange={(e) =>
-                              void updateGrant(
-                                device,
-                                key,
-                                e.currentTarget.checked,
-                              )
-                            }
-                          />
-                          <span>{key}</span>
-                        </label>
-                      )}
-                    </For>
-                    <span class="text-muted-foreground">{appControlHint}</span>
+        <ul class="divide-y divide-border/60">
+          <For each={devices()} keyed={(device) => device.id}>
+            {(device) => {
+              const name = () => label(device());
+              const open = () => openDevice() === device().id;
+              return (
+                <li>
+                  <div class={ROW}>
+                    <div class="flex min-w-0 flex-1 basis-40 flex-col gap-0.5">
+                      <span class="text-xs font-medium break-words">
+                        {ownDevice(device()) ? "This device" : name()}
+                      </span>
+                      <span class="text-[11px] text-muted-foreground">
+                        {rights(device().grant)} · {seenAt(device().lastSeen)}
+                      </span>
+                    </div>
+                    <Show when={!props.readOnly && !ownDevice(device())}>
+                      <div class="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          aria-label={`Access for ${name()}`}
+                          aria-expanded={open() ? "true" : "false"}
+                          onClick={() =>
+                            setOpenDevice(open() ? null : device().id)
+                          }
+                        >
+                          Access
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          aria-label={`Revoke ${name()}`}
+                          onClick={() => void revoke(device())}
+                        >
+                          Revoke
+                        </Button>
+                      </div>
+                    </Show>
                   </div>
-                  <Show when={(props.spaces ?? []).length > 0}>
-                    <div class="mt-2">
-                      <div class="text-muted-foreground">Spaces</div>
-                      <div class="mt-1 flex flex-col gap-0.5">
-                        <For each={props.spaces ?? []}>
-                          {(space) => (
-                            <div>
-                              <label class="flex items-center gap-1">
-                                <input
-                                  type="checkbox"
-                                  checked={device.spaceIds.includes(space.id)}
-                                  aria-label={`${device.name || device.id} space ${space.name}`}
-                                  onChange={(e) =>
-                                    void setSpaces(
-                                      device,
-                                      space.id,
-                                      e.currentTarget.checked,
-                                    )
-                                  }
-                                />
-                                <span class="truncate">{space.name}</span>
-                              </label>
-                              <Show
-                                when={
-                                  device.grant.app &&
-                                  device.spaceIds.includes(space.id)
+                  <Show
+                    when={open() && !props.readOnly && !ownDevice(device())}
+                  >
+                    <div class="flex flex-col gap-2 border-t border-border/60 bg-muted/30 px-3 py-2 text-xs">
+                      <div class="flex flex-wrap gap-x-5">
+                        <For each={GRANTS}>
+                          {([key, text]) => (
+                            <label class={CHECK}>
+                              <input
+                                type="checkbox"
+                                checked={device().grant[key]}
+                                aria-label={`${name()} ${text}`}
+                                onChange={(e) =>
+                                  void updateGrant(
+                                    device(),
+                                    key,
+                                    e.currentTarget.checked,
+                                  )
                                 }
-                              >
-                                <button
-                                  type="button"
-                                  class="ml-4 text-xs text-muted-foreground hover:text-foreground"
-                                  aria-label={`Orchestration permissions for ${device.name || device.id} in ${space.name}`}
-                                  aria-expanded={
-                                    grantTarget()?.device === device.id &&
-                                    grantTarget()?.space === space.id
-                                      ? "true"
-                                      : "false"
-                                  }
-                                  onClick={() =>
-                                    setGrantTarget((prev) =>
-                                      prev?.device === device.id &&
-                                      prev.space === space.id
-                                        ? null
-                                        : {
-                                            device: device.id,
-                                            space: space.id,
-                                          },
-                                    )
-                                  }
-                                >
-                                  Orchestration permissions
-                                </button>
-                                <Show
-                                  when={
-                                    grantTarget()?.device === device.id &&
-                                    grantTarget()?.space === space.id
-                                  }
-                                >
-                                  <fieldset
-                                    class="ml-4 grid grid-cols-2 gap-1 py-1"
-                                    disabled={savingGrant()}
-                                  >
-                                    <For each={orchestrationActions}>
-                                      {(action) => (
-                                        <label
-                                          class="flex items-center gap-1"
-                                          title={
-                                            action === "cliDecisions"
-                                              ? cliDecisionsHint
-                                              : undefined
-                                          }
-                                        >
-                                          <input
-                                            type="checkbox"
-                                            checked={
-                                              device.orchestration?.[
-                                                space.id
-                                              ]?.[action] === true
-                                            }
-                                            aria-label={`${device.name || device.id} ${space.name} ${actionLabel(action)}`}
-                                            onChange={(e) => {
-                                              const checked =
-                                                e.currentTarget.checked;
-                                              e.currentTarget.checked =
-                                                device.orchestration?.[
-                                                  space.id
-                                                ]?.[action] === true;
-                                              void setAction(
-                                                device,
-                                                space.id,
-                                                action,
-                                                checked,
-                                              );
-                                            }}
-                                          />
-                                          {actionLabel(action)}
-                                        </label>
-                                      )}
-                                    </For>
-                                  </fieldset>
-                                </Show>
-                              </Show>
-                            </div>
+                              />
+                              {text}
+                            </label>
                           )}
                         </For>
                       </div>
+                      <p class="text-[11px] text-muted-foreground">
+                        {appControlHint}
+                      </p>
+                      <Show when={(props.spaces ?? []).length > 0}>
+                        <div class="text-[11px] font-medium text-muted-foreground">
+                          Spaces
+                        </div>
+                        <ul class="flex flex-col">
+                          <For
+                            each={props.spaces ?? []}
+                            keyed={(space) => space.id}
+                          >
+                            {(space) => {
+                              const assigned = () =>
+                                device().spaceIds.includes(space().id);
+                              const permissions = () =>
+                                grantTarget()?.device === device().id &&
+                                grantTarget()?.space === space().id;
+                              return (
+                                <li>
+                                  <div class="flex flex-wrap items-center justify-between gap-x-3">
+                                    <label class={CHECK}>
+                                      <input
+                                        type="checkbox"
+                                        checked={assigned()}
+                                        aria-label={`${name()} space ${space().name}`}
+                                        onChange={(e) =>
+                                          void setSpaces(
+                                            device(),
+                                            space().id,
+                                            e.currentTarget.checked,
+                                          )
+                                        }
+                                      />
+                                      <span class="min-w-0 break-words">
+                                        {space().name}
+                                      </span>
+                                    </label>
+                                    <Show
+                                      when={device().grant.app && assigned()}
+                                    >
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="xs"
+                                        class="text-muted-foreground"
+                                        aria-label={`Orchestration permissions for ${name()} in ${space().name}`}
+                                        aria-expanded={
+                                          permissions() ? "true" : "false"
+                                        }
+                                        onClick={() =>
+                                          setGrantTarget(
+                                            permissions()
+                                              ? null
+                                              : {
+                                                  device: device().id,
+                                                  space: space().id,
+                                                },
+                                          )
+                                        }
+                                      >
+                                        Orchestration permissions
+                                      </Button>
+                                    </Show>
+                                  </div>
+                                  <Show
+                                    when={
+                                      device().grant.app &&
+                                      assigned() &&
+                                      permissions()
+                                    }
+                                  >
+                                    <fieldset
+                                      class="mb-1 ml-5 grid grid-cols-2 gap-x-3"
+                                      disabled={savingGrant()}
+                                    >
+                                      <For each={orchestrationActions}>
+                                        {(action) => (
+                                          <label
+                                            class={CHECK}
+                                            title={
+                                              action === "cliDecisions"
+                                                ? cliDecisionsHint
+                                                : undefined
+                                            }
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              checked={
+                                                device().orchestration?.[
+                                                  space().id
+                                                ]?.[action] === true
+                                              }
+                                              aria-label={`${name()} ${space().name} ${actionLabel(action)}`}
+                                              onChange={(e) => {
+                                                const checked =
+                                                  e.currentTarget.checked;
+                                                e.currentTarget.checked =
+                                                  device().orchestration?.[
+                                                    space().id
+                                                  ]?.[action] === true;
+                                                void setAction(
+                                                  device(),
+                                                  space().id,
+                                                  action,
+                                                  checked,
+                                                );
+                                              }}
+                                            />
+                                            {actionLabel(action)}
+                                          </label>
+                                        )}
+                                      </For>
+                                    </fieldset>
+                                  </Show>
+                                </li>
+                              );
+                            }}
+                          </For>
+                        </ul>
+                      </Show>
                     </div>
                   </Show>
-                </Show>
-              </li>
-            )}
+                </li>
+              );
+            }}
           </For>
         </ul>
       </Show>
-    </div>
+    </SettingGroup>
   );
 }
