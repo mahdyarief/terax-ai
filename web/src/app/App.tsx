@@ -118,6 +118,7 @@ import type {
   UsageSnapshot,
 } from "@/features/agents/usage/UsagePanel";
 import AgentsButton from "@/features/orchestration/AgentsButton";
+import "@/features/orchestration/panelControls.css";
 import { newRequestId } from "@/features/orchestration/approveGroup";
 import type {
   DetectedAgent,
@@ -2371,20 +2372,22 @@ export function App(props: {
               const context = panelContext();
               if (!context) return null;
               return (
-                <Loading>
-                  <ApprovalBar
-                    spaceId={context.spaceId}
-                    name={context.name}
-                    key={context.key}
-                    enabled={context.enabled}
-                    activationEpoch={context.activationEpoch}
-                    bootId={context.bootId}
-                    send={panelSend}
-                    focus={focusTab}
-                    insert={(tabId, text) => void insert(tabId, text)}
-                    onHold={noteApprovalHold}
-                  />
-                </Loading>
+                <div class="agents-ui contents">
+                  <Loading>
+                    <ApprovalBar
+                      spaceId={context.spaceId}
+                      name={context.name}
+                      key={context.key}
+                      enabled={context.enabled}
+                      activationEpoch={context.activationEpoch}
+                      bootId={context.bootId}
+                      send={panelSend}
+                      focus={focusTab}
+                      insert={(tabId, text) => void insert(tabId, text)}
+                      onHold={noteApprovalHold}
+                    />
+                  </Loading>
+                </div>
               );
             }}
           </Show>
@@ -2424,34 +2427,36 @@ export function App(props: {
           if (!current) return null;
           if (kind === "agents")
             return (
-              <Loading>
-                <WorkerPanel
-                  name={current.name}
-                  spaceId={current.spaceId}
-                  key={current.key}
-                  activationEpoch={current.activationEpoch}
-                  bootId={current.bootId}
-                  worktreeRoot={localSpace() ? meta()?.root ?? undefined : undefined}
-                  onOpenWorktree={(path)=>
-                    act({
-                      kind: "createSpace",
-                      root: path,
-                      name: pathBasename(path, IS_WINDOWS) || "Worktree",
-                      env: { kind: "local" },
-                    })
-                  }
-                  activePane={activeTerminal()?.activeLeafId}
-                  onOpenFile={(path) => openFile(path, true)}
-                  send={panelSend}
-                  focus={focusTab}
-                  insert={(tabId, text) => void insert(tabId, text)}
-                  agents={localSpace() ? detectedAgents() : []}
-                  start={startWorkers}
-                  adopt={adopt}
-                  setApprovalMode={setApprovalMode}
-                  close={closePanel}
-                />
-              </Loading>
+              <div class="agents-ui contents">
+                <Loading>
+                  <WorkerPanel
+                    name={current.name}
+                    spaceId={current.spaceId}
+                    key={current.key}
+                    activationEpoch={current.activationEpoch}
+                    bootId={current.bootId}
+                    worktreeRoot={localSpace() ? meta()?.root ?? undefined : undefined}
+                    onOpenWorktree={(path)=>
+                      act({
+                        kind: "createSpace",
+                        root: path,
+                        name: pathBasename(path, IS_WINDOWS) || "Worktree",
+                        env: { kind: "local" },
+                      })
+                    }
+                    activePane={activeTerminal()?.activeLeafId}
+                    onOpenFile={(path) => openFile(path, true)}
+                    send={panelSend}
+                    focus={focusTab}
+                    insert={(tabId, text) => void insert(tabId, text)}
+                    agents={localSpace() ? detectedAgents() : []}
+                    start={startWorkers}
+                    adopt={adopt}
+                    setApprovalMode={setApprovalMode}
+                    close={closePanel}
+                  />
+                </Loading>
+              </div>
             );
           const spaceId = meta()?.id;
           if (!spaceId) return null;
