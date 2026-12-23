@@ -112,7 +112,7 @@ export function UpdaterNotice() {
           <Match when={available()}>
             {(update) => (
               <>
-                <p class="text-sm text-muted-foreground">
+                <p class="text-xs text-muted-foreground">
                   {update().body || "A new version is ready to install."}
                 </p>
                 <div class="flex justify-end gap-2">
@@ -149,7 +149,7 @@ export function UpdaterNotice() {
             )}
           </Match>
           <Match when={status()?.kind === "ready"}>
-            <p class="text-sm text-muted-foreground">
+            <p class="text-xs text-muted-foreground">
               Restart Terax to finish installing.
             </p>
           </Match>
@@ -164,7 +164,7 @@ function DownloadProgress(props: { downloaded: number; total: number | null }) {
     props.total ? Math.min(100, (props.downloaded / props.total) * 100) : null;
   return (
     <>
-      <p class="text-sm text-muted-foreground">
+      <p class="text-xs text-muted-foreground">
         {percent() == null
           ? formatBytes(props.downloaded)
           : `${percent()?.toFixed(0)}% — ${formatBytes(props.downloaded)}`}
@@ -207,7 +207,7 @@ function ManualUpdate(props: {
 
   return (
     <>
-      <p class="text-sm text-muted-foreground">
+      <p class="text-xs text-muted-foreground">
         You're on v{props.info.currentVersion}. Pick your distro and run the
         command, or grab the package from GitHub.
       </p>

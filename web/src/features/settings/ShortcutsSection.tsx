@@ -285,7 +285,6 @@ export function ShortcutsSection() {
       <Show when={resetOpen()}>
         <AlertDialog
           title="Reset all shortcuts?"
-          titleClass="text-sm"
           returnFocus={resetTrigger}
           description="Every shortcut you changed goes back to its default. This cannot be undone."
           onDismiss={() => setResetOpen(false)}

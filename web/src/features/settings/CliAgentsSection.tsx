@@ -457,7 +457,6 @@ function AgentDialog(props: {
   };
   return (
     <Dialog
-      titleClass="text-sm"
       title={props.isNew ? "Add agent" : `Edit ${props.agent.label || "agent"}`}
       onDismiss={props.onClose}
     >

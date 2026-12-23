@@ -147,7 +147,7 @@ export function GitBranchPill(props: {
                     when={shown().length}
                     fallback={
                       <Show when={!createName()}>
-                        <div class="py-6 text-center text-sm">No branch matches.</div>
+                        <div class="py-6 text-center text-xs">No branch matches.</div>
                       </Show>
                     }
                   >

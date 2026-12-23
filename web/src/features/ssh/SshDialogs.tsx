@@ -128,7 +128,7 @@ function ConnectSshDialog() {
           <Show
             when={entries().length}
             fallback={
-              <div class="py-6 text-center text-sm">
+              <div class="py-6 text-center text-xs">
                 No hosts in ~/.ssh/config. Type user@host to connect.
               </div>
             }

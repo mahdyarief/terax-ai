@@ -210,7 +210,7 @@ export function NotificationBell(props: {
                         props.onActivate(decision().tabId, decision().leafId);
                       }}
                     >
-                      <span class="min-w-0 flex-1 truncate text-sm text-foreground">
+                      <span class="min-w-0 flex-1 truncate text-xs text-foreground">
                         Tab {decision().tabId}
                       </span>
                     </button>
@@ -251,7 +251,7 @@ export function NotificationBell(props: {
                         />
                       </Show>
                     </span>
-                    <span class="min-w-0 flex-1 truncate text-sm text-foreground">
+                    <span class="min-w-0 flex-1 truncate text-xs text-foreground">
                       {displayAgent(item().agent)}{" "}
                       <span class="text-muted-foreground">
                         {notificationLabels[item().kind]}
@@ -291,7 +291,7 @@ function StatusRow(props: {
       onClick={() => props.onClick()}
     >
       <AgentMark agent={props.agent} size={16} />
-      <span class="flex-1 truncate text-sm text-foreground">
+      <span class="flex-1 truncate text-xs text-foreground">
         {displayAgent(props.agent)}
       </span>
       <span
