@@ -522,6 +522,8 @@ it("leaves the claimed draft when reserve fails", async () => {
   ));
   flush();
   await settle();
+  fireEvent.click(panel.getByRole("tab", { name: "Coordinator" }));
+  flush();
   expect(
     (panel.getByLabelText("Worker 1 brief") as HTMLTextAreaElement).value,
   ).toContain("Do part 1");
@@ -1000,6 +1002,8 @@ it.each(["discard", "review"] as const)(
     setPanelOpen(true);
     flush();
     await settle();
+    fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
+    flush();
     if (action === "review") {
       fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
       await view.findByText("fresh (Codex)");

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Measures the Agents panel controls in a real Chromium with a fine and a
-// coarse pointer at 1440 and 390 px. The fixture uses the real stylesheet and
-// the classes the panel components render.
+// Measures the real Agents panel (Tasks and Coordinator pages) and the
+// ApprovalBar in a real Chromium with a fine and a coarse pointer at 1440 and
+// 390 px. The fixture mounts the panel components with the app stylesheet and a
+// stand-in send, with tasks in all six statuses, an approval and a running
+// worker.
 
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
@@ -21,162 +23,195 @@ const ALLOWED = [
 const OUT_ARG = process.argv.find((arg) => arg.startsWith("--out="));
 const OUT = OUT_ARG ? resolve(OUT_ARG.slice("--out=".length)) : null;
 
-const BUTTON =
-  "inline-flex shrink-0 items-center justify-center rounded-4xl border border-transparent bg-clip-padding h-8 gap-1 px-3 text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
-const GHOST_BUTTON =
-  "inline-flex shrink-0 items-center justify-center rounded-4xl border border-transparent bg-clip-padding h-8 gap-1 px-3 text-sm font-medium whitespace-nowrap transition-all outline-none select-none hover:bg-muted pointer-coarse:min-h-11 pointer-coarse:min-w-11";
-const OUTLINE_BUTTON =
-  "inline-flex shrink-0 items-center justify-center rounded-4xl border border-transparent bg-clip-padding h-8 gap-1 px-3 text-sm font-medium whitespace-nowrap transition-all outline-none select-none border-border bg-background hover:bg-muted pointer-coarse:min-h-11 pointer-coarse:min-w-11";
-const ICON_BUTTON =
-  "inline-flex shrink-0 items-center justify-center rounded-4xl border border-transparent bg-clip-padding size-8 gap-1 text-sm font-medium whitespace-nowrap transition-all outline-none select-none border-border bg-background hover:bg-muted";
+const FIXTURE_ID = resolve(WEB, "src/__agents_controls_fixture.tsx");
+const FIXTURE_CODE = `
+import { render } from "@solidjs/web";
+import WorkerPanel from "@/features/orchestration/WorkerPanel";
+import ApprovalBar from "@/features/orchestration/ApprovalBar";
+import "@/app/styles/globals.css";
+import "@/features/orchestration/panelControls.css";
+
+const now = Date.now();
+const coordinatorState = {
+  state: "running",
+  name: "Codex",
+  provider: "codex",
+  tabId: 5,
+  startedAt: now - 16 * 60_000,
+  canStop: true,
+};
+const runQuestion = {
+  runId: "rq",
+  tabName: "tests",
+  title: "Add import tests",
+  status: "question",
+  revision: 1,
+  canTakeover: false,
+  provider: "codex",
+  report: "keep the old CSV format too?",
+  startedAt: now - 4 * 60_000,
+};
+const runActive = {
+  runId: "rr",
+  tabName: "backend",
+  title: "Fix CSV import so that empty lines do not stop it",
+  status: "running",
+  revision: 2,
+  canTakeover: true,
+  canReturn: true,
+  canStop: true,
+  canSend: true,
+  tabId: 8,
+  provider: "claude",
+  artifact: "src/report.md",
+  report: "Parser done: empty lines are skipped. Now the error texts.",
+  startedAt: now - 24 * 60_000,
+};
+const runDone = {
+  runId: "rw",
+  tabName: "export",
+  title: "Check the export format",
+  status: "complete",
+  revision: 1,
+  canTakeover: false,
+  canSend: false,
+  provider: "codex",
+  report: "Checked the export format.",
+  startedAt: now - 9 * 60_000,
+  updatedAt: now - 2 * 60_000,
+};
+const tasks = [
+  {
+    id: 1, title: "Add import tests", status: "needs_you", stored: "in_progress",
+    note: "", setBy: "terax", revision: 2, runs: ["rq"], reason: "question",
+    createdAt: now - 20 * 60_000, updatedAt: now - 4 * 60_000,
+  },
+  {
+    id: 2, title: "Update the user guide", status: "needs_you", stored: "planned",
+    note: "", setBy: "terax", revision: 2, runs: [], reason: "approval",
+    createdAt: now - 15 * 60_000, updatedAt: now - 3 * 60_000,
+  },
+  {
+    id: 3, title: "Fix CSV import so that empty lines do not stop it",
+    status: "in_progress", stored: "in_progress", note: "", setBy: "agent",
+    revision: 3, runs: ["rr"], createdAt: now - 25 * 60_000, updatedAt: now - 1 * 60_000,
+  },
+  {
+    id: 4, title: "Check the export format", status: "waiting", stored: "waiting",
+    note: "Reported, coordinator checks it", setBy: "terax", revision: 2,
+    runs: ["rw"], createdAt: now - 12 * 60_000, updatedAt: now - 2 * 60_000,
+  },
+  {
+    id: 5, title: "Write the change note", status: "planned", stored: "planned",
+    note: "", setBy: "agent", revision: 1, runs: [],
+    createdAt: now - 5 * 60_000, updatedAt: now - 5 * 60_000,
+  },
+  {
+    id: 6, title: "Ship the release", status: "done", stored: "done", note: "Done",
+    setBy: "agent", revision: 2, runs: [], createdAt: now - 40 * 60_000,
+    updatedAt: now - 30 * 60_000,
+  },
+  {
+    id: 7, title: "Old experiment", status: "canceled", stored: "canceled",
+    note: "Canceled", setBy: "person", revision: 2, runs: [],
+    createdAt: now - 50 * 60_000, updatedAt: now - 45 * 60_000,
+  },
+];
+const runs = [runQuestion, runActive, runDone];
+const proposals = [
+  {
+    id: "p1",
+    member: {
+      provider: "claude",
+      tabName: "docs",
+      title: "Update the user guide",
+      brief: "Update the guide.\\nMention the new flags.",
+      command: "claude --full",
+      task: 2,
+    },
+  },
+];
+const result = {
+  runs,
+  tasks,
+  finished: [],
+  proposals,
+  coordinatorState,
+  canStart: true,
+  canManage: true,
+  canSetStatus: true,
+  canClear: true,
+  approval: "ask",
+  canSetApproval: true,
+  canAllow: true,
+  allowed: { atOnce: 3, total: 10, used: 0, providers: ["claude", "codex"] },
+};
+const send = async (request) => {
+  if (request.kind === "list") return result;
+  return { runs };
+};
+const root = document.getElementById("root");
+render(
+  () => (
+    <div
+      id="panel"
+      class="agents-ui flex min-w-0 flex-col gap-3"
+      style="width:360px;max-width:100%;margin:15px;font-family:'JetBrains Mono',monospace"
+    >
+      <WorkerPanel
+        spaceId="A"
+        name="Space 2"
+        activationEpoch={1}
+        bootId="fixture"
+        enabled={true}
+        send={send}
+        focus={() => {}}
+        close={() => {}}
+      />
+      <ApprovalBar
+        spaceId="A"
+        name="Space 2"
+        activationEpoch={1}
+        bootId="fixture"
+        enabled={true}
+        send={send}
+        focus={() => {}}
+      />
+    </div>
+  ),
+  root,
+);
+window.__fixtureReady = true;
+`;
 
 const fixture = `<!doctype html>
 <html class="dark">
-<head><meta charset="utf-8"><title>Agents controls</title><style>*,*::before,*::after{transition:none!important;animation:none!important}</style></head>
+<head>
+<meta charset="utf-8">
+<title>Agents controls</title>
+<style>
+*,*::before,*::after{transition:none!important;animation:none!important}
+body{margin:0;background:var(--background);color:var(--foreground)}
+</style>
+</head>
 <body class="bg-background text-foreground">
 <div class="rounded-md" data-style-reference style="display:none"></div>
-<div id="panel" class="agents-ui flex min-w-0 flex-col gap-3 text-xs" style="width:360px;max-width:100%;margin:15px;font-family:'JetBrains Mono',monospace;padding:12px;border:1px solid var(--sidebar-border);background:var(--sidebar);font-size:12px;color:var(--foreground)">
-  <header class="flex min-w-0 items-center gap-2">
-    <strong class="min-w-0 flex-1 truncate" title="Agents · Space 2">Agents · Space 2</strong>
-    <button type="button" data-slot="button" data-variant="ghost" data-size="sm" class="${GHOST_BUTTON}">Close</button>
-  </header>
-  <div role="tablist" aria-label="Agents views" class="flex min-w-0 items-center gap-4 border-b border-koma-border">
-    <button type="button" role="tab" class="min-h-8 border-b-2 px-0 py-1 text-xs pointer-coarse:min-h-11 pointer-coarse:min-w-11 border-koma-accent text-koma-fg">Tasks</button>
-    <button type="button" role="tab" class="min-h-8 border-b-2 px-0 py-1 text-xs pointer-coarse:min-h-11 pointer-coarse:min-w-11 border-transparent text-koma-dim">Coordinator</button>
-  </div>
-  <section aria-label="Start a coordinator" class="flex min-w-0 flex-col gap-2">
-    <div class="flex min-w-0 flex-col gap-1">
-      <label class="flex min-w-0 flex-col gap-1">Worker approval
-        <select aria-label="Worker approval" class="min-w-0 max-w-full border border-koma-border bg-koma-bg p-2 text-xs pointer-coarse:min-h-11">
-          <option>Always allow</option>
-        </select>
-      </label>
-      <p class="break-words text-koma-dim">Workers start without asking, at most 3 at once, at your cost.</p>
-    </div>
-    <div class="flex min-w-0 flex-wrap items-center gap-2">
-      <select aria-label="Coordinator agent" class="min-w-0 max-w-40 border border-koma-border bg-koma-bg p-2 text-xs pointer-coarse:min-h-11">
-        <option>Claude</option>
-      </select>
-      <button type="button" data-slot="button" data-variant="default" data-size="sm" class="${BUTTON}">Start</button>
-    </div>
-    <div class="flex min-w-0 flex-wrap items-center gap-2">
-      <span class="min-w-0 flex-1 truncate" title="Use the current terminal instead">Use the current terminal instead</span>
-      <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Bind current terminal</button>
-    </div>
-  </section>
-  <section aria-label="Coordinator" class="flex min-w-0 flex-col gap-2">
-    <div class="flex min-w-0 flex-wrap items-center gap-2">
-      <span class="min-w-0 flex-1 truncate" title="Roles, skills, models, shared text">Roles, skills, models, shared text</span>
-      <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Team settings</button>
-    </div>
-    <label class="flex min-w-0 flex-col gap-1">Model
-      <input aria-label="Coordinator model" class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs" value="sonnet">
-    </label>
-    <label class="flex min-w-0 flex-col gap-1">Start text
-      <textarea aria-label="Start text" class="min-h-20 min-w-0 resize-y border border-koma-border bg-koma-bg p-2 text-xs">text</textarea>
-    </label>
-    <details open>
-      <summary class="cursor-pointer text-[11px] font-semibold text-koma-dim pointer-coarse:min-h-11">Advanced</summary>
-      <div class="flex min-w-0 flex-col gap-2 pt-2">
-        <div class="flex min-w-0 flex-wrap items-center gap-2">
-          <span class="min-w-0 flex-1 truncate">Use the current terminal instead</span>
-          <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Bind current terminal</button>
-        </div>
-      </div>
-    </details>
-    <details open><summary>Additional skills</summary></details>
-  </section>
-  <section aria-label="Tasks" class="flex min-w-0 flex-col gap-3">
-    <section aria-label="Needs you" class="flex min-w-0 flex-col gap-1">
-      <article class="flex min-w-0 flex-col gap-1 border-b border-koma-border pb-2">
-        <div class="flex min-w-0 items-start gap-2">
-          <button type="button" class="flex min-w-0 flex-1 flex-col items-start gap-1 text-left pointer-coarse:min-h-11" aria-expanded="false">
-            <strong class="w-full truncate" title="Fix CSV import">Fix CSV import</strong>
-            <span class="w-full truncate text-koma-dim">worker-1 · Claude · 3 min</span>
-          </button>
-          <div class="flex shrink-0 flex-wrap items-center gap-1">
-            <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Take over</button>
-            <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Stop</button>
-          </div>
-        </div>
-      </article>
-      <article class="flex min-w-0 flex-col gap-1 border-b border-koma-border pb-2">
-        <div class="flex min-w-0 items-start gap-2">
-          <button type="button" class="flex min-w-0 flex-1 flex-col items-start gap-1 text-left pointer-coarse:min-h-11" aria-expanded="false">
-            <strong class="w-full truncate" title="Add tests">Add tests</strong>
-            <span class="w-full truncate text-koma-dim">worker-2 · Codex · 1 min</span>
-          </button>
-          <div class="flex shrink-0 flex-wrap items-center gap-1">
-            <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Stop</button>
-          </div>
-        </div>
-      </article>
-    </section>
-  </section>
-  <section aria-label="Approval" class="flex min-w-0 flex-col gap-2">
-    <label class="flex min-w-0 items-start gap-2">
-      <input type="checkbox" class="mt-0.5 shrink-0">
-      <span class="min-w-0 break-words">Allow for this session</span>
-    </label>
-    <div class="flex min-w-0 flex-wrap items-center gap-2">
-      <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Details</button>
-      <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Decline</button>
-      <button type="button" data-slot="button" data-variant="default" data-size="sm" class="${BUTTON}">Approve 2</button>
-    </div>
-  </section>
-  <section aria-label="Pending stop requests" class="space-y-2">
-    <div class="flex items-center justify-between gap-3 rounded border p-2">
-      <span>worker-1 (claude) · stop requested</span>
-      <div class="flex gap-1">
-        <button type="button" data-slot="button" data-variant="default" data-size="default" class="${BUTTON}">Confirm stop</button>
-        <button type="button" data-slot="button" data-variant="outline" data-size="default" class="${OUTLINE_BUTTON}">Deny</button>
-      </div>
-    </div>
-  </section>
-  <div class="flex items-center gap-2">
-    <button type="button" aria-label="First icon action" data-slot="button" data-variant="outline" data-size="icon-sm" class="${ICON_BUTTON}"><svg width="16" height="16"><rect width="16" height="16"></rect></svg></button>
-    <button type="button" aria-label="Second icon action" data-slot="button" data-variant="outline" data-size="icon-sm" class="${ICON_BUTTON}"><svg width="16" height="16"><circle cx="8" cy="8" r="6"></circle></svg></button>
-    <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Open tab</button>
-  </div>
-  <form class="space-y-1.5" onsubmit="event.preventDefault()">
-    <label class="block text-[11px]" for="worktree-name">New worktree name · branch from current HEAD</label>
-    <div class="flex gap-1">
-      <input id="worktree-name" type="text" value="fix" class="min-w-0 flex-1 rounded border border-border bg-background px-1.5 py-1 text-xs">
-      <button type="submit" data-slot="button" data-variant="default" data-size="xs" class="${BUTTON}">Create worktree</button>
-    </div>
-  </form>
-  <aside aria-label="Team settings" class="flex min-w-0 flex-col gap-3">
-    <div class="flex flex-wrap items-end gap-2">
-      <select aria-label="Allowed model 1 agent" class="min-w-0 max-w-40 border border-koma-border bg-koma-bg p-2 text-xs pointer-coarse:min-h-11"><option>Claude</option></select>
-      <input aria-label="Allowed model 1 name" class="min-w-0 flex-1 border border-koma-border bg-koma-bg p-2 text-xs" value="sonnet">
-      <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Remove</button>
-    </div>
-    <label class="flex items-center gap-2">
-      <input type="checkbox" aria-label="Enable MCP">
-      Enable MCP
-    </label>
-    <div class="grid grid-cols-2 gap-1">
-      <label class="flex items-center gap-2"><input type="checkbox" aria-label="Shared skill a">alpha</label>
-      <label class="flex items-center gap-2"><input type="checkbox" aria-label="Shared skill b">beta</label>
-      <label class="flex items-center gap-2"><input type="checkbox" aria-label="Shared skill c">gamma</label>
-      <label class="flex items-center gap-2"><input type="checkbox" aria-label="Shared skill d">delta</label>
-    </div>
-    <div class="flex items-center gap-2">
-      <strong class="min-w-0 flex-1 truncate">discovered-skill-with-a-long-name</strong>
-      <button type="button" data-slot="button" data-variant="outline" data-size="sm" class="${OUTLINE_BUTTON}">Add to draft</button>
-    </div>
-  </aside>
-</div>
-<script type="module">
-  import "/src/app/styles/globals.css";
-  ${existsSync(resolve(WEB, "src/features/orchestration/panelControls.css")) ? 'import "/src/features/orchestration/panelControls.css";' : '/* no panelControls.css on base */'}
-  window.__fixtureReady = true;
-</script>
+<div id="root"></div>
+<script type="module" src="/__agents-fixture.tsx"></script>
 </body>
 </html>`;
 
 const plugin = {
   name: "agents-controls-fixture",
+  resolveId(id) {
+    if (id === "/__agents-fixture.tsx")
+      return FIXTURE_ID;
+    return null;
+  },
+  load(id) {
+    if (id === FIXTURE_ID) return FIXTURE_CODE;
+    return null;
+  },
   configureServer(server) {
     server.middlewares.use((req, res, next) => {
       if (req.url?.split("?")[0] === "/__agents-controls.html") {
@@ -312,6 +347,27 @@ async function measure(page) {
       }
     }
 
+    // Primary buttons must keep the mockup's visible fill. The old hand-written
+    // page omitted bg-primary from its class strings; the real Button has it.
+    const primaries = [
+      ...panel.querySelectorAll('button[data-slot="button"][data-variant="default"]'),
+    ].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    for (const el of primaries) {
+      const cs = getComputedStyle(el);
+      const bg = cs.backgroundColor;
+      const transparent =
+        !bg ||
+        bg === "transparent" ||
+        bg === "rgba(0, 0, 0, 0)" ||
+        /rgba\([^)]*,\s*0\)$/.test(bg);
+      if (transparent) {
+        issues.push(`primary ${label(el)} has no visible background (${bg})`);
+      }
+    }
+
     if (panel.scrollWidth > panel.clientWidth + 1) {
       issues.push(`panel overflows sideways: ${panel.scrollWidth} > ${panel.clientWidth}`);
     }
@@ -352,6 +408,7 @@ async function measure(page) {
     return {
       pointer: coarse ? "coarse" : "fine",
       count: ctrl.length,
+      primaries: primaries.length,
       visibleHeights: [...new Set(ctrl.map((c) => round(c.visibleHeight)))],
       fontSizes: [...new Set(ctrl.map((c) => round(c.fontSize)))],
       issues: [...new Set(issues)],
@@ -359,10 +416,30 @@ async function measure(page) {
   });
 }
 
+async function view(page, name) {
+  const tab = page.getByRole("tab", {
+    name: name === "tasks" ? "Tasks" : "Coordinator",
+  });
+  await tab.waitFor();
+  await tab.click();
+  if (name === "tasks") {
+    const show = page.getByRole("button", { name: "Show", exact: true });
+    if (await show.count()) await show.click();
+  } else {
+    const summary = page.getByText("Advanced");
+    const open = await summary.evaluate(
+      (el) => el.closest("details")?.open ?? false,
+    );
+    if (!open) await summary.click();
+  }
+  await page.waitForTimeout(60);
+}
+
 const server = await createServer({
   configFile: resolve(WEB, "vite.config.ts"),
   root: WEB,
   logLevel: "silent",
+  plugins: [plugin],
   server: {
     host: "127.0.0.1",
     port: 0,
@@ -370,7 +447,6 @@ const server = await createServer({
     hmr: false,
     fs: { allow: ALLOWED },
   },
-  plugins: [plugin],
 });
 await server.listen();
 const address = server.httpServer.address();
@@ -403,6 +479,15 @@ try {
       failed = true;
       console.log(`[${c.coarse ? "coarse" : "fine"} ${c.width}] page error: ${e.message}`);
     });
+    page.on("console", (m) => {
+      if (m.type() === "error") console.log(`[console] ${m.text().slice(0, 400)}`);
+    });
+    page.on("response", (r) => {
+      if (r.status() >= 400) {
+        console.log(`[http ${r.status()}] ${r.url()}`);
+        void r.text().then((t) => console.log(t.slice(0, 800))).catch(() => {});
+      }
+    });
     await page.goto(url);
     await page.waitForFunction(() => window.__fixtureReady === true);
     await page.waitForFunction(
@@ -413,21 +498,37 @@ try {
       undefined,
       { timeout: 15000 },
     );
-    const result = await measure(page);
-    const expectedPointer = c.coarse ? "coarse" : "fine";
-    const prefix = `[${result.pointer} ${c.width} dpr 1.25]`;
-    console.log(
-      `${prefix} ${result.count} controls; heights ${result.visibleHeights.join(",")}; fonts ${result.fontSizes.join(",")}; ${result.issues.length} issue(s)`,
-    );
-    if (result.pointer !== expectedPointer) {
-      failed = true;
-      console.log(`${prefix} emulated pointer is ${result.pointer}, expected ${expectedPointer}`);
+    const results = [];
+    for (const name of ["tasks", "coordinator"]) {
+      await view(page, name);
+      const result = await measure(page);
+      results.push({ name, ...result });
+      const expectedPointer = c.coarse ? "coarse" : "fine";
+      const prefix = `[${name} ${result.pointer} ${c.width} dpr 1.25]`;
+      console.log(
+        `${prefix} ${result.count} controls, ${result.primaries} primary; heights ${result.visibleHeights.join(",")}; fonts ${result.fontSizes.join(",")}; ${result.issues.length} issue(s)`,
+      );
+      if (result.pointer !== expectedPointer) {
+        failed = true;
+        console.log(`${prefix} emulated pointer is ${result.pointer}, expected ${expectedPointer}`);
+      }
+      for (const issue of result.issues) console.log(`${prefix} ${issue}`);
+      if (result.issues.length) failed = true;
     }
-    for (const issue of result.issues) console.log(`${prefix} ${issue}`);
-    if (result.issues.length) failed = true;
     if (OUT) {
-      const name = `${result.pointer}-${c.width}.png`;
-      await page.locator(".agents-ui").screenshot({ path: resolve(OUT, name) });
+      const result = results[0];
+      await view(page, "tasks");
+      await page.locator("#panel").screenshot({ path: resolve(OUT, `${result.pointer}-${c.width}-tasks.png`) });
+      await page
+        .getByRole("button", {
+          name: /Status: In progress\. Change status of Fix CSV import/,
+        })
+        .click();
+      await page.getByRole("menu").waitFor();
+      await page.locator("#panel").screenshot({ path: resolve(OUT, `${result.pointer}-${c.width}-tasks-menu.png`) });
+      await page.keyboard.press("Escape");
+      await view(page, "coordinator");
+      await page.locator("#panel").screenshot({ path: resolve(OUT, `${result.pointer}-${c.width}-coordinator.png`) });
     }
     await context.close();
   }

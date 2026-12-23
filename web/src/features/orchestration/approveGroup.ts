@@ -44,6 +44,8 @@ export function errorText(error: unknown): string {
       : undefined;
   if (message === "launch_failed" || code === "launch_failed")
     return "The task did not start. Open the task in Agents and try again.";
+  if (message === "stale_context" || code === "stale_context")
+    return "This task changed meanwhile. Choose again.";
   return message;
 }
 
@@ -81,6 +83,7 @@ const REVIEW_FIELDS = [
   "taskSkills",
   "conversation",
   "previous",
+  "task",
 ] as const;
 
 function fieldValue(member: Member, field: (typeof REVIEW_FIELDS)[number]) {

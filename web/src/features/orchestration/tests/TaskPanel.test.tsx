@@ -1,0 +1,1011 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@solidjs/testing-library";
+import { createSignal, flush, onCleanup } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { approveGroup, sameReview } from "../approveGroup";
+import WorkerPanel, {
+  type TaskItem,
+  type WorkerPanelProps,
+  type WorkerRequest,
+  type WorkerResult,
+} from "../WorkerPanel";
+
+const topics = vi.hoisted(() => ({
+  names: [] as string[],
+  value: (() => undefined) as () => unknown,
+  publish: (_value: unknown) => {},
+}));
+vi.mock("@/core/state", () => ({
+  useTopic: (name: string) => {
+    topics.names.push(name);
+    onCleanup(() => topics.names.splice(topics.names.indexOf(name), 1));
+    return {
+      get value() {
+        return topics.value();
+      },
+    };
+  },
+}));
+vi.mock("@/features/agents", () => ({
+  agentSettings: () => undefined,
+  enabledAgentProfiles: () => [
+    {
+      id: "claude",
+      label: "Claude",
+      command: "claude --full",
+      enabled: true,
+      workspaceCommands: {},
+    },
+    {
+      id: "codex",
+      label: "Codex",
+      command: "codex --safe",
+      enabled: true,
+      workspaceCommands: {},
+    },
+  ],
+}));
+
+let boot = "";
+let boots = 0;
+beforeEach(() => {
+  boot = `task-boot-${++boots}`;
+  const [value, setValue] = createSignal<unknown>();
+  topics.value = value;
+  topics.publish = (next) => {
+    setValue(next);
+    flush();
+  };
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+const settle = async () => {
+  await new Promise((resolve) => setTimeout(resolve));
+  flush();
+};
+
+type Handle = (
+  request: WorkerRequest,
+) => WorkerResult | Promise<WorkerResult> | undefined;
+
+async function mount(options: {
+  initial: WorkerResult;
+  handle?: Handle;
+  props?: Partial<WorkerPanelProps>;
+}) {
+  const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
+    async (request) => {
+      const custom = options.handle?.(request);
+      if (custom !== undefined) return await custom;
+      if (request.kind === "list") return options.initial;
+      return { runs: options.initial.runs ?? [] };
+    },
+  );
+  const focus = vi.fn();
+  const view = render(() => (
+    <WorkerPanel
+      spaceId="A"
+      name="A"
+      activationEpoch={1}
+      bootId={boot}
+      send={send}
+      focus={focus}
+      close={vi.fn()}
+      {...options.props}
+    />
+  ));
+  flush();
+  await settle();
+  return { view, send, focus };
+}
+
+type Mounted = Awaited<ReturnType<typeof mount>>;
+const kinds = (send: Mounted["send"]) =>
+  send.mock.calls.map(([request]) => request.kind);
+
+const coordinator = {
+  state: "running" as const,
+  name: "Codex",
+  provider: "codex",
+  tabId: 5,
+  startedAt: Date.now() - 16 * 60_000,
+  canStop: true,
+};
+
+const base: WorkerResult = {
+  runs: [],
+  tasks: [],
+  canStart: true,
+  canManage: true,
+  canSetStatus: true,
+  canClear: true,
+  approval: "ask",
+  canSetApproval: true,
+  coordinatorState: coordinator,
+};
+
+function task(
+  id: number,
+  status: TaskItem["status"],
+  patch: Partial<TaskItem> = {},
+): TaskItem {
+  return {
+    id,
+    title: `Task ${id}`,
+    status,
+    stored: status,
+    note: "",
+    setBy: "agent",
+    revision: 1,
+    runs: [],
+    createdAt: Date.now() - id * 60_000,
+    updatedAt: Date.now() - id * 60_000,
+    ...patch,
+  };
+}
+
+const sixTasks: TaskItem[] = [
+  task(1, "needs_you", {
+    title: "Ask the question",
+    reason: "question",
+    runs: ["rq"],
+  }),
+  task(2, "in_progress", { title: "Work the part", runs: ["rr"] }),
+  task(3, "waiting", {
+    title: "Check the report",
+    note: "Reported, coordinator checks it",
+  }),
+  task(4, "planned", { title: "Write the note" }),
+  task(5, "done", { title: "Finished work" }),
+  task(6, "canceled", { title: "Dropped work" }),
+];
+
+const liveRuns = [
+  {
+    runId: "rq",
+    tabName: "tests",
+    title: "Ask the question",
+    status: "question",
+    revision: 1,
+    canTakeover: false,
+    provider: "codex",
+    report: "keep the old format?",
+  },
+  {
+    runId: "rr",
+    tabName: "backend",
+    title: "Work the part",
+    status: "running",
+    revision: 2,
+    canTakeover: true,
+    canReturn: true,
+    canStop: true,
+    canSend: true,
+    tabId: 8,
+    provider: "claude",
+    artifact: "src/report.md",
+    messages: [{ sender: "coordinator", text: "look here" }],
+  },
+];
+
+async function menus() {
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  flush();
+}
+
+async function openStatus(view: Mounted["view"], title: string) {
+  fireEvent.click(
+    view.getByRole("button", {
+      name: new RegExp(`Status: .*Change status of ${title}`),
+    }),
+  );
+  flush();
+  await menus();
+  return screen.getByRole("menu");
+}
+
+async function pickStatus(name: string | RegExp) {
+  await menus();
+  fireEvent.click(screen.getByRole("menuitemradio", { name }));
+  flush();
+}
+
+async function openMore(view: Mounted["view"], name: string) {
+  fireEvent.click(view.getByRole("button", { name }));
+  flush();
+  await menus();
+  return screen.getByRole("menu", { name });
+}
+
+describe("the task list", () => {
+  it("shows needs you, in progress, waiting, planned and closed in order, and folds Closed", async () => {
+    const { view } = await mount({
+      initial: { ...base, tasks: sixTasks, runs: liveRuns },
+    });
+    const headings = view
+      .getAllByRole("heading", { level: 3 })
+      .map((el) => el.querySelector("span")?.textContent?.trim() ?? "");
+    expect(headings).toEqual([
+      "Needs you",
+      "In progress",
+      "Waiting",
+      "Planned",
+      "Closed",
+    ]);
+    expect(view.getByText("Question: keep the old format?")).toBeTruthy();
+    expect(view.getByText("Reported, coordinator checks it")).toBeTruthy();
+    expect(view.queryByText("Finished work")).toBeNull();
+    expect(view.queryByText("Dropped work")).toBeNull();
+    for (const label of [
+      "Needs you. Change status of Ask the question",
+      "In progress. Change status of Work the part",
+      "Waiting. Change status of Check the report",
+      "Planned. Change status of Write the note",
+    ]) {
+      expect(
+        view.getByRole("button", { name: `Status: ${label}` }),
+      ).toBeTruthy();
+    }
+    const icons = view
+      .getAllByRole("button", { name: /Change status of/ })
+      .map((el) => el.querySelector("svg")?.getAttribute("data-status"));
+    expect(new Set(icons).size).toBe(icons.length);
+    expect(view.getByText("Ask the question needs you")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Show" }));
+    flush();
+    expect(view.getByText("Finished work")).toBeTruthy();
+    expect(view.getByText("Dropped work")).toBeTruthy();
+    expect(
+      view.getByRole("button", {
+        name: "Status: Done. Change status of Finished work",
+      }),
+    ).toBeTruthy();
+    expect(
+      view.getByRole("button", {
+        name: "Status: Canceled. Change status of Dropped work",
+      }),
+    ).toBeTruthy();
+    expect(
+      view.getByRole("button", {
+        name: "Status: Done. Change status of Finished work",
+      }),
+    ).toBeTruthy();
+    expect(
+      view.getByRole("button", {
+        name: "Status: Canceled. Change status of Dropped work",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("shows 10 planned tasks of 30 first with Show 20 more, and keeps the same order for 1 and 40 tasks", async () => {
+    const one = await mount({
+      initial: { ...base, tasks: [task(1, "planned", { title: "Only one" })] },
+    });
+    const oneHeadings = one.view
+      .getAllByRole("heading", { level: 3 })
+      .map((el) => el.querySelector("span")?.textContent?.trim() ?? "");
+    expect(oneHeadings).toEqual(["Planned"]);
+    expect(one.view.getByText("Only one")).toBeTruthy();
+    cleanup();
+
+    const forty: TaskItem[] = [
+      task(1, "needs_you", { title: "Needs" }),
+      task(2, "in_progress", { title: "Working" }),
+      task(3, "waiting", { title: "Waiting" }),
+    ];
+    for (let i = 0; i < 30; i++)
+      forty.push(task(10 + i, "planned", { title: `Plan ${10 + i}` }));
+    for (let i = 0; i < 6; i++)
+      forty.push(task(50 + i, "done", { title: `Old ${50 + i}` }));
+    const many = await mount({ initial: { ...base, tasks: forty } });
+    const headings = many.view
+      .getAllByRole("heading", { level: 3 })
+      .map((el) => el.querySelector("span")?.textContent?.trim() ?? "");
+    expect(headings).toEqual([
+      "Needs you",
+      "In progress",
+      "Waiting",
+      "Planned",
+      "Closed",
+    ]);
+    expect(many.view.getByText("Plan 10")).toBeTruthy();
+    expect(many.view.getByText("Plan 19")).toBeTruthy();
+    expect(many.view.queryByText("Plan 20")).toBeNull();
+    expect(many.view.getByText("Planned").parentElement?.textContent).toContain(
+      "30",
+    );
+    expect(many.view.queryByText("Old 50")).toBeNull();
+    fireEvent.click(many.view.getByRole("button", { name: "Show 20 more" }));
+    flush();
+    expect(many.view.getByText("Plan 39")).toBeTruthy();
+    expect(
+      many.view.queryByRole("button", { name: /Show .* more/ }),
+    ).toBeNull();
+    expect(many.view.queryByText("Old 50")).toBeNull();
+  });
+
+  it("shows the empty states without a New task button", async () => {
+    const running = await mount({ initial: { ...base, tasks: [] } });
+    expect(running.view.queryByRole("button", { name: "New task" })).toBeNull();
+    expect(
+      running.view.getByText(
+        "No tasks yet. Tell Codex what you want in its tab. It writes the tasks here.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(running.view.getByRole("button", { name: "Open tab" }));
+    expect(running.focus).toHaveBeenCalledWith(5);
+    cleanup();
+    const idle = await mount({
+      initial: {
+        runs: [],
+        tasks: [],
+        canStart: true,
+        canManage: true,
+        canSetStatus: true,
+      },
+    });
+    expect(
+      idle.view.getByText("Tasks the agents write appear here."),
+    ).toBeTruthy();
+    expect(idle.view.queryByRole("button", { name: "New task" })).toBeNull();
+  });
+
+  it("shows an old host's runs and finished tasks as rows without a status menu", async () => {
+    const { view } = await mount({
+      initial: {
+        runs: [
+          {
+            runId: "r1",
+            tabName: "old-run",
+            title: "Old run",
+            status: "running",
+            revision: 1,
+            canTakeover: false,
+          },
+        ],
+        finished: [
+          {
+            taskId: "f1",
+            tabName: "old-done",
+            title: "Old done",
+            state: "done",
+          },
+        ],
+        canStart: true,
+        canManage: true,
+      },
+    });
+    expect(view.getByText("Old run")).toBeTruthy();
+    expect(view.getByText("Old done")).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Change status/ })).toBeNull();
+    expect(view.queryByRole("menuitemradio")).toBeNull();
+  });
+});
+
+describe("changing a status", () => {
+  it("opens a radio menu with all six statuses and sends setTaskStatus with the revision", async () => {
+    const current = task(1, "planned", {
+      title: "Fix CSV import",
+      revision: 7,
+    });
+    const { view, send } = await mount({
+      initial: { ...base, tasks: [current] },
+    });
+    await openStatus(view, "Fix CSV import");
+    const options = screen.getAllByRole("menuitemradio");
+    expect(options.map((el) => el.textContent?.trim())).toEqual([
+      "Planned",
+      "In progress",
+      "Waiting",
+      "Needs you",
+      "Done",
+      "Canceled",
+    ]);
+    expect(
+      screen
+        .getByRole("menuitemradio", { name: "Planned" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    await pickStatus("Waiting");
+    await waitFor(() => expect(kinds(send)).toContain("setTaskStatus"));
+    const request = send.mock.calls.find(
+      ([r]) => r.kind === "setTaskStatus",
+    )![0];
+    expect(request).toMatchObject({
+      kind: "setTaskStatus",
+      task: 1,
+      revision: 7,
+      status: "waiting",
+    });
+    expect(request).not.toHaveProperty("stopWorker");
+  });
+
+  it("gives the status menu keyboard movement and returns focus on Escape", async () => {
+    const { view } = await mount({
+      initial: { ...base, tasks: [task(1, "planned", { title: "Fix CSV" })] },
+    });
+    const trigger = view.getByRole("button", {
+      name: "Status: Planned. Change status of Fix CSV",
+    });
+    trigger.focus();
+    fireEvent.click(trigger);
+    flush();
+    await menus();
+    const menu = screen.getByRole("menu");
+    await settle();
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    flush();
+    expect(document.activeElement?.getAttribute("role")).toBe("menuitemradio");
+    fireEvent.keyDown(menu, { key: "Escape" });
+    flush();
+    await waitFor(() =>
+      expect(screen.queryByRole("menu", { name: "Status" })).toBeNull(),
+    );
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("asks before canceling a task whose worker runs, puts focus on Back, then stops it", async () => {
+    const runningTask = task(1, "in_progress", {
+      title: "Fix CSV",
+      runs: ["r1"],
+      revision: 4,
+    });
+    const { view, send } = await mount({
+      initial: {
+        ...base,
+        tasks: [runningTask],
+        runs: [
+          {
+            runId: "r1",
+            tabName: "backend",
+            title: "Fix CSV",
+            status: "running",
+            revision: 3,
+            canTakeover: true,
+            canReturn: true,
+            canStop: true,
+            canSend: true,
+            provider: "claude",
+          },
+        ],
+      },
+    });
+    await openStatus(view, "Fix CSV");
+    await pickStatus("Canceled");
+    const group = view.getByRole("group", { name: "Confirm cancel task" });
+    expect(group.textContent).toContain(
+      "Cancel this task and stop backend? Unsaved work may be lost.",
+    );
+    expect(
+      within(group).getByRole("button", { name: "Cancel and stop" }),
+    ).toBeTruthy();
+    const back = within(group).getByRole("button", { name: "Back" });
+    expect(document.activeElement).toBe(back);
+    fireEvent.click(back);
+    flush();
+    expect(
+      view.queryByRole("group", { name: "Confirm cancel task" }),
+    ).toBeNull();
+    expect(kinds(send)).not.toContain("setTaskStatus");
+
+    await openStatus(view, "Fix CSV");
+    await pickStatus("Canceled");
+    fireEvent.click(view.getByRole("button", { name: "Cancel and stop" }));
+    await waitFor(() => expect(kinds(send)).toContain("setTaskStatus"));
+    const requests = send.mock.calls.filter(
+      ([r]) => r.kind === "setTaskStatus",
+    );
+    expect(requests).toHaveLength(1);
+    expect(requests[0][0]).toMatchObject({
+      kind: "setTaskStatus",
+      task: 1,
+      revision: 4,
+      status: "canceled",
+      stopWorker: true,
+    });
+  });
+
+  it("cancels without asking when no worker runs", async () => {
+    const { view, send } = await mount({
+      initial: {
+        ...base,
+        tasks: [task(2, "planned", { title: "Idle task", revision: 2 })],
+      },
+    });
+    await openStatus(view, "Idle task");
+    await pickStatus("Canceled");
+    await waitFor(() => expect(kinds(send)).toContain("setTaskStatus"));
+    expect(
+      view.queryByRole("group", { name: "Confirm cancel task" }),
+    ).toBeNull();
+    expect(
+      send.mock.calls.find(([r]) => r.kind === "setTaskStatus")![0],
+    ).toMatchObject({ status: "canceled", revision: 2 });
+    expect(
+      send.mock.calls.find(([r]) => r.kind === "setTaskStatus")![0],
+    ).not.toHaveProperty("stopWorker");
+  });
+
+  it("explains a taken-over worker and leaves its terminal open", async () => {
+    const current = task(1, "in_progress", {
+      title: "My worker",
+      runs: ["r1"],
+      revision: 3,
+    });
+    const { view, send } = await mount({
+      initial: {
+        ...base,
+        tasks: [current],
+        runs: [
+          {
+            runId: "r1",
+            tabName: "backend",
+            status: "running",
+            revision: 1,
+            canTakeover: false,
+            canStop: false,
+            canSend: false,
+            provider: "claude",
+          },
+        ],
+      },
+    });
+    await openStatus(view, "My worker");
+    await pickStatus("Canceled");
+    const group = view.getByRole("group", { name: "Confirm cancel task" });
+    expect(group.textContent).toContain("terminal stays open");
+    fireEvent.click(within(group).getByRole("button", { name: "Cancel task" }));
+    await waitFor(() => expect(kinds(send)).toContain("setTaskStatus"));
+    const request = send.mock.calls.find(
+      ([r]) => r.kind === "setTaskStatus",
+    )![0];
+    expect(request).toMatchObject({ status: "canceled" });
+    expect(request).not.toHaveProperty("stopWorker");
+  });
+
+  it("turns Canceled off with a reason without the Stop permission", async () => {
+    const current = task(1, "in_progress", {
+      title: "Protected worker",
+      runs: ["r1"],
+    });
+    const { view } = await mount({
+      initial: {
+        ...base,
+        tasks: [current],
+        runs: [
+          {
+            runId: "r1",
+            tabName: "backend",
+            status: "running",
+            revision: 1,
+            canTakeover: false,
+            canStop: false,
+            canSend: true,
+            provider: "claude",
+          },
+        ],
+      },
+    });
+    await openStatus(view, "Protected worker");
+    await menus();
+    const canceled = screen.getByRole("menuitemradio", { name: /Canceled/ });
+    expect(canceled.getAttribute("aria-disabled")).toBe("true");
+    expect(canceled.textContent).toContain("Stop permission needed");
+  });
+
+  it("keeps Stop worker in the menu after a task is marked Done with a live worker", async () => {
+    const done = task(1, "done", { title: "Checked task", runs: ["r1"] });
+    const { view } = await mount({
+      initial: {
+        ...base,
+        tasks: [done],
+        runs: [
+          {
+            runId: "r1",
+            tabName: "backend",
+            title: "Checked task",
+            status: "running",
+            revision: 1,
+            canTakeover: false,
+            canStop: true,
+            provider: "claude",
+          },
+        ],
+      },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Show" }));
+    flush();
+    await openMore(view, "More: Checked task");
+    expect(screen.getByRole("menuitem", { name: "Stop worker" })).toBeTruthy();
+  });
+
+  it("says the task changed meanwhile on stale_context and lists again", async () => {
+    const current = task(1, "planned", { title: "Race task", revision: 1 });
+    const { view, send } = await mount({
+      initial: { ...base, tasks: [current] },
+      handle: (request) =>
+        request.kind === "list"
+          ? { ...base, tasks: [current] }
+          : request.kind === "setTaskStatus"
+            ? Promise.reject(new Error("stale_context"))
+            : { runs: [] },
+    });
+    await openStatus(view, "Race task");
+    await pickStatus("Done");
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain(
+        "This task changed meanwhile. Choose again.",
+      ),
+    );
+    const lists = send.mock.calls.filter(([r]) => r.kind === "list");
+    expect(lists.length).toBeGreaterThan(1);
+  });
+});
+
+describe("rows, menus and text", () => {
+  it("does not move a row or close its menu while the host changes it, and keeps focus", async () => {
+    let tasks = [
+      task(1, "in_progress", { title: "First", runs: ["r1"] }),
+      task(2, "in_progress", { title: "Second", runs: ["r2"] }),
+    ];
+    const { view } = await mount({
+      initial: { ...base, tasks },
+      handle: (request) =>
+        request.kind === "list" ? { ...base, tasks } : { runs: [] },
+    });
+    const first = view.getByText("First");
+    const second = view.getByText("Second");
+    const row = first.closest("article")!;
+    expect(
+      first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await openStatus(view, "First");
+    tasks = [
+      task(1, "waiting", {
+        title: "First",
+        runs: ["r1"],
+        updatedAt: Date.now(),
+      }),
+      task(2, "in_progress", { title: "Second", runs: ["r2"] }),
+    ];
+    topics.publish({ activationEpoch: 1, revision: 1 });
+    await settle();
+    await waitFor(() => expect(view.getByText("First")).toBeTruthy());
+    // The row keeps its node and place while the menu is open.
+    expect(view.getByText("First").closest("article")).toBe(row);
+    expect(
+      view
+        .getByText("First")
+        .compareDocumentPosition(view.getByText("Second")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // Text updates in place: the status label changed under the open menu.
+    expect(
+      view.getByRole("button", {
+        name: "Status: Waiting. Change status of First",
+      }),
+    ).toBeTruthy();
+    // The menu stays open.
+    expect(screen.getByRole("menu")).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("menu"), {
+      key: "Escape",
+    });
+    flush();
+    const statusButton = view.getByRole("button", {
+      name: "Status: Waiting. Change status of First",
+    });
+    statusButton.focus();
+    topics.publish({ activationEpoch: 1, revision: 2 });
+    await settle();
+    expect(document.activeElement).toBe(statusButton);
+    statusButton.blur();
+    flush();
+    await settle();
+    // After the focus leaves the list the new order applies.
+    await waitFor(() =>
+      expect(
+        view
+          .getByText("First")
+          .compareDocumentPosition(view.getByText("Second")) &
+          Node.DOCUMENT_POSITION_PRECEDING,
+      ).toBeTruthy(),
+    );
+  });
+
+  it("shows titles and notes from an agent as plain text", async () => {
+    const current = task(1, "needs_you", {
+      title: "<b>Fix</b> the CSV",
+      note: 'See <a href="https://example.test">this</a> and <script>x</script>',
+      reason: "question",
+      runs: ["rq"],
+    });
+    const { view } = await mount({
+      initial: {
+        ...base,
+        tasks: [current],
+        runs: [
+          {
+            runId: "rq",
+            tabName: "tests",
+            status: "question",
+            revision: 1,
+            canTakeover: false,
+            report: "<b>which format?</b>",
+          },
+        ],
+      },
+    });
+    const row = view.getByText("<b>Fix</b> the CSV").closest("article")!;
+    expect(row.textContent).toContain("<b>Fix</b> the CSV");
+    expect(row.textContent).toContain("Question: <b>which format?</b>");
+    expect(row.querySelector("b")).toBeNull();
+    expect(row.querySelector("a")).toBeNull();
+    expect(view.queryByRole("link")).toBeNull();
+    expect(row.querySelector("script")).toBeNull();
+  });
+
+  it("shows the status as text and no menu without the Assign right", async () => {
+    const { view } = await mount({
+      initial: {
+        ...base,
+        canSetStatus: false,
+        canStart: false,
+        canManage: false,
+        tasks: [task(1, "planned", { title: "Read only" })],
+      },
+    });
+    expect(view.queryByRole("button", { name: /Change status/ })).toBeNull();
+    const row = view.getByText("Read only").closest("article")!;
+    expect(within(row).getByText("Planned")).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: /More:/ })).toBeNull();
+  });
+
+  it("reaches every moved action from the row menu or the opened row", async () => {
+    const current = task(1, "in_progress", {
+      title: "Fix CSV",
+      runs: ["r1"],
+      revision: 2,
+    });
+    const onOpenFile = vi.fn();
+    const run = {
+      runId: "r1",
+      tabName: "backend",
+      title: "Fix CSV",
+      status: "running",
+      revision: 3,
+      canTakeover: true,
+      canReturn: true,
+      canStop: true,
+      canSend: true,
+      tabId: 8,
+      provider: "claude",
+      artifact: "src/report.md",
+      messages: [{ sender: "coordinator", text: "look here" }],
+    };
+    const listReply = { ...base, tasks: [current], runs: [run] };
+    const { view, send, focus } = await mount({
+      initial: listReply,
+      props: { onOpenFile },
+      handle: () => listReply,
+    });
+    await openMore(view, "More: Fix CSV");
+    expect(screen.getByRole("menuitem", { name: "Open tab" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Stop worker" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Take over" })).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Return to coordinator" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open tab" }));
+    expect(focus).toHaveBeenCalledWith(8);
+    flush();
+    await openMore(view, "More: Fix CSV");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Stop worker" }));
+    flush();
+    expect(
+      view.getByRole("group", { name: "Confirm stop backend" }),
+    ).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+    flush();
+
+    fireEvent.click(view.getByText("Fix CSV").closest("button")!);
+    flush();
+    expect(view.getByRole("button", { name: "Open file" })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Open file" }));
+    expect(onOpenFile).toHaveBeenCalledWith("src/report.md");
+    expect(view.getByText(/look here/)).toBeTruthy();
+    expect(view.getByRole("group", { name: "Inbox for backend" })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Take over" }));
+    await waitFor(() => expect(kinds(send)).toContain("takeover"));
+    await settle();
+    fireEvent.click(view.getByText("Return to coordinator").closest("button")!);
+    await waitFor(() => expect(kinds(send)).toContain("returnRun"));
+  });
+
+  it("opens a waiting brief by itself and keeps messages and copy brief in the opened row", async () => {
+    const current = task(1, "needs_you", {
+      title: "Paste task",
+      runs: ["rp"],
+      reason: "brief",
+    });
+    const { view, send } = await mount({
+      initial: {
+        ...base,
+        tasks: [current],
+        runs: [
+          {
+            runId: "rp",
+            tabName: "waiting",
+            title: "Paste task",
+            status: "waiting_paste",
+            revision: 1,
+            canTakeover: false,
+            canSend: true,
+            brief: "Do the thing",
+            pasteState: "typed",
+            provider: "claude",
+          },
+        ],
+      },
+    });
+    await settle();
+    expect(view.getByText("Do the thing")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "I pasted it" }));
+    await waitFor(() => expect(kinds(send)).toContain("dismissBrief"));
+    expect(
+      send.mock.calls.find(([r]) => r.kind === "dismissBrief")![0],
+    ).toMatchObject({ kind: "dismissBrief", runId: "rp", revision: 1 });
+  });
+
+  it("continues with a new worker on the same task from the row menu", async () => {
+    const done = task(4, "done", { title: "Fix CSV", runs: ["r1"] });
+    const { view, send } = await mount({
+      initial: {
+        ...base,
+        tasks: [done],
+        runs: [
+          {
+            runId: "r1",
+            tabName: "backend",
+            title: "Fix CSV",
+            status: "done",
+            revision: 2,
+            canTakeover: false,
+            canSend: true,
+            provider: "claude",
+            model: "opus",
+            role: "reviewer",
+          },
+        ],
+      },
+      handle: (request) =>
+        request.kind === "list"
+          ? {
+              ...base,
+              tasks: [done],
+              runs: [
+                {
+                  runId: "r1",
+                  tabName: "backend",
+                  title: "Fix CSV",
+                  status: "done",
+                  revision: 2,
+                  canTakeover: false,
+                  canSend: true,
+                  provider: "claude",
+                  model: "opus",
+                  role: "reviewer",
+                },
+              ],
+            }
+          : request.kind === "reserve"
+            ? { runs: [], approvalId: "ticket" }
+            : { runs: [] },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Show" }));
+    flush();
+    fireEvent.click(view.getByRole("button", { name: "More: Fix CSV" }));
+    flush();
+    await menus();
+    fireEvent.click(
+      screen.getByRole("menuitem", {
+        name: "Continue with a new worker",
+      }),
+    );
+    flush();
+    expect(
+      view
+        .getByRole("tab", { name: "Coordinator" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(view.getByText("Continues Fix CSV")).toBeTruthy();
+    fireEvent.input(view.getByLabelText("Worker 1 brief"), {
+      target: { value: "Do it again" },
+    });
+    flush();
+    fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+    await waitFor(() => expect(kinds(send)).toContain("reserve"));
+    expect(
+      send.mock.calls.find(([r]) => r.kind === "reserve")![0],
+    ).toMatchObject({
+      kind: "reserve",
+      members: [
+        {
+          provider: "claude",
+          model: "opus",
+          role: "reviewer",
+          title: "Fix CSV",
+          origin: "r1",
+          task: 4,
+          brief: "Do it again",
+        },
+      ],
+    });
+  });
+
+  it("clears closed tasks and finished runs from the Closed header", async () => {
+    const { view, send } = await mount({
+      initial: {
+        ...base,
+        tasks: [task(1, "done", { title: "Closed one" })],
+      },
+      handle: (request) =>
+        request.kind === "list"
+          ? { ...base, tasks: [task(1, "done", { title: "Closed one" })] }
+          : request.kind === "clearTasks"
+            ? { runs: [], finished: [] }
+            : { runs: [] },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(kinds(send)).toContain("clearTasks"));
+  });
+});
+
+describe("task review identity", () => {
+  it("keeps the task through reserve, the review digest and approve", async () => {
+    const shown = [
+      {
+        provider: "claude",
+        tabName: "backend",
+        brief: "Do the part",
+        task: 4,
+      },
+    ];
+    const requests: WorkerRequest[] = [];
+    const outcome = await approveGroup({
+      send: async (request) => {
+        requests.push(request);
+        if (request.kind === "claimProposals")
+          return { runs: [], members: shown };
+        if (request.kind === "reserve")
+          return { runs: [], approvalId: "ticket", members: shown };
+        return { runs: [] };
+      },
+      scope: { spaceId: "A", activationEpoch: 1, bootId: "b" },
+      ids: ["p1"],
+      shown: shown as never,
+      requestId: "req-1",
+      allow: false,
+      isCurrent: () => true,
+      onDraft: () => {},
+      withdraw: () => {},
+    });
+    expect(outcome.outcome).toBe("approved");
+    expect(requests.find((r) => r.kind === "reserve")).toMatchObject({
+      members: [{ task: 4 }],
+    });
+    expect(requests.find((r) => r.kind === "approve")).toMatchObject({
+      members: [{ task: 4 }],
+    });
+    expect(sameReview(shown as never, [{ ...shown[0], task: 5 }])).toBe(false);
+    expect(sameReview(shown as never, shown as never)).toBe(true);
+  });
+});

@@ -209,8 +209,7 @@ it("groups each state, hides empty groups, and shows the coordinator line", asyn
     ],
   };
   const { view, send } = await mount({ initial });
-  expect(view.getByText("coordinator · Claude")).toBeTruthy();
-  expect(view.getByText("Always allow")).toBeTruthy();
+  expect(view.getByText(/coordinator · running/)).toBeTruthy();
   expect(
     view.getByText(
       "Allowed for this session: Claude and Codex, 3 at once, 2 of 10 used.",
@@ -425,21 +424,23 @@ it("continues a finished task into the draft form with agent, model, role, title
   );
 });
 
-it("pastes the exact new task text without Enter and opens the draft form", async () => {
-  const insert = vi.fn();
+it("has no New task button and opens the worker form from Advanced on the Coordinator page", async () => {
   const initial: WorkerResult = { ...base };
-  const { view } = await mount({ initial, props: { insert } });
-  fireEvent.click(view.getByRole("button", { name: "New task" }));
+  const { view } = await mount({ initial });
+  expect(view.queryByRole("button", { name: "New task" })).toBeNull();
+  expect(view.queryByLabelText("New task text")).toBeNull();
+  fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
   flush();
-  const text = "Fix the CSV\nplease";
-  fireEvent.input(view.getByLabelText("New task text"), {
-    target: { value: text },
-  });
+  const summary = view.getByText("Advanced");
+  const details = summary.closest("details")!;
+  fireEvent.click(summary);
+  if (!details.open) {
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+  }
   flush();
-  expect(view.getByText("Press Enter there to send it.")).toBeTruthy();
-  fireEvent.click(view.getByRole("button", { name: "Paste into coordinator" }));
-  expect(insert).toHaveBeenCalledWith(5, text);
-  fireEvent.click(view.getByRole("button", { name: "Start a worker myself" }));
+  expect(view.getByText("Start a worker without the coordinator")).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Start..." }));
   flush();
   expect(view.getByLabelText("Worker 1 brief")).toBeTruthy();
 });
@@ -678,7 +679,7 @@ it("moves a complete run to Done and keeps open tab, stop and follow up", async 
   expect(view.getByText("Continues Finished task")).toBeTruthy();
 });
 
-it("gives the agent select, task title and worktrees row touch heights", async () => {
+it("leaves control size to panelControls.css instead of old per-control classes", async () => {
   const initial: WorkerResult = {
     ...base,
     finished: [
@@ -696,17 +697,10 @@ it("gives the agent select, task title and worktrees row touch heights", async (
     props: { worktreeRoot: "/work", onOpenWorktree: vi.fn() },
   });
   const title = view.getByText("Done task");
-  expect(title.closest("button")?.className).toContain(
-    "pointer-coarse:min-h-11",
-  );
+  expect(title.closest("button")?.className).not.toContain("pointer-coarse");
   const trees = view.getByText("Isolated Git worktrees");
-  expect(trees.className).toContain("pointer-coarse:min-h-11");
-  fireEvent.click(view.getByRole("button", { name: "New task" }));
-  flush();
-  fireEvent.click(view.getByRole("button", { name: "Start a worker myself" }));
-  flush();
-  const agent = view.getByRole("combobox", { name: "Worker 1 agent" });
-  expect(agent.className).toContain("pointer-coarse:min-h-11");
+  expect(trees.className).not.toContain("pointer-coarse");
+  expect(view.queryByRole("button", { name: "New task" })).toBeNull();
 });
 
 it("shows one reach notice per worker only in its state and removes it on connected", async () => {
@@ -874,11 +868,17 @@ it("adds the tools line to the review only when the reserve reply says so", asyn
     ));
     flush();
     await settle();
-    fireEvent.click(view.getByRole("button", { name: "New task" }));
+    fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
     flush();
-    fireEvent.click(
-      view.getByRole("button", { name: "Start a worker myself" }),
-    );
+    const summary = view.getByText("Advanced");
+    const details = summary.closest("details")!;
+    fireEvent.click(summary);
+    if (!details.open) {
+      details.open = true;
+      details.dispatchEvent(new Event("toggle"));
+    }
+    flush();
+    fireEvent.click(view.getByRole("button", { name: "Start..." }));
     flush();
     fireEvent.input(view.getByLabelText("Worker 1 brief"), {
       target: { value: "Do one" },

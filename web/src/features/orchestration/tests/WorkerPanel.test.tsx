@@ -107,9 +107,17 @@ async function mount(
 type Mounted = Awaited<ReturnType<typeof mount>>;
 
 function openDraft(view: Mounted["view"]) {
-  fireEvent.click(view.getByRole("button", { name: "New task" }));
+  fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
   flush();
-  fireEvent.click(view.getByRole("button", { name: "Start a worker myself" }));
+  const summary = view.getByText("Advanced");
+  const details = summary.closest("details");
+  fireEvent.click(summary);
+  if (details && !details.open) {
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+  }
+  flush();
+  fireEvent.click(view.getByRole("button", { name: "Start..." }));
   flush();
 }
 
@@ -396,6 +404,8 @@ it("keeps the draft through closing and withdraws a late review", async () => {
   setOpen(true);
   flush();
   await settle();
+  fireEvent.click(view.getByRole("tab", { name: "Coordinator" }));
+  flush();
   expect(
     (view.getByLabelText("Worker 1 brief") as HTMLTextAreaElement).value,
   ).toBe("Do the part");

@@ -223,7 +223,6 @@ function Bar(props: ApprovalBarProps) {
               <Button
                 size="sm"
                 variant="outline"
-                class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 aria-expanded={
                   detailsOpen() || session.group()?.changed ? "true" : "false"
                 }
@@ -237,18 +236,12 @@ function Bar(props: ApprovalBarProps) {
               <Button
                 size="sm"
                 variant="outline"
-                class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 disabled={session.busy()}
                 onClick={decline}
               >
                 Decline
               </Button>
-              <Button
-                size="sm"
-                class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                disabled={session.busy()}
-                onClick={approve}
-              >
+              <Button size="sm" disabled={session.busy()} onClick={approve}>
                 Approve {wants()}
               </Button>
             </div>
@@ -280,7 +273,6 @@ function Bar(props: ApprovalBarProps) {
                 <Button
                   size="sm"
                   variant="outline"
-                  class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                   onClick={() => {
                     const tabId = run().tabId;
                     if (tabId !== undefined) session.focus(tabId);

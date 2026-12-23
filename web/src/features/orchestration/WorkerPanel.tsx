@@ -9,10 +9,10 @@ import {
   newRequestId,
   withoutShown,
 } from "./approveGroup";
-import CoordinatorPage from "./CoordinatorPage";
+import CoordinatorPage, { StartWorkerRow } from "./CoordinatorPage";
 import StartCoordinator, { ApprovalMode } from "./StartCoordinator";
 import type { StopRequest } from "./StopRequests";
-import TasksPage from "./TasksPage";
+import TasksPage, { DraftForm } from "./TasksPage";
 import TeamSettings, { MODEL_PATTERN, type Team } from "./TeamSettings";
 
 export type { StopRequest };
@@ -35,6 +35,7 @@ export type Member = {
   skills?: string[];
   taskSkills?: string[];
   tools?: boolean;
+  task?: number;
 };
 type Request =
   | { kind: "reserve"; requestId: string; members: Member[] }
@@ -81,6 +82,13 @@ type Request =
   | { kind: "declineProposals"; ids: string[] }
   | { kind: "clearTasks" }
   | {
+      kind: "setTaskStatus";
+      task: number;
+      revision: number;
+      status: TaskStatus;
+      stopWorker?: boolean;
+    }
+  | {
       kind: "allowSession";
       ids: string[];
       commands: string[];
@@ -125,6 +133,27 @@ export type Run = {
   child?: boolean;
   reach?: Reach;
   messages?: WorkerMessage[];
+};
+export type TaskStatus =
+  | "planned"
+  | "in_progress"
+  | "waiting"
+  | "needs_you"
+  | "done"
+  | "canceled";
+export type TaskReason = "approval" | "question" | "stop" | "brief";
+export type TaskItem = {
+  id: number;
+  title: string;
+  status: TaskStatus;
+  stored?: TaskStatus;
+  note?: string;
+  setBy?: string;
+  revision: number;
+  runs?: string[];
+  reason?: TaskReason;
+  createdAt?: number;
+  updatedAt?: number;
 };
 export type WorkerMessage = {
   sender: string;
@@ -191,6 +220,8 @@ export type WorkerResult = {
   members?: Member[];
   path?: string;
   finished?: FinishedTask[];
+  tasks?: TaskItem[];
+  canSetStatus?: boolean;
   canClear?: boolean;
   canStart?: boolean;
   lastProvider?: string;
@@ -373,12 +404,7 @@ function Panel(props: WorkerPanelProps) {
           >
             Agents · {props.name}
           </strong>
-          <Button
-            size="sm"
-            variant="ghost"
-            class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            onClick={props.close}
-          >
+          <Button size="sm" variant="ghost" onClick={props.close}>
             Close
           </Button>
         </header>
@@ -396,7 +422,7 @@ function Panel(props: WorkerPanelProps) {
               aria-controls={`${base}-panel-${id}`}
               tabindex={tab() === id ? 0 : -1}
               class={[
-                "min-h-8 border-b-2 px-0 py-1 text-xs pointer-coarse:min-h-11 pointer-coarse:min-w-11",
+                "border-b-2 px-0 py-1 text-xs",
                 tab() === id
                   ? "border-koma-accent text-koma-fg"
                   : "border-transparent text-koma-dim hover:text-koma-fg",
@@ -426,7 +452,10 @@ function Panel(props: WorkerPanelProps) {
                 approvalMode={approvalMode}
               />
             </Show>
-            <TasksPage session={session} />
+            <TasksPage
+              session={session}
+              onOpenDraft={() => setTab("coordinator")}
+            />
           </div>
         </Show>
         <Show when={tab() === "coordinator"}>
@@ -439,19 +468,30 @@ function Panel(props: WorkerPanelProps) {
             <Show
               when={hasCoordinator()}
               fallback={
-                <StartCoordinator
-                  agents={props.agents ?? []}
-                  canStart={canStart()}
-                  lastProvider={lastProvider()}
-                  busy={session.busy()}
-                  start={start}
-                  adopt={adopt}
-                  approvalMode={approvalMode}
-                />
+                <>
+                  <StartCoordinator
+                    agents={props.agents ?? []}
+                    canStart={canStart()}
+                    lastProvider={lastProvider()}
+                    busy={session.busy()}
+                    start={start}
+                    adopt={adopt}
+                    approvalMode={approvalMode}
+                  />
+                  <details class="min-w-0">
+                    <summary class="cursor-pointer text-[11px] font-semibold text-koma-dim">
+                      Advanced
+                    </summary>
+                    <div class="flex min-w-0 flex-col gap-2 pt-2">
+                      <StartWorkerRow session={session} />
+                    </div>
+                  </details>
+                </>
               }
             >
               <CoordinatorPage session={session} />
             </Show>
+            <DraftForm session={session} />
           </div>
         </Show>
         <Show when={session.error()}>
@@ -496,6 +536,7 @@ export function createSession(props: WorkerSessionProps) {
   const [touched, setTouched] = createSignal(!!kept);
   const [confirmDiscard, setConfirmDiscard] = createSignal(false);
   const [formOpen, setFormOpen] = createSignal(!!kept);
+  const [continueLabel, setContinueLabel] = createSignal<string>();
   const group = () => {
     groupVersion();
     return groupStore.get(key);
@@ -844,6 +885,7 @@ export function createSession(props: WorkerSessionProps) {
       }
       if (
         request.kind === "bindCoordinator" ||
+        request.kind === "setTaskStatus" ||
         request.kind === "decideStop" ||
         request.kind === "startCoordinator" ||
         request.kind === "stopCoordinator" ||
@@ -917,6 +959,7 @@ export function createSession(props: WorkerSessionProps) {
         syncHeldDraft();
         listNeeded = true;
       }
+      if (request.kind === "setTaskStatus") listNeeded = true;
       if (request.kind === "declineProposals") {
         const held = untrack(group);
         if (!held?.claimed && !held?.approvalId) {
@@ -1086,6 +1129,46 @@ export function createSession(props: WorkerSessionProps) {
   }
   function clearTasks() {
     return act({ kind: "clearTasks" });
+  }
+  function setTaskStatus(
+    task: number,
+    revision: number,
+    status: TaskStatus,
+    stopWorker?: boolean,
+  ) {
+    return act({
+      kind: "setTaskStatus",
+      task,
+      revision,
+      status,
+      ...(stopWorker ? { stopWorker: true } : {}),
+    });
+  }
+  function startFromTask(
+    item: {
+      title?: string;
+      tabName?: string;
+      provider?: string;
+      model?: string;
+      role?: string | null;
+      id?: string;
+      task?: number;
+    },
+    fallbackProvider: string,
+  ) {
+    setContinueLabel(item.title?.trim() || item.tabName || "this task");
+    startDraft([
+      {
+        provider: item.provider ?? fallbackProvider,
+        model: item.model,
+        role: item.role ?? undefined,
+        title: item.title,
+        origin: item.id,
+        task: item.task,
+        tabName: item.tabName || "worker-1",
+        brief: "",
+      },
+    ]);
   }
   function endAllow() {
     return act({ kind: "endAllow" });
@@ -1306,6 +1389,8 @@ export function createSession(props: WorkerSessionProps) {
     setConfirmDiscard,
     formOpen,
     setFormOpen,
+    continueLabel,
+    setContinueLabel,
     group,
     shownFor,
     clearGroup,
@@ -1328,6 +1413,8 @@ export function createSession(props: WorkerSessionProps) {
     changeApproval,
     declineProposals,
     clearTasks,
+    setTaskStatus,
+    startFromTask,
     endAllow,
     approveProposals,
     saveTeam,

@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@solidjs/testing-library";
 import { flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MISSING_NOTICE, TAKEN_OVER_NOTICE } from "../TaskRow";
@@ -101,6 +107,17 @@ type Mounted = Awaited<ReturnType<typeof mount>>;
 const kinds = (send: Mounted["send"]) =>
   send.mock.calls.map(([request]) => request.kind);
 
+async function openMore(view: Mounted["view"]) {
+  fireEvent.click(view.getByRole("button", { name: "More: coordinator" }));
+  flush();
+  await screen.findByRole("menu", { name: "More: coordinator" });
+}
+
+async function pickMore(name: string) {
+  fireEvent.click(await screen.findByRole("menuitem", { name }));
+  flush();
+}
+
 const runningState = {
   state: "running" as const,
   name: "lead",
@@ -126,12 +143,12 @@ it("shows coordinator state, stops once after asking, and says workers keep runn
           ? { runs: [] }
           : { runs: [] },
   });
-  expect(view.getByText(/lead · Claude · running/)).toBeTruthy();
+  expect(view.getByText(/lead · running/)).toBeTruthy();
   expect(view.getByText(/25 min/)).toBeTruthy();
   fireEvent.click(view.getByRole("button", { name: "Open tab" }));
   expect(focus).toHaveBeenCalledWith(9);
-  fireEvent.click(view.getByRole("button", { name: "Stop" }));
-  flush();
+  await openMore(view);
+  await pickMore("Stop...");
   expect(kinds(send)).not.toContain("stopCoordinator");
   const group = view.getByRole("group", { name: "Confirm stop coordinator" });
   expect(group.textContent).toContain("workers keep running");
@@ -141,8 +158,8 @@ it("shows coordinator state, stops once after asking, and says workers keep runn
     view.queryByRole("group", { name: "Confirm stop coordinator" }),
   ).toBeNull();
   expect(kinds(send)).not.toContain("stopCoordinator");
-  fireEvent.click(view.getByRole("button", { name: "Stop" }));
-  flush();
+  await openMore(view);
+  await pickMore("Stop...");
   const confirm = view.getByRole("button", { name: "Confirm stop" });
   fireEvent.click(confirm);
   fireEvent.click(confirm);
@@ -169,8 +186,8 @@ it("asks once before replacing and then stops and starts a new coordinator", asy
           ? { runs: [], tabId: 12 }
           : { runs: [] },
   });
-  fireEvent.click(view.getByRole("button", { name: "Replace" }));
-  flush();
+  await openMore(view);
+  await pickMore("Replace...");
   expect(kinds(send)).not.toContain("stopCoordinator");
   expect(kinds(send)).not.toContain("startCoordinator");
   const group = view.getByRole("group", {
@@ -205,7 +222,9 @@ it("unbinds a hand-bound or legacy coordinator", async () => {
   };
   const old = await mount({ initial: legacy });
   expect(old.view.getByText("Coordinator · lead")).toBeTruthy();
-  fireEvent.click(old.view.getByRole("button", { name: "Unbind coordinator" }));
+  fireEvent.click(old.view.getByRole("button", { name: "More: coordinator" }));
+  flush();
+  await pickMore("Unbind");
   await waitFor(() => expect(kinds(old.send)).toContain("bindCoordinator"));
   expect(
     old.send.mock.calls.find(([r]) => r.kind === "bindCoordinator")![0],
@@ -218,9 +237,9 @@ it("unbinds a hand-bound or legacy coordinator", async () => {
       coordinatorState: { ...runningState, canStop: false, byHand: true },
     },
   });
-  fireEvent.click(
-    hand.view.getByRole("button", { name: "Unbind coordinator" }),
-  );
+  fireEvent.click(hand.view.getByRole("button", { name: "More: coordinator" }));
+  flush();
+  await pickMore("Unbind");
   await waitFor(() => expect(kinds(hand.send)).toContain("bindCoordinator"));
 });
 
@@ -458,7 +477,6 @@ it("keeps Advanced closed, then holds model, start text, bind, commands and Team
           : { runs: [] },
   });
   const summary = view.getByText("Advanced");
-  expect(summary.className).toContain("pointer-coarse:min-h-11");
   const details = summary.closest("details")!;
   expect(details.open).toBe(false);
   fireEvent.click(summary);
@@ -476,13 +494,13 @@ it("keeps Advanced closed, then holds model, start text, bind, commands and Team
   expect((view.getByLabelText("Start text") as HTMLTextAreaElement).value).toBe(
     "Wait",
   );
-  fireEvent.click(view.getByRole("button", { name: "Bind current terminal" }));
+  fireEvent.click(view.getByRole("button", { name: "Use current terminal" }));
   await waitFor(() => expect(kinds(send)).toContain("bindCoordinator"));
   expect(
     send.mock.calls.find(([r]) => r.kind === "bindCoordinator")![0],
   ).toMatchObject({ kind: "bindCoordinator", pane: 4 });
   await settle();
-  fireEvent.click(view.getByRole("button", { name: "Team settings" }));
+  fireEvent.click(view.getByRole("button", { name: "Edit" }));
   await settle();
   expect(view.getByText("Team settings")).toBeTruthy();
   fireEvent.click(view.getByRole("button", { name: "Save" }));
