@@ -60,33 +60,44 @@ export function SettingsProvider(props: { children: Element }) {
     durable?: boolean,
     report?: ErrorReporter,
   ) => run(() => commands.settingsUpdate(patch, durable ?? null), report);
-  const value: SettingsForm = {
-    get prefs() {
-      if (!topic.value) throw new Error("Settings have not loaded");
-      return topic.value;
-    },
-    async update(patch, durable, report) {
+  const actions = {
+    update: async (
+      patch: SettingsPatch_Deserialize,
+      durable?: boolean,
+      report?: ErrorReporter,
+    ) => {
       await updateWithRevision(patch, durable, report);
     },
     updateWithRevision,
-    run: async (action, report) => {
+    run: async (action: () => Promise<unknown>, report?: ErrorReporter) => {
       await run(action, report);
     },
-    submit: (action, report) => void run(action, report).catch(() => {}),
+    submit: (action: () => Promise<unknown>, report?: ErrorReporter) =>
+      void run(action, report).catch(() => {}),
   };
   return (
-    <SettingsContext value={value}>
-      <Show
-        when={topic.value}
-        fallback={
-          <p role="status" class="text-xs text-muted-foreground">
-            Loading settings…
-          </p>
-        }
-      >
-        {props.children}
-      </Show>
-    </SettingsContext>
+    <Show
+      when={topic.value}
+      fallback={
+        <p role="status" class="text-xs text-muted-foreground">
+          Loading settings…
+        </p>
+      }
+    >
+      {(prefs) => {
+        // Read what `Show` saw: while a section still loads, the topic itself
+        // can still answer with the empty state from before.
+        const value: SettingsForm = {
+          ...actions,
+          get prefs() {
+            return prefs();
+          },
+        };
+        return (
+          <SettingsContext value={value}>{props.children}</SettingsContext>
+        );
+      }}
+    </Show>
   );
 }
 
