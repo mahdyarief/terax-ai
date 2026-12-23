@@ -173,9 +173,26 @@ fn freebuff_under(listing: &str, root: u32) -> bool {
 fn agent_in_group(listing: &str, group: libc::pid_t) -> Option<String> {
     use terax_pty_core::agent_detect::{program_agent, DEFAULT_AGENTS};
     let agents: Vec<String> = DEFAULT_AGENTS.iter().map(|agent| agent.to_string()).collect();
-    listing.lines().find_map(|line| {
-        let mut words = line.split_whitespace();
-        (words.next()?.parse() == Ok(group)).then(|| program_agent(words, &agents))?
+    let programs = || {
+        listing.lines().filter_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next()?.parse() == Ok(group)).then_some(words)
+        })
+    };
+    programs()
+        .find_map(|words| program_agent(words, &agents))
+        .or_else(|| programs().any(freebuff_script).then(|| "freebuff".to_owned()))
+}
+
+/// A runner starts a script from Freebuff's own folder, such as
+/// `node /opt/freebuff/index.js`. A script that carries the name itself was
+/// already judged by its arguments.
+#[cfg(unix)]
+fn freebuff_script<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    use crate::modules::agent_adapters::names_freebuff;
+    use terax_pty_core::agent_detect::{program_name, program_word};
+    program_word(&mut words).is_some_and(|(word, runner)| {
+        runner && names_freebuff(word) && !names_freebuff(&program_name(word))
     })
 }
 
@@ -192,6 +209,22 @@ mod tests {
         assert_eq!(agent_in_group(listing, 52).as_deref(), Some("claude"));
         for plain in [50, 51, 99] {
             assert_eq!(agent_in_group(listing, plain), None, "{plain}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn freebuff_behind_a_wrapper_names_its_group() {
+        let listing = " 7 /bin/sh /opt/my-agent\n 7 node /opt/freebuff/index.js\n\
+                        8 node /usr/bin/freebuff-auth run auto\n 9 /bin/sh /opt/my-agent\n\
+                        9 /home/me/bin/freebuff\n 20 node /usr/bin/freebuff-auth list\n\
+                        21 vim /src/freebuff/a.md\n 22 node /usr/bin/freebuff-auth monitor\n\
+                        23 node build.js /src/freebuff\n";
+        for group in [7, 8, 9] {
+            assert_eq!(agent_in_group(listing, group).as_deref(), Some("freebuff"), "{group}");
+        }
+        for group in [20, 21, 22, 23] {
+            assert_eq!(agent_in_group(listing, group), None, "{group}");
         }
     }
 

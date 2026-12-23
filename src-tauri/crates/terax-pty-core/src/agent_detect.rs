@@ -25,7 +25,7 @@ const NOTIFY_DUPLICATE: Duration = Duration::from_secs(1);
 const MAX_NOTIFY_TITLE: usize = 256;
 const MAX_NOTIFY_BODY: usize = 1024;
 
-pub const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini", "pi", "opencode", "grok"];
+pub const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini", "pi", "opencode", "grok", "freebuff"];
 
 /// Extensions of a Windows launcher shim or binary, or of a script `node` runs.
 const LAUNCHER_EXTENSIONS: &[&str] =
@@ -686,9 +686,34 @@ pub fn command_agent(line: &str, agents: &[String]) -> Option<String> {
 /// The agent one command runs, from its words: the program itself, or what a
 /// runner such as `npx` or `node` starts.
 pub fn program_agent<'a>(
-    words: impl Iterator<Item = &'a str>,
+    mut words: impl Iterator<Item = &'a str>,
     agents: &[String],
 ) -> Option<String> {
+    let (word, _) = program_word(&mut words)?;
+    let base = program_name(word);
+    let agent = agents.iter().find(|agent| {
+        base.strip_prefix(agent.as_str()).is_some_and(|rest| {
+            // `claude-code`, `codex@latest`; but `pi-hole` is not Pi.
+            rest.is_empty() || rest.starts_with('@') || rest.starts_with('-') && agent.len() > 2
+        })
+    })?;
+    if agent == "freebuff" && !starts_freebuff(&base, words) {
+        return None;
+    }
+    Some(agent.clone())
+}
+
+/// `freebuff-auth` also lists accounts and shows its own monitor; only its
+/// `run` starts Freebuff. Asking for help or the version starts nothing.
+fn starts_freebuff<'a>(base: &str, args: impl Iterator<Item = &'a str>) -> bool {
+    let mut args = args.filter(|arg| !arg.is_empty());
+    (!base.starts_with("freebuff-auth") || args.next() == Some("run"))
+        && !args.any(|arg| matches!(arg, "--help" | "-h" | "--version" | "-V"))
+}
+
+/// The word that names the program, and whether a runner starts it. `words`
+/// is left at the program's arguments.
+pub fn program_word<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<(&'a str, bool)> {
     let mut runner = false;
     for word in words {
         let assignment = word.split_once('=').is_some_and(|(name, _)| {
@@ -699,23 +724,20 @@ pub fn program_agent<'a>(
         {
             continue;
         }
-        let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
-        let base = strip_launcher_extension(base).to_ascii_lowercase();
+        let base = program_name(word);
         if RUNNERS.contains(&base.as_str()) || runner && RUNNER_VERBS.contains(&base.as_str()) {
             runner = true;
             continue;
         }
-        return agents
-            .iter()
-            .find(|agent| {
-                base.strip_prefix(agent.as_str()).is_some_and(|rest| {
-                    // `claude-code`, `codex@latest`; but `pi-hole` is not Pi.
-                    rest.is_empty() || rest.starts_with('@') || rest.starts_with('-') && agent.len() > 2
-                })
-            })
-            .cloned();
+        return Some((word, runner));
     }
     None
+}
+
+/// The program's own name: no folder, no launcher extension, lower case.
+pub fn program_name(word: &str) -> String {
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    strip_launcher_extension(base).to_ascii_lowercase()
 }
 
 fn strip_launcher_extension(name: &str) -> &str {
@@ -1412,6 +1434,25 @@ mod tests {
             "", "ls codex", "echo codex", "git commit -m claude", "git commit -m 'a; codex'",
             "vim ~/.codex/config.toml", "cd claude", "which codex", "rg \"x|codex\"",
             "make >& codex", "npm install codex", "pi-hole status", "claudexyz", "npx cowsay codex",
+        ] {
+            assert_eq!(command_agent(line, &agents), None, "{line}");
+        }
+    }
+    #[test]
+    fn freebuff_counts_only_when_it_starts_a_session() {
+        let agents: Vec<String> = DEFAULT_AGENTS.iter().map(|a| a.to_string()).collect();
+        for line in [
+            "freebuff", "/home/me/bin/freebuff", "freebuff --model x", "npx -y freebuff@latest",
+            "freebuff-auth run auto", "/opt/x/freebuff-auth run auto", "A=1 freebuff-auth run",
+            "node /usr/lib/freebuff-auth.js run auto", "cd /tmp && freebuff-auth run auto",
+            "C:\\tools\\freebuff-auth.cmd run auto",
+        ] {
+            assert_eq!(command_agent(line, &agents).as_deref(), Some("freebuff"), "{line}");
+        }
+        for line in [
+            "freebuff-auth", "freebuff-auth list", "freebuff-auth monitor", "freebuff-auth --help",
+            "freebuff-auth run --help", "freebuff --version", "freebuff -h", "vim freebuff",
+            "node /usr/lib/freebuff-auth.js list", "freebuffer", "echo freebuff-auth run auto",
         ] {
             assert_eq!(command_agent(line, &agents), None, "{line}");
         }
