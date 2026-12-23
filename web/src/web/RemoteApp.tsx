@@ -1,5 +1,4 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { isTabGone } from "@/core/errorMessage";
 import {
   fetchDevice,
   normalizeDevice,
@@ -517,7 +516,6 @@ export default function RemoteApp(props: {
             }
           }
         }
-        if (isTabGone(error)) return;
         setActionError(error instanceof Error ? error.message : String(error));
       });
   };
