@@ -383,7 +383,17 @@ export function updateAgent(
   };
 }
 
-/** Mirrors the host, which never types into a command that names Freebuff. */
+/**
+ * Mirrors the host: the person pastes Freebuff's task, whatever is stored, and
+ * it gets no model option. A workspace command can start Freebuff on its own.
+ */
+export function startsFreebuff(
+  agent: Pick<AgentProfile, "id" | "command">,
+): boolean {
+  return agent.id === "freebuff" || namesFreebuff(agent.command);
+}
+
+/** Whether a command names Freebuff or a program that starts it. */
 export function namesFreebuff(command: string): boolean {
   return command
     .split(/[\s/\\='",;:]+/)

@@ -11,6 +11,7 @@ import {
   namesFreebuff,
   normalizeAgentSettings,
   resolveAgentProfiles,
+  startsFreebuff,
   updateAgent,
 } from "../../lib/profiles";
 import { hostBuiltins } from "../hostAgents";
@@ -164,6 +165,15 @@ describe("Freebuff", () => {
     const agent = resolveAgentProfiles(own).find((a) => a.id === "freebuff")!;
     expect(commandForWorkspace(agent, "local")).toBe("freebuff");
     expect(commandForWorkspace(agent, "ssh:box")).toBe("freebuff");
+  });
+
+  it("is recognised by its id and its command, not by one workspace", () => {
+    const [claude] = resolveAgentProfiles(DEFAULT_AGENT_SETTINGS);
+    expect(startsFreebuff(claude)).toBe(false);
+    const mixed = { ...claude, workspaceCommands: { "ssh:box": "freebuff" } };
+    expect(startsFreebuff(mixed)).toBe(false);
+    expect(startsFreebuff({ ...claude, command: "freebuff" })).toBe(true);
+    expect(startsFreebuff({ ...freebuff(), command: "my-wrapper" })).toBe(true);
   });
 
   it("is recognised behind other commands, like on the host", () => {
