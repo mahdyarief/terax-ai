@@ -117,3 +117,41 @@ describe("an idle prompt in the browser (real Ghostty core)", () => {
     expect(model.presentationSuppressed()).toBe(false);
   });
 });
+
+// What the host writes for a program whose log lost its front (terax-vt, replay.rs).
+const SHELL = "\x1b[3g\x1b[9G\x1bH\x1b[Hshell 1\r\nshell 2\r\n$ opencode\x1b[3;11H\x1b[0m\x1b[?1049h\x1b[0m";
+const PROGRAM =
+  "\x1b[?1h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?1049h\x1b[?2004h\x1b[H" +
+  "\x1b[0m\x1b[38;2;255;255;255m\x1b[48;2;70;40;120mtitle\x1b[0m\x1b[48;2;70;40;120m\x1b[15X\x1b[15C\x1b[0m\r\nbody" +
+  "\x1b[2;5r\x1b[2;5H\x1b[0m";
+
+describe("a full-screen program after a cut log (real Ghostty core)", () => {
+  const change = "\x1b[3;1H\x1b[38;2;255;255;255;48;2;9;8;7mX";
+  const back = (at: number) => {
+    // The page still has the picture of its last visit.
+    model.write(new TextEncoder().encode("\x1b[?1049hold picture\x1b[?1003h"));
+    meta(20, 6, [[0, 20, 6]]);
+    feed.snapshot("9", btoa(SHELL + PROGRAM + change.slice(0, at)));
+    feed.data("10", btoa(change.slice(at)));
+  };
+
+  it("is whole, in its modes, also when the snapshot ends inside a sequence", () => {
+    for (let at = 0; at <= change.length; at += 1) {
+      back(at);
+      expect(screen()).toBe("title\nbody\nX");
+      const cells = model.renderCells();
+      expect([...cells.background(0)]).toEqual([70, 40, 120]);
+      expect([...cells.background(19)]).toEqual([70, 40, 120]);
+      expect([...cells.background(40)]).toEqual([9, 8, 7]);
+      const modes = [1, 25, 1000, 1003, 1006, 1049, 2004].map((mode) => model.mode(mode));
+      expect(modes).toEqual([true, false, true, false, true, true, true]);
+    }
+  });
+
+  it("leaves to the shell's screen", () => {
+    back(0);
+    feed.data("11", btoa("\x1b[?1049l"));
+    expect(screen()).toBe("shell 1\nshell 2\n$ opencode");
+    expect([model.cursor().x, model.cursor().y]).toEqual([10, 2]);
+  });
+});

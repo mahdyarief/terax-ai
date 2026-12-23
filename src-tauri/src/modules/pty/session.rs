@@ -252,8 +252,43 @@ impl Drop for Session {
 }
 
 impl Session {
+    #[cfg(test)]
     pub(crate) fn replay_snapshot(&self) -> (u64, u64, Vec<u8>) { self.output.replay_snapshot() }
-    pub(crate) fn replay_sized(&self) -> (u64, Vec<u8>, Vec<(usize, u16, u16)>) { self.output.replay_sized() }
+    pub(crate) fn replay_since(&self, seq: u64) -> super::queue::ReplaySince { self.output.replay_since(seq) }
+    /// Output that rebuilds this terminal for a viewer that starts empty. A
+    /// log that lost its front cannot do that, so the host's own model writes
+    /// the terminal down; only an idle shell keeps the log, with its marks.
+    pub(crate) fn replay_view(&self) -> super::queue::ReplayLog {
+        let log = self.output.replay_log();
+        #[cfg(feature = "native-vt")]
+        if log.cut && !super::queue::idle_shell(&log.bytes) {
+            if let Some(view) = self.model_view() {
+                return view;
+            }
+        }
+        log
+    }
+    #[cfg(feature = "native-vt")]
+    fn model_view(&self) -> Option<super::queue::ReplayLog> {
+        // Only the copy is taken under the lock the reader needs. A failure
+        // here must not end the terminal, as a failed `run` does.
+        let frozen = self.native.as_ref()?.run("freeze", |model| {
+            Ok((model.terminal.freeze(), self.output.replay_seq(), model.grid()))
+        });
+        let (frozen, seq, (cols, rows)) = frozen.ok()?;
+        match frozen.and_then(|frozen| frozen.replay()) {
+            Ok(bytes) => Some(super::queue::ReplayLog {
+                seq,
+                bytes,
+                sizes: vec![(0, cols, rows)],
+                cut: false,
+            }),
+            Err(error) => {
+                log::warn!("terminal snapshot from the model failed: {error}");
+                None
+            }
+        }
+    }
     /// A shell at its prompt that no window holds and no browser streams.
     pub(crate) fn unused(&self) -> bool {
         let held = self.output.attached() && !crate::modules::web_remote::is_headless();
