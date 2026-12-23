@@ -1,4 +1,8 @@
 import { commands } from "@/core/commands";
+import type {
+  SpaceView_Serialize,
+  Tab_Serialize,
+} from "@/core/commands";
 import type { PaneContentRegistry } from "@/features/panes/PaneContent";
 import type { PaneCapabilities } from "@/features/panes/paneRuntime";
 import { ghosttyPtyIdForLeaf } from "@/features/terminal/ghostty/ghosttySession";
@@ -269,10 +273,10 @@ function renderPasteTab(tabPatch: Record<string, unknown> = {}) {
     customTitle: null,
     ...tabPatch,
   };
-  const [space, setSpace] = createSignal({
+  const [space, setSpace] = createSignal<SpaceView_Serialize>({
     activeTabId: 4,
     tabMru: [4],
-    tabs: [tab as never],
+    tabs: [tab as unknown as Tab_Serialize],
   });
   let feature!: ReturnType<typeof createTerminalFeature>;
   const view = render(() => {
@@ -337,4 +341,41 @@ it("pastes nothing and says why for private, missing or split panes", async () =
   await split.feature.insert(4, "hello");
   expect(paste).not.toHaveBeenCalled();
   expect(toastEntries()[0]?.notification.title).toBe("Another pane is active");
+});
+
+it("activates a split tab's named pane before pasting into it", async () => {
+  const tree = {
+    kind: "split",
+    id: 40,
+    dir: "row",
+    ratios: [0.5, 0.5],
+    children: [
+      { kind: "leaf", id: 12, slotId: null, cwd: "/work" },
+      { kind: "leaf", id: 13, slotId: null, cwd: "/work" },
+    ],
+  };
+  const { feature, setSpace } = renderPasteTab({
+    tree,
+    activeLeafId: 13,
+  });
+  vi.mocked(commands.workspacePane).mockImplementationOnce((async (
+    _tabId: number,
+    action: { kind: string; leafId?: number },
+  ) => {
+    if (action.kind === "focus" && action.leafId === 12) {
+      setSpace((previous) => ({
+        ...previous,
+        tabs: previous.tabs.map(
+          (item) => ({ ...item, activeLeafId: 12 }) as Tab_Serialize,
+        ),
+      }));
+    }
+    return null;
+  }) as never);
+  await feature.insert(4, "use terax agents", 12);
+  expect(commands.workspacePane).toHaveBeenCalledWith(4, {
+    kind: "focus",
+    leafId: 12,
+  });
+  expect(paste).toHaveBeenCalledExactlyOnceWith(12, "use terax agents");
 });

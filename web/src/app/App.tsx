@@ -1803,30 +1803,57 @@ export function App(props: {
     },
     ...props.registry,
   };
+  type PaneLeaf = {
+    id: number;
+    session?: { agent?: string | null; sessionId?: string } | null;
+  };
+  function paneLeaves(
+    tree: import("@/core/commands").PaneNode_Serialize,
+  ): PaneLeaf[] {
+    if (tree.kind === "leaf") return [{ id: tree.id, session: tree.session }];
+    return tree.children.flatMap(paneLeaves);
+  }
   const detectedAgents = createMemo<DetectedAgent[]>(() => {
     const id = meta()?.id;
     if (!id) return [];
+    const spaceTabs = new Map(
+      (space()?.tabs ?? []).map((tab) => [tab.id, tab]),
+    );
     const titles = new Map(
       (space()?.tabs ?? [])
         .filter((tab) => tab.kind === "terminal" && !tab.private)
         .map((tab) => [tab.id, tab.title]),
     );
-    const found = new Map<number, DetectedAgent>();
+    const found = new Map<string, DetectedAgent>();
     if (remote) {
       for (const tab of scopedTabs?.snapshot()?.tabs ?? []) {
         if (tab.spaceId !== id || tab.kind !== "terminal" || !tab.agent)
           continue;
         const title = titles.get(tab.id);
         if (title === undefined) continue;
+        const spaceTab = spaceTabs.get(tab.id);
+        if (!spaceTab || spaceTab.kind !== "terminal") continue;
+        const leaves = paneLeaves(spaceTab.tree);
         const kind = tab.agent.kind ?? "";
+        const agentPane = (
+          tab.agent as typeof tab.agent & { pane?: number }
+        ).pane;
+        const pane =
+          (typeof agentPane === "number" &&
+          leaves.some((leaf) => leaf.id === agentPane)
+            ? agentPane
+            : undefined) ??
+          leaves.find((leaf) => kind && leaf.session?.agent === kind)?.id ??
+          leaves.find((leaf) => leaf.session)?.id ??
+          (leaves.length === 1 ? leaves[0]?.id : undefined);
+        if (pane === undefined) continue;
         const status =
           tab.agent.silent && tab.agent.state === "idle"
             ? "running"
             : tab.agent.state;
-        const active = tab.panes?.find((pane) => pane.active) ?? tab.panes?.[0];
-        found.set(tab.id, {
+        found.set(`${tab.id}:${pane}`, {
           tabId: tab.id,
-          pane: active?.leafId ?? tab.id,
+          pane,
           title,
           name: kind ? displayAgent(kind) : "Agent",
           status,
@@ -1845,16 +1872,19 @@ export function App(props: {
           : (managed?.phase ?? session?.state ?? activity);
         if (!status) continue;
         const provider = session?.agent;
-        if (found.has(tabId) && !provider) continue;
-        const tab = space()?.tabs.find((item) => item.id === tabId);
-        const activeLeaf =
-          tab?.kind === "terminal"
-            ? (tab.activeLeafId ??
-              (tab.tree.kind === "leaf" ? tab.tree.id : null))
-            : null;
-        found.set(tabId, {
+        const tab = spaceTabs.get(tabId);
+        const pane =
+          leafId ??
+          managed?.leafId ??
+          (tab?.kind === "terminal" && tab.tree.kind === "leaf"
+            ? tab.tree.id
+            : null);
+        if (pane == null) continue;
+        const key = `${tabId}:${pane}`;
+        if (found.has(key) && !provider) continue;
+        found.set(key, {
           tabId,
-          pane: leafId ?? activeLeaf ?? tabId,
+          pane,
           title,
           name: provider ? displayAgent(provider) : "Agent",
           status: status === "starting" ? "running" : String(status),
@@ -2034,7 +2064,7 @@ export function App(props: {
         });
         const target = result.tabId ?? tabId;
         if (result.startText !== undefined)
-          void insert(target, result.startText);
+          void insert(target, result.startText, pane);
         focusTab(target);
       } catch (error) {
         if (scope.switched) toast.error(errorMessage(error));
@@ -2049,9 +2079,13 @@ export function App(props: {
     void flight.then(clear, clear);
     return flight;
   }
-  async function insert(tabId: number, text: string): Promise<void> {
+  async function insert(
+    tabId: number,
+    text: string,
+    pane?: number,
+  ): Promise<void> {
     if (!remote) {
-      await terminalFeature?.insert(tabId, text);
+      await terminalFeature?.insert(tabId, text, pane);
       return;
     }
     if (!remoteGrant.input) {
@@ -2061,12 +2095,7 @@ export function App(props: {
       return;
     }
     const tab = (space()?.tabs ?? []).find((item) => item.id === tabId);
-    const leaf =
-      tab?.kind === "terminal"
-        ? (tab.activeLeafId ??
-          (tab.tree.kind === "leaf" ? tab.tree.id : null))
-        : null;
-    if (tab?.kind !== "terminal" || leaf == null) {
+    if (tab?.kind !== "terminal") {
       toast("Tab is gone", { description: "Nothing was pasted." });
       return;
     }
@@ -2074,16 +2103,41 @@ export function App(props: {
       toast("Tab is private", { description: "Nothing was pasted." });
       return;
     }
-    if (tab.tree.kind !== "leaf") {
+    const leaves = paneLeaves(tab.tree);
+    let leaf = tab.activeLeafId;
+    if (pane !== undefined) {
+      if (!leaves.some((item) => item.id === pane)) {
+        toast("Another pane is active", { description: "Nothing was pasted." });
+        return;
+      }
+      leaf = pane;
+    } else if (tab.tree.kind !== "leaf") {
       toast("Another pane is active", { description: "Nothing was pasted." });
       return;
     }
+    if (leaf == null) {
+      toast("Tab is gone", { description: "Nothing was pasted." });
+      return;
+    }
     remoteTabs?.focusTab(tabId);
+    if (tab.activeLeafId !== leaf || tab.tree.kind !== "leaf") {
+      try {
+        await commands.workspacePane(tabId, { kind: "focus", leafId: leaf });
+      } catch (error) {
+        reportError(error);
+        return;
+      }
+    }
     const mod = await import("@/web/terminal/remoteFileDrop");
     const deadline = Date.now() + 3000;
     let ready = false;
     for (;;) {
-      if (mod.hasRemotePty(leaf) && space()?.activeTabId === tabId) {
+      const current = space()?.tabs.find((item) => item.id === tabId);
+      const active =
+        current?.kind === "terminal" &&
+        current.activeLeafId === leaf &&
+        space()?.activeTabId === tabId;
+      if (active && mod.hasRemotePty(leaf)) {
         ready = true;
         break;
       }

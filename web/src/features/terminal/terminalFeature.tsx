@@ -2,6 +2,7 @@ import { reportError } from "@/app/close";
 import {
   type CloseTarget,
   commands,
+  type PaneNode_Serialize,
   type SpaceView_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
@@ -207,15 +208,14 @@ export function createTerminalFeature(options: {
     );
   };
 
-  async function insert(tabId: number, text: string) {
+  function paneLeafIds(tree: PaneNode_Serialize): number[] {
+    if (tree.kind === "leaf") return [tree.id];
+    return tree.children.flatMap(paneLeafIds);
+  }
+  async function insert(tabId: number, text: string, pane?: number) {
     const view = options.space();
     const tab = view?.tabs.find((item) => item.id === tabId);
-    const leaf =
-      tab?.kind === "terminal"
-        ? (tab.activeLeafId ??
-          (tab.tree.kind === "leaf" ? tab.tree.id : null))
-        : null;
-    if (tab?.kind !== "terminal" || leaf == null) {
+    if (tab?.kind !== "terminal") {
       toast("Tab is gone", { description: "Nothing was pasted." });
       return;
     }
@@ -223,10 +223,27 @@ export function createTerminalFeature(options: {
       toast("Tab is private", { description: "Nothing was pasted." });
       return;
     }
-    if (tab.tree.kind !== "leaf") {
-      toast("Another pane is active", {
-        description: "Nothing was pasted.",
-      });
+    const leafIds = paneLeafIds(tab.tree);
+    let leaf: number | null;
+    if (pane !== undefined) {
+      if (!leafIds.includes(pane)) {
+        toast("Another pane is active", {
+          description: "Nothing was pasted.",
+        });
+        return;
+      }
+      leaf = pane;
+    } else {
+      if (tab.tree.kind !== "leaf") {
+        toast("Another pane is active", {
+          description: "Nothing was pasted.",
+        });
+        return;
+      }
+      leaf = tab.activeLeafId ?? tab.tree.id;
+    }
+    if (leaf == null) {
+      toast("Tab is gone", { description: "Nothing was pasted." });
       return;
     }
     try {
@@ -235,11 +252,27 @@ export function createTerminalFeature(options: {
       reportError(error);
       return;
     }
+    if (tab.activeLeafId !== leaf || tab.tree.kind !== "leaf") {
+      try {
+        await commands.workspacePane(tabId, {
+          kind: "focus",
+          leafId: leaf,
+        });
+      } catch (error) {
+        reportError(error);
+        return;
+      }
+    }
     const deadline = Date.now() + 3000;
     let ready = false;
     for (;;) {
+      const currentTab = options.space()?.tabs.find(
+        (item) => item.id === tabId,
+      );
+      const active =
+        currentTab?.kind === "terminal" && currentTab.activeLeafId === leaf;
       const current = terminals.get(leaf);
-      if (current?.handle() && current.focused()) {
+      if (active && current?.handle() && current.focused()) {
         ready = true;
         break;
       }

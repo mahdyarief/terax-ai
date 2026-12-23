@@ -296,7 +296,38 @@ it("starts a coordinator from off in /app, waiting for the new epoch and focusin
   await vi.waitFor(() => expect(helpers.focusTab).toHaveBeenCalledWith(7));
 });
 
-it("adopts an open agent and pastes without a carriage return", async () => {
+it("adopts an agent in an inactive split pane and pastes into its pane without Enter", async () => {
+  const splitTab = {
+    id: 5,
+    kind: "terminal",
+    title: "docs",
+    activeLeafId: 12,
+    blocks: false,
+    private: false,
+    cold: false,
+    cwd: "/work",
+    tree: {
+      kind: "split",
+      id: 40,
+      dir: "row",
+      ratios: [0.5, 0.5],
+      children: [
+        {
+          kind: "leaf",
+          id: 11,
+          slotId: null,
+          cwd: "/work",
+          session: { agent: "claude", sessionId: "s-1" },
+        },
+        { kind: "leaf", id: 12, slotId: null, cwd: "/work" },
+      ],
+    },
+  };
+  const spaceView = {
+    activeTabId: 5,
+    tabMru: [5],
+    tabs: [splitTab],
+  };
   publish({
     workspace: {
       activeId: "a",
@@ -309,7 +340,7 @@ it("adopts an open agent and pastes without a carriage return", async () => {
         }),
       ],
     },
-    "space:a": { activeTabId: 5, tabMru: [5], tabs: [tab(5, 11)] },
+    "space:a": spaceView,
   });
   helpers.tabs = [
     {
@@ -319,11 +350,26 @@ it("adopts an open agent and pastes without a carriage return", async () => {
       spaceId: "a",
       window: "remote-1",
       agent: { kind: "claude", state: "idle" },
-      panes: [{ leafId: 11, ptyId: 42, active: true }],
+      panes: [
+        { leafId: 1, ptyId: 42, active: false },
+        { leafId: 2, ptyId: 43, active: true },
+      ],
     },
   ];
   registerRemotePty(11, { ptyId: 42, documentNonce: "n", session: "s" });
   setRemotePtyModel(11, { mode: () => false } as never);
+  vi.mocked(commands.workspacePane).mockImplementationOnce((async (
+    tabId: number,
+    action: { kind: string; leafId?: number },
+  ) => {
+    if (tabId === 5 && action.kind === "focus" && action.leafId === 11) {
+      publish({
+        ...store(),
+        "space:a": { ...spaceView, tabs: [{ ...splitTab, activeLeafId: 11 }] },
+      });
+    }
+    return null;
+  }) as never);
   const bound: any[] = [];
   helpers.worker = (request) => {
     const action = request.action;
@@ -357,7 +403,15 @@ it("adopts an open agent and pastes without a carriage return", async () => {
     activationEpoch: 5,
     action: { kind: "bindCoordinator", pane: 11, enable: true },
   });
-  const [, bytes] = helpers.sendInput.mock.calls[0] as [number, Uint8Array];
+  expect(commands.workspacePane).toHaveBeenCalledWith(5, {
+    kind: "focus",
+    leafId: 11,
+  });
+  const [ptyId, bytes] = helpers.sendInput.mock.calls[0] as [
+    number,
+    Uint8Array,
+  ];
+  expect(ptyId).toBe(42);
   expect(new TextDecoder().decode(bytes)).toBe("use terax agents");
   expect(helpers.focusTab).toHaveBeenCalledWith(5);
 });

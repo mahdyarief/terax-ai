@@ -203,6 +203,7 @@ export default function WorkspaceAgents(props: {
   const canAdopt = (row: Row) =>
     !!props.local &&
     !!props.adopt &&
+    row.leafId != null &&
     !row.child &&
     row.role !== "coordinator";
   async function adopt(tabId: number, pane: number) {
@@ -380,7 +381,10 @@ export default function WorkspaceAgents(props: {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => void adopt(row.tabId, row.leafId ?? row.tabId)}
+                      onClick={() => {
+                        if (row.leafId != null)
+                          void adopt(row.tabId, row.leafId);
+                      }}
                     >
                       Let it use workers
                     </Button>
