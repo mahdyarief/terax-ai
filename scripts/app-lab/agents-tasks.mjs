@@ -23,9 +23,8 @@ const REPO = path.resolve(HERE, "../..");
 const FAKES = path.join(REPO, "src-tauri/tests/fakes");
 const TMP = process.env.REACH_TMP || "/home/dy/tmp";
 const BASE_BINARY = "/home/dy/ai-agent/reports/terax-koma-ui/releases/linux-f57b9a7a/terax";
-// A debug build and the installed release have different app identifiers, so
-// their folders have different names; the copy is renamed for each of them.
-const DEBUG_ID = "app.crynta.terax";
+// The build under test and the installed release may have different app
+// identifiers, so different folder names; the copy is renamed for each of them.
 const BASE_ID = "app.crynta.terax.dy.solid2";
 const PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -852,7 +851,13 @@ async function flow(run) {
     XDG_STATE_HOME: path.join(copyRoot, "xdg", "state"),
     XDG_RUNTIME_DIR: path.join(copyRoot, "xdg", "run"),
   };
+  // Asked from the folders the build under test has made, not assumed.
+  const testedIds = new Set(["config", "data"].flatMap((dir) =>
+    fs.readdirSync(path.join(copyRoot, "xdg", dir)).filter((name) => /^app\.crynta\.terax(\.|$)/.test(name))));
+  if (testedIds.size !== 1) throw new Error(`expected one app folder of the tested build, found: ${[...testedIds].join(", ") || "none"}`);
+  const [testedId] = testedIds;
   const renameCopy = (from, to) => {
+    if (from === to) return;
     for (const dir of ["config", "data", "cache", "state"]) {
       const source = path.join(copyRoot, "xdg", dir, from);
       if (!fs.existsSync(source)) continue;
@@ -860,7 +865,7 @@ async function flow(run) {
       fs.renameSync(source, path.join(copyRoot, "xdg", dir, to));
     }
   };
-  renameCopy(DEBUG_ID, BASE_ID);
+  renameCopy(testedId, BASE_ID);
   await run.startApp({ binary: run.options.base, web: false, env: copyEnv, root: copyRoot, label: "base" });
   const basePages = {};
   run.shown = basePages;
@@ -883,7 +888,7 @@ async function flow(run) {
   await run.shot("step8-base", basePages);
   await Promise.all(Object.values(basePages).map((page) => page.close()));
   await run.stopApp();
-  renameCopy(BASE_ID, DEBUG_ID);
+  renameCopy(BASE_ID, testedId);
   await run.startApp({ binary: run.options.binary, web: true, env: copyEnv, root: copyRoot, label: "new-on-copy" });
   const newPages = {};
   run.shown = newPages;
