@@ -6,6 +6,7 @@ import WorkerHandoff from "./WorkerHandoff";
 import type {
   Allowed,
   FinishedTask,
+  PasteState,
   Run,
   WorkerMessage,
   WorkerSession,
@@ -20,6 +21,7 @@ export type TaskRowData = {
   model?: string;
   role?: string | null;
   state: string;
+  pasteState?: PasteState;
   report?: string;
   artifact?: string;
   startedAt?: number;
@@ -47,6 +49,7 @@ export function runTask(run: Run): TaskRowData {
     model: run.model,
     role: run.role,
     state: run.status,
+    pasteState: run.pasteState,
     report: run.report,
     artifact: run.artifact,
     startedAt: run.startedAt ?? run.updatedAt,
@@ -80,6 +83,33 @@ export function finishedTask(task: FinishedTask): TaskRowData {
     startedAt: task.startedAt,
     endedAt: task.endedAt,
   };
+}
+
+export const PASTE_STATE_TEXT: Record<PasteState, string> = {
+  typing: "Terax is giving this agent its task. Do not type there yet.",
+  not_ready:
+    "The agent was not ready for text in time. Copy the task and paste it.",
+  question:
+    "The agent seems to ask something first. Answer it, then paste the task.",
+  typed:
+    "You typed in this terminal, so Terax stopped. Paste the task when you are ready.",
+  pasted:
+    "The task may already be in the terminal. Check it there, then press Enter.",
+};
+
+export function pasteStateLine(
+  state: PasteState | string | undefined,
+): string | undefined {
+  return typeof state === "string" && state in PASTE_STATE_TEXT
+    ? PASTE_STATE_TEXT[state as PasteState]
+    : undefined;
+}
+
+export function isTypingPaste(run: {
+  status: string;
+  pasteState?: string;
+}): boolean {
+  return run.status === "waiting_paste" && run.pasteState === "typing";
 }
 
 export function createMinuteClock() {
@@ -207,6 +237,9 @@ export default function TaskRow(props: {
     });
   };
   const buttonClass = "pointer-coarse:min-h-11 pointer-coarse:min-w-11";
+  const pasteLine = () => pasteStateLine(item().pasteState);
+  const typingPaste = () =>
+    isTypingPaste({ status: item().state, pasteState: item().pasteState });
   return (
     <article class="flex min-w-0 flex-col gap-1 border-b border-koma-border pb-2">
       <div class="flex min-w-0 items-start gap-2">
@@ -310,37 +343,64 @@ export default function TaskRow(props: {
       >
         <p class="break-words text-koma-dim">{item().report}</p>
       </Show>
-      <Show when={item().state === "waiting_paste" && item().brief}>
-        {(brief) => (
-          <div class="flex min-w-0 flex-col items-start gap-1">
-            <p class="break-words text-koma-dim">
-              Copy the brief and paste it into this worker's terminal.
-            </p>
-            <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
-              {brief()}
-            </pre>
-            <div class="flex flex-wrap gap-2">
-              <CopyButton text={brief()} label="Copy brief" />
-              <Button
-                size="sm"
-                variant="outline"
-                class={buttonClass}
-                disabled={disabled()}
-                onClick={() => {
-                  const run = item().run;
-                  if (!run) return;
-                  void session.act({
-                    kind: "dismissBrief",
-                    runId: run.runId,
-                    revision: run.revision,
-                  });
-                }}
+      <Show
+        when={item().state === "waiting_paste" && (pasteLine() || item().brief)}
+      >
+        <div class="flex min-w-0 flex-col items-start gap-1">
+          <Show
+            when={pasteLine()}
+            fallback={
+              <p class="break-words text-koma-dim">
+                Copy the brief and paste it into this worker's terminal.
+              </p>
+            }
+          >
+            {(line) => (
+              <p
+                role="status"
+                aria-live="polite"
+                class="break-words text-koma-dim"
               >
-                I pasted it
-              </Button>
-            </div>
-          </div>
-        )}
+                {line()}
+              </p>
+            )}
+          </Show>
+          <Show when={item().brief}>
+            {(brief) => (
+              <>
+                <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
+                  {brief()}
+                </pre>
+                <Show when={!typingPaste()}>
+                  <div class="flex flex-wrap gap-2">
+                    <div class="pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11">
+                      <CopyButton text={brief()} label="Copy brief" />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      class={buttonClass}
+                      disabled={disabled()}
+                      onClick={() => {
+                        const run = item().run;
+                        if (!run) return;
+                        void session.act({
+                          kind: "dismissBrief",
+                          runId: run.runId,
+                          revision: run.revision,
+                        });
+                      }}
+                    >
+                      {item().pasteState === "pasted"
+                        ? "I sent it"
+                        : "I pasted it"}
+                    </Button>
+                  </div>
+                </Show>
+              </>
+            )}
+          </Show>
+        </div>
       </Show>
       <Show when={item().run && session.confirmStop()?.runId === item().id}>
         {(_same) => {

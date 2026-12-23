@@ -2,7 +2,7 @@ import type {
   AgentBrief,
   BuiltinAgent_Serialize as HostBuiltin,
 } from "@/core/commands";
-import { validateAgentLaunchCommand, type AgentLauncherId } from "./launcher";
+import { type AgentLauncherId, validateAgentLaunchCommand } from "./launcher";
 
 /**
  * CLIs whose hooks Terax can install, so their turns raise notifications and
@@ -192,6 +192,7 @@ function normalizeWorkspaceCommands(
 }
 
 export const MANUAL_BRIEF: AgentBrief = { kind: "manual" };
+export const AUTO_BRIEF: AgentBrief = { kind: "manual", auto: true };
 
 const OPTION = /^-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
@@ -307,9 +308,13 @@ export function builtinAgent(
   }).find((b) => b.id === id);
 }
 
+const briefAuto = (brief: AgentBrief) =>
+  brief.kind === "manual" && brief.auto === true;
+
 const sameBrief = (a: AgentBrief, b: AgentBrief) =>
   a.kind === b.kind &&
-  (a.kind === "flag" ? a.flag : "") === (b.kind === "flag" ? b.flag : "");
+  (a.kind === "flag" ? a.flag : "") === (b.kind === "flag" ? b.flag : "") &&
+  briefAuto(a) === briefAuto(b);
 
 /**
  * Applies a change to one agent and returns the new settings. For a built-in

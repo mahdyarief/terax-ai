@@ -4,7 +4,12 @@ import { CopyButton } from "@/ui/copy-button";
 import { createSignal, Show } from "solid-js";
 import { agentName } from "./AgentSelect";
 import { ApprovalMode, agentCommandFor } from "./StartCoordinator";
-import { AllowedNotice, createMinuteClock, formatTaskTime } from "./TaskRow";
+import {
+  AllowedNotice,
+  createMinuteClock,
+  formatTaskTime,
+  pasteStateLine,
+} from "./TaskRow";
 import { cloneTeam } from "./TeamSettings";
 import type { WorkerSession } from "./WorkerPanel";
 
@@ -50,6 +55,7 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
   const targetCommand = () =>
     agentCommandFor(profiles().find((agent) => agent.id === targetProvider()));
   const canManage = () => session.catalog()?.canManage === true;
+  const pasteLine = () => pasteStateLine(state()?.pasteState);
   const configTeam = () => session.config() ?? session.catalog()?.team;
   const mcpOn = () => configTeam()?.mcp ?? session.catalog()?.mcp === true;
   const stillRunning = () =>
@@ -240,15 +246,32 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
           </div>
         </div>
       </Show>
-      <Show when={state()?.paste}>
-        {(paste) => (
-          <div class="flex min-w-0 flex-col items-start gap-1">
-            <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
-              {paste()}
-            </pre>
-            <CopyButton text={paste()} label="Copy start text" />
-          </div>
-        )}
+      <Show when={pasteLine() || state()?.paste}>
+        <div class="flex min-w-0 flex-col items-start gap-1">
+          <Show when={pasteLine()}>
+            {(line) => (
+              <p
+                role="status"
+                aria-live="polite"
+                class="break-words text-koma-dim"
+              >
+                {line()}
+              </p>
+            )}
+          </Show>
+          <Show when={state()?.paste}>
+            {(paste) => (
+              <>
+                <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
+                  {paste()}
+                </pre>
+                <div class="pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11">
+                  <CopyButton text={paste()} label="Copy start text" />
+                </div>
+              </>
+            )}
+          </Show>
+        </div>
       </Show>
       <AllowedNotice
         allowed={session.catalog()?.allowed}

@@ -1,4 +1,4 @@
-import { type AgentBrief, commands } from "@/core/commands";
+import { commands } from "@/core/commands";
 import {
   AGENT_ICON_KEYS,
   AGENT_INTEGRATIONS,
@@ -23,6 +23,7 @@ import {
   validateAgentLabel,
   validateAgentLaunchCommand,
 } from "@/features/agents";
+import { AUTO_BRIEF } from "@/features/agents/lib/profiles";
 import { AgentGlyph } from "@/features/tabs/tabPresentation";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
@@ -41,6 +42,7 @@ import {
 import {
   createMemo,
   createSignal,
+  createUniqueId,
   type Element,
   For,
   onSettled,
@@ -49,19 +51,39 @@ import {
 import { SectionHeader } from "./form";
 
 const NO_INTEGRATION = "none";
+const FREEBUFF_ID = "freebuff";
+const FREEBUFF_NOTE =
+  "Freebuff does not allow input from other programs and may block your account, so you paste the task yourself.";
+const AUTOMATIC_NOTE =
+  "Do not use this for Freebuff, also not through another command: your account may be blocked.";
 
-const BRIEFS: { value: AgentBrief["kind"]; label: string }[] = [
-  { value: "argument", label: "As the last argument" },
+type BriefChoice = "automatic" | "argument" | "flag" | "manual";
+
+const BRIEFS: { value: BriefChoice; label: string }[] = [
+  { value: "automatic", label: "Automatic: Terax types it in" },
+  { value: "argument", label: "With the start command" },
   { value: "flag", label: "After an option" },
-  { value: "manual", label: "I paste it by hand" },
+  { value: "manual", label: "By hand" },
 ];
+
+const BRIEF_HELP: Record<BriefChoice, string> = {
+  automatic:
+    "Terax pastes the task once the agent is ready, and presses Enter only when it sees the text.",
+  argument: "Most reliable. The task is added to the end of the command.",
+  flag: "Most reliable. For agents that take the task after an option such as --prompt.",
+  manual: "Terax shows the task; you paste it and press Enter.",
+};
 
 /** "local", "wsl:<distro>" or "ssh:<host>", shown by name. */
 function workspaceName(key: string) {
   if (key === "local") return "This computer";
   const [kind, ...rest] = key.split(":");
   const name = rest.join(":");
-  return kind === "wsl" ? `WSL: ${name}` : kind === "ssh" ? `SSH: ${name}` : key;
+  return kind === "wsl"
+    ? `WSL: ${name}`
+    : kind === "ssh"
+      ? `SSH: ${name}`
+      : key;
 }
 
 /**
@@ -109,7 +131,7 @@ export function CliAgentsSection() {
                 enabled: true,
                 integration: null,
                 icon: "agent",
-                brief: MANUAL_BRIEF,
+                brief: AUTO_BRIEF,
                 modelFlag: null,
                 workspaceCommands: {},
                 builtin: false,
@@ -208,7 +230,10 @@ function IconButton(props: {
       type="button"
       size="icon"
       variant="ghost"
-      class={["size-7 text-muted-foreground", props.danger && "hover:text-destructive"]}
+      class={[
+        "size-7 text-muted-foreground",
+        props.danger && "hover:text-destructive",
+      ]}
       onClick={props.onClick}
       disabled={props.disabled}
       title={props.label}
@@ -235,7 +260,9 @@ function AgentRow(props: {
     AGENT_INTEGRATIONS.find((i) => i.id === props.agent.integration);
   const [found, setFound] = createSignal<boolean | null>(null);
   onSettled(() => {
-    void checkAgentCommand(props.agent.command, { kind: "local" }).then(setFound);
+    void checkAgentCommand(props.agent.command, { kind: "local" }).then(
+      setFound,
+    );
   });
   const workspaces = () => Object.keys(props.agent.workspaceCommands);
   return (
@@ -288,13 +315,34 @@ function AgentRow(props: {
           </Show>
         </span>
       </div>
-      <IconButton label="Move up" icon={ArrowUp01Icon} onClick={() => props.onMove(-1)} disabled={props.readOnly || props.first} />
-      <IconButton label="Move down" icon={ArrowDown01Icon} onClick={() => props.onMove(1)} disabled={props.readOnly || props.last} />
-      <IconButton label="Edit" icon={Edit02Icon} onClick={props.onEdit} disabled={props.readOnly} />
+      <IconButton
+        label="Move up"
+        icon={ArrowUp01Icon}
+        onClick={() => props.onMove(-1)}
+        disabled={props.readOnly || props.first}
+      />
+      <IconButton
+        label="Move down"
+        icon={ArrowDown01Icon}
+        onClick={() => props.onMove(1)}
+        disabled={props.readOnly || props.last}
+      />
+      <IconButton
+        label="Edit"
+        icon={Edit02Icon}
+        onClick={props.onEdit}
+        disabled={props.readOnly}
+      />
       <Show
         when={props.agent.builtin}
         fallback={
-          <IconButton label="Delete" icon={Delete02Icon} onClick={props.onDelete} disabled={props.readOnly} danger />
+          <IconButton
+            label="Delete"
+            icon={Delete02Icon}
+            onClick={props.onDelete}
+            disabled={props.readOnly}
+            danger
+          />
         }
       >
         <IconButton
@@ -346,6 +394,29 @@ function AgentDialog(props: {
   const modelOk = () => {
     const flag = draft().modelFlag?.trim();
     return !flag || isAgentOption(flag);
+  };
+  const helpId = createUniqueId();
+  const isFreebuff = () => draft().id === FREEBUFF_ID;
+  const briefChoice = (): BriefChoice => {
+    const brief = draft().brief;
+    if (brief.kind === "manual" && brief.auto === true)
+      return isFreebuff() ? "manual" : "automatic";
+    return brief.kind;
+  };
+  const briefChoices = () =>
+    isFreebuff()
+      ? BRIEFS.filter((option) => option.value !== "automatic")
+      : BRIEFS;
+  const changeBrief = (choice: BriefChoice) => {
+    if (choice === "automatic") setDraft({ ...draft(), brief: AUTO_BRIEF });
+    else if (choice === "manual") setDraft({ ...draft(), brief: MANUAL_BRIEF });
+    else if (choice === "argument")
+      setDraft({ ...draft(), brief: { kind: "argument" } });
+    else
+      setDraft({
+        ...draft(),
+        brief: { kind: "flag", flag: briefFlag() ?? "--prompt" },
+      });
   };
   const canSave = () =>
     label().ok &&
@@ -419,7 +490,9 @@ function AgentDialog(props: {
           <FieldLabel>Name</FieldLabel>
           <Input
             value={draft().label}
-            onInput={(e) => setDraft({ ...draft(), label: e.currentTarget.value })}
+            onInput={(e) =>
+              setDraft({ ...draft(), label: e.currentTarget.value })
+            }
             placeholder="e.g. Aider"
             class="h-8 text-[12px]"
             autofocus
@@ -429,7 +502,9 @@ function AgentDialog(props: {
           <FieldLabel>Start command</FieldLabel>
           <Input
             value={draft().command}
-            onInput={(e) => setDraft({ ...draft(), command: e.currentTarget.value })}
+            onInput={(e) =>
+              setDraft({ ...draft(), command: e.currentTarget.value })
+            }
             placeholder="e.g. aider --model sonnet"
             spellcheck={false}
             autocapitalize="off"
@@ -443,7 +518,8 @@ function AgentDialog(props: {
               commandError() ? "text-destructive" : "text-muted-foreground",
             ]}
           >
-            {commandError() ?? "Typed into a new terminal; aliases and flags work."}
+            {commandError() ??
+              "Typed into a new terminal; aliases and flags work."}
           </span>
           <span class="text-[10.5px] text-muted-foreground">
             Paired devices with full app access can read commands, so do not put
@@ -453,22 +529,26 @@ function AgentDialog(props: {
         <div class="flex flex-col gap-1">
           <FieldLabel>How the task is given</FieldLabel>
           <div class="flex flex-wrap items-center gap-1.5">
-            <Select<AgentBrief["kind"]>
-              label="How the task is given"
-              value={draft().brief.kind}
-              options={BRIEFS}
-              onChange={(kind) =>
-                setDraft({
-                  ...draft(),
-                  brief:
-                    kind === "flag"
-                      ? { kind, flag: briefFlag() ?? "--prompt" }
-                      : { kind },
-                })
+            <select
+              aria-label="How the task is given"
+              aria-describedby={helpId}
+              value={briefChoice()}
+              onChange={(e) =>
+                changeBrief(e.currentTarget.value as BriefChoice)
               }
-              class="h-8 w-48 text-[12px]"
-              itemClass="text-[12px]"
-            />
+              class="pointer-coarse:min-h-11 h-8 w-48 max-w-full min-w-0 rounded-3xl border border-transparent bg-input/50 px-3 py-2 text-[12px] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30"
+            >
+              <For each={briefChoices()}>
+                {(option) => (
+                  <option
+                    value={option.value}
+                    selected={briefChoice() === option.value}
+                  >
+                    {option.label}
+                  </option>
+                )}
+              </For>
+            </select>
             <Show when={briefFlag() !== null}>
               <Input
                 value={briefFlag() ?? ""}
@@ -488,16 +568,27 @@ function AgentDialog(props: {
               />
             </Show>
           </div>
-          <span
-            class={[
-              "text-[10.5px]",
-              briefOk() ? "text-muted-foreground" : "text-destructive",
-            ]}
+          <p
+            id={helpId}
+            class="break-words text-[10.5px] text-muted-foreground"
           >
-            {briefOk()
-              ? "Used when a coordinator asks this agent to work on a task."
-              : "Enter one option, such as --prompt."}
-          </span>
+            {BRIEF_HELP[briefChoice()]}
+          </p>
+          <Show when={!briefOk()}>
+            <span class="break-words text-[10.5px] text-destructive">
+              Enter one option, such as --prompt.
+            </span>
+          </Show>
+          <Show when={isFreebuff()}>
+            <p class="break-words text-[10.5px] text-muted-foreground">
+              {FREEBUFF_NOTE}
+            </p>
+          </Show>
+          <Show when={!draft().builtin && briefChoice() === "automatic"}>
+            <p class="break-words text-[10.5px] text-amber-600 dark:text-amber-400">
+              {AUTOMATIC_NOTE}
+            </p>
+          </Show>
         </div>
         <div class="flex flex-col gap-1">
           <FieldLabel>Model option</FieldLabel>
@@ -547,7 +638,9 @@ function AgentDialog(props: {
                 setDraft({
                   ...draft(),
                   integration:
-                    value === NO_INTEGRATION ? null : (value as AgentIntegration),
+                    value === NO_INTEGRATION
+                      ? null
+                      : (value as AgentIntegration),
                 })
               }
               class="h-8 w-full text-[12px]"
@@ -559,11 +652,22 @@ function AgentDialog(props: {
             </span>
           </div>
         </Show>
-        <div class="flex justify-end gap-2">
-          <Button type="button" variant="ghost" size="sm" onClick={props.onClose}>
+        <div class="flex flex-wrap justify-end gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            onClick={props.onClose}
+          >
             Cancel
           </Button>
-          <Button type="submit" size="sm" disabled={!canSave()}>
+          <Button
+            type="submit"
+            size="sm"
+            class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            disabled={!canSave()}
+          >
             {props.isNew ? "Add" : "Save"}
           </Button>
         </div>
@@ -613,7 +717,9 @@ function WorkspaceCommandsField(props: {
               spellcheck={false}
               autocapitalize="off"
               autocorrect="off"
-              aria-invalid={validateAgentLaunchCommand(command).ok ? undefined : "true"}
+              aria-invalid={
+                validateAgentLaunchCommand(command).ok ? undefined : "true"
+              }
               aria-label={`Command in ${workspaceName(key)}`}
               class="h-7 font-mono text-[11.5px]"
             />
@@ -635,7 +741,10 @@ function WorkspaceCommandsField(props: {
           <Select<string>
             label="Workspace"
             value={chosen()}
-            options={free().map((key) => ({ value: key, label: workspaceName(key) }))}
+            options={free().map((key) => ({
+              value: key,
+              label: workspaceName(key),
+            }))}
             onChange={setPick}
             class="h-7 w-48 text-[11.5px]"
             itemClass="text-[11.5px]"

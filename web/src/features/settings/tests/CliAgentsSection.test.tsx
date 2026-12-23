@@ -1,5 +1,11 @@
 import { hostBuiltins, hostDefaults } from "@/features/agents/tests/hostAgents";
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { CliAgentsSection } from "../CliAgentsSection";
@@ -100,7 +106,9 @@ it("lists Freebuff and saves how an agent gets its task and model", async () => 
   const task = (await screen.findByRole("textbox", {
     name: "Task option",
   })) as HTMLInputElement;
-  expect(screen.getByText(/do not put passwords or keys in them/)).toBeDefined();
+  expect(
+    screen.getByText(/do not put passwords or keys in them/),
+  ).toBeDefined();
   const model = screen.getByRole("textbox", {
     name: "Model option",
   }) as HTMLInputElement;
@@ -121,6 +129,127 @@ it("lists Freebuff and saves how an agent gets its task and model", async () => 
   expect(bridge.update.mock.calls[0][0].cliAgents.stored.overrides).toEqual({
     antigravity: { brief: { kind: "flag", flag: "--task" }, modelFlag: null },
   });
+});
+
+const fourChoices = [
+  "Automatic: Terax types it in",
+  "With the start command",
+  "After an option",
+  "By hand",
+];
+const helpFor = (choice: string) =>
+  ({
+    automatic:
+      "Terax pastes the task once the agent is ready, and presses Enter only when it sees the text.",
+    argument: "Most reliable. The task is added to the end of the command.",
+    flag: "Most reliable. For agents that take the task after an option such as --prompt.",
+    manual: "Terax shows the task; you paste it and press Enter.",
+  })[choice];
+
+const briefSelect = () =>
+  screen.getByRole("combobox", {
+    name: "How the task is given",
+  }) as HTMLSelectElement;
+
+it("offers four ways, ties help to the select, and keeps the option field", () => {
+  const view = open();
+  fireEvent.click(view.getAllByRole("button", { name: "Edit" })[0]);
+  flush();
+  const select = briefSelect();
+  expect([...select.options].map((option) => option.textContent)).toEqual(
+    fourChoices,
+  );
+  expect(select.value).toBe("argument");
+  const helpId = select.getAttribute("aria-describedby")!;
+  expect(document.getElementById(helpId)?.textContent).toBe(
+    helpFor("argument"),
+  );
+  fireEvent.change(select, { target: { value: "manual" } });
+  flush();
+  expect(briefSelect().value).toBe("manual");
+  expect(document.getElementById(helpId)?.textContent).toBe(helpFor("manual"));
+  fireEvent.change(briefSelect(), { target: { value: "flag" } });
+  flush();
+  expect(document.getElementById(helpId)?.textContent).toBe(helpFor("flag"));
+  expect(
+    (screen.getByRole("textbox", { name: "Task option" }) as HTMLInputElement)
+      .value,
+  ).toBe("--prompt");
+  fireEvent.change(briefSelect(), { target: { value: "automatic" } });
+  flush();
+  expect(document.getElementById(helpId)?.textContent).toBe(
+    helpFor("automatic"),
+  );
+});
+
+it("starts a new custom agent on Automatic and warns only then", async () => {
+  const view = open();
+  fireEvent.click(view.getByRole("button", { name: /Add agent/ }));
+  flush();
+  expect(briefSelect().value).toBe("automatic");
+  const warning =
+    "Do not use this for Freebuff, also not through another command: your account may be blocked.";
+  expect(screen.getByText(warning)).toBeDefined();
+  type(dialogField("e.g. Aider"), "Aider");
+  type(dialogField("e.g. aider --model sonnet"), "aider");
+  fireEvent.change(briefSelect(), { target: { value: "manual" } });
+  flush();
+  expect(screen.queryByText(warning)).toBeNull();
+  fireEvent.change(briefSelect(), { target: { value: "automatic" } });
+  flush();
+  expect(screen.getByText(warning)).toBeDefined();
+  fireEvent.click(
+    screen
+      .getAllByRole("button", { name: "Add" })
+      .find((button) => button.getAttribute("type") === "submit")!,
+  );
+  await vi.waitFor(() => expect(bridge.update).toHaveBeenCalledOnce());
+  expect(
+    bridge.update.mock.calls[0][0].cliAgents.stored.custom[0],
+  ).toMatchObject({
+    label: "Aider",
+    command: "aider",
+    brief: { kind: "manual", auto: true },
+  });
+});
+
+it("saves After an option from the same field", async () => {
+  const view = open();
+  fireEvent.click(view.getByRole("button", { name: /Add agent/ }));
+  flush();
+  type(dialogField("e.g. Aider"), "Aider");
+  type(dialogField("e.g. aider --model sonnet"), "aider");
+  fireEvent.change(briefSelect(), { target: { value: "flag" } });
+  flush();
+  type(screen.getByRole("textbox", { name: "Task option" }), "--task");
+  fireEvent.click(
+    screen
+      .getAllByRole("button", { name: "Add" })
+      .find((button) => button.getAttribute("type") === "submit")!,
+  );
+  await vi.waitFor(() => expect(bridge.update).toHaveBeenCalledOnce());
+  expect(
+    bridge.update.mock.calls[0][0].cliAgents.stored.custom[0],
+  ).toMatchObject({
+    brief: { kind: "flag", flag: "--task" },
+  });
+});
+
+it("offers no Automatic for Freebuff and explains why", () => {
+  const view = open();
+  const row = view.getByText("Freebuff").closest("li")!;
+  fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+  flush();
+  const select = briefSelect();
+  expect([...select.options].map((option) => option.textContent)).not.toContain(
+    "Automatic: Terax types it in",
+  );
+  expect(select.value).toBe("manual");
+  expect(
+    screen.getByText(
+      "Freebuff does not allow input from other programs and may block your account, so you paste the task yourself.",
+    ),
+  ).toBeDefined();
 });
 
 it("offers no changes in /app/ without full access", () => {
@@ -155,9 +284,9 @@ it("lets a full-access /app/ device add, edit, toggle and reset agents", async (
       .find((button) => button.getAttribute("type") === "submit")!,
   );
   await vi.waitFor(() => expect(bridge.update).toHaveBeenCalledTimes(1));
-  expect(bridge.update.mock.calls[0][0].cliAgents.stored.custom[0]).toMatchObject(
-    { label: "Aider", command: "aider" },
-  );
+  expect(
+    bridge.update.mock.calls[0][0].cliAgents.stored.custom[0],
+  ).toMatchObject({ label: "Aider", command: "aider" });
   flush();
 
   // Edit a built-in's command.

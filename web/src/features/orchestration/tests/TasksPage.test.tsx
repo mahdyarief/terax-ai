@@ -482,6 +482,100 @@ it("updates the elapsed time once a minute and only while open", async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it("shows each paste state line in the right group with the right buttons", async () => {
+  const lines: Record<string, string> = {
+    typing: "Terax is giving this agent its task. Do not type there yet.",
+    not_ready:
+      "The agent was not ready for text in time. Copy the task and paste it.",
+    question:
+      "The agent seems to ask something first. Answer it, then paste the task.",
+    typed:
+      "You typed in this terminal, so Terax stopped. Paste the task when you are ready.",
+    pasted:
+      "The task may already be in the terminal. Check it there, then press Enter.",
+  };
+  const mountPaste = async (pasteState?: string) =>
+    mount({
+      initial: {
+        ...base,
+        runs: [
+          {
+            runId: "rp",
+            tabName: "waiting",
+            title: "Paste task",
+            status: "waiting_paste",
+            revision: 1,
+            canTakeover: false,
+            brief: "Do the thing",
+            ...(pasteState !== undefined
+              ? { pasteState: pasteState as never }
+              : {}),
+          },
+        ],
+      },
+    });
+  let mounted = await mountPaste("typing");
+  const running = mounted.view.getByRole("region", { name: "Running" });
+  expect(mounted.view.queryByRole("region", { name: "Needs you" })).toBeNull();
+  expect(within(running).getByText("Paste task")).toBeTruthy();
+  expect(within(running).getByText(lines.typing)).toBeTruthy();
+  expect(
+    within(running).getByText(lines.typing).getAttribute("aria-live"),
+  ).toBe("polite");
+  expect(
+    within(running).queryByRole("button", { name: "Copy brief" }),
+  ).toBeNull();
+  expect(
+    within(running).queryByRole("button", { name: "I pasted it" }),
+  ).toBeNull();
+  cleanup();
+
+  for (const state of ["not_ready", "question", "typed"]) {
+    mounted = await mountPaste(state);
+    const needs = mounted.view.getByRole("region", { name: "Needs you" });
+    expect(within(needs).getByText(lines[state])).toBeTruthy();
+    expect(
+      within(needs).getByRole("button", { name: "Copy brief" }),
+    ).toBeTruthy();
+    expect(
+      within(needs).getByRole("button", { name: "I pasted it" }),
+    ).toBeTruthy();
+    cleanup();
+  }
+
+  mounted = await mountPaste("pasted");
+  const pasted = mounted.view.getByRole("region", { name: "Needs you" });
+  expect(within(pasted).getByText(lines.pasted)).toBeTruthy();
+  expect(
+    within(pasted).getByRole("button", { name: "Copy brief" }),
+  ).toBeTruthy();
+  expect(
+    within(pasted).queryByRole("button", { name: "I pasted it" }),
+  ).toBeNull();
+  fireEvent.click(within(pasted).getByRole("button", { name: "I sent it" }));
+  await waitFor(() => expect(kinds(mounted.send)).toContain("dismissBrief"));
+  cleanup();
+
+  for (const state of [undefined, "sideways"]) {
+    mounted = await mountPaste(state);
+    const needs = mounted.view.getByRole("region", { name: "Needs you" });
+    expect(
+      within(needs).getByText(
+        "Copy the brief and paste it into this worker's terminal.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(needs).getByRole("button", { name: "Copy brief" }),
+    ).toBeTruthy();
+    expect(
+      within(needs).getByRole("button", { name: "I pasted it" }),
+    ).toBeTruthy();
+    for (const line of Object.values(lines))
+      expect(within(needs).queryByText(line)).toBeNull();
+    cleanup();
+  }
+});
+
 it("shows no restart or worker buttons without rights", async () => {
   const initial: WorkerResult = {
     runs: [

@@ -87,10 +87,17 @@ export type WorkerRequest = Request & {
   activationEpoch: number;
   bootId: string;
 };
+export type PasteState =
+  | "typing"
+  | "not_ready"
+  | "question"
+  | "typed"
+  | "pasted";
 export type Run = {
   runId: string;
   tabName: string;
   status: string;
+  pasteState?: PasteState;
   title?: string;
   brief?: string;
   revision: number;
@@ -140,6 +147,7 @@ export type CoordinatorState = {
   canStop?: boolean;
   canResume?: boolean;
   paste?: string;
+  pasteState?: PasteState;
 };
 export type Allowed = {
   atOnce: number;

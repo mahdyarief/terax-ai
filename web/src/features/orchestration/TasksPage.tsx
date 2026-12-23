@@ -7,6 +7,7 @@ import TaskRow, {
   createMinuteClock,
   finishedTask,
   formatTaskTime,
+  isTypingPaste,
   runTask,
   type TaskRowData,
 } from "./TaskRow";
@@ -72,7 +73,9 @@ export default function TasksPage(props: { session: WorkerSession }) {
     session
       .runs()
       .filter(
-        (run) => run.status === "question" || run.status === "waiting_paste",
+        (run) =>
+          run.status === "question" ||
+          (run.status === "waiting_paste" && !isTypingPaste(run)),
       )
       .map(runTask);
   const done = () => [
@@ -88,8 +91,8 @@ export default function TasksPage(props: { session: WorkerSession }) {
       .filter(
         (run) =>
           run.status !== "question" &&
-          run.status !== "waiting_paste" &&
-          !DONE_RUN_STATES.has(run.status),
+          !DONE_RUN_STATES.has(run.status) &&
+          (run.status !== "waiting_paste" || isTypingPaste(run)),
       )
       .map(runTask);
 

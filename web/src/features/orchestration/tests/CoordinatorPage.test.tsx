@@ -330,6 +330,60 @@ it("offers a manual paste with a copy button", async () => {
   );
 });
 
+it("shows the same paste state lines for the coordinator start text", async () => {
+  const lines: Record<string, string> = {
+    typing: "Terax is giving this agent its task. Do not type there yet.",
+    not_ready:
+      "The agent was not ready for text in time. Copy the task and paste it.",
+    question:
+      "The agent seems to ask something first. Answer it, then paste the task.",
+    typed:
+      "You typed in this terminal, so Terax stopped. Paste the task when you are ready.",
+    pasted:
+      "The task may already be in the terminal. Check it there, then press Enter.",
+  };
+  for (const state of Object.keys(lines)) {
+    const { view } = await mount({
+      initial: {
+        runs: [],
+        canManage: true,
+        coordinatorState: {
+          state: "ended",
+          name: "lead",
+          provider: "pi",
+          startedAt: Date.now() - 60_000,
+          canResume: false,
+          paste: "Wait for the person's task.",
+          pasteState: state as never,
+        },
+      },
+    });
+    expect(view.getByText(lines[state])).toBeTruthy();
+    cleanup();
+  }
+  for (const pasteState of [undefined, "sideways"]) {
+    const { view } = await mount({
+      initial: {
+        runs: [],
+        canManage: true,
+        coordinatorState: {
+          state: "ended",
+          name: "lead",
+          provider: "pi",
+          startedAt: Date.now() - 60_000,
+          canResume: false,
+          paste: "Wait for the person's task.",
+          ...(pasteState ? { pasteState: pasteState as never } : {}),
+        },
+      },
+    });
+    expect(view.getByText("Wait for the person's task.")).toBeTruthy();
+    for (const line of Object.values(lines))
+      expect(view.queryByText(line)).toBeNull();
+    cleanup();
+  }
+});
+
 it("puts the approval mode at the top and shows the allowed line with End in both pages", async () => {
   const initial: WorkerResult = {
     runs: [],

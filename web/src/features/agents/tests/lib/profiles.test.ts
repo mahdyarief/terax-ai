@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+  AUTO_BRIEF,
   BUILTIN_AGENTS,
   canAddCustomAgent,
   DEFAULT_AGENT_SETTINGS as EMPTY_SETTINGS,
   enabledAgentProfiles,
+  MANUAL_BRIEF,
   normalizeAgentSettings,
   resolveAgentProfiles,
   updateAgent,
@@ -43,6 +45,41 @@ describe("agent profiles", () => {
       modelFlag: "--model",
     });
     expect(back.overrides.claude).toBeUndefined();
+  });
+
+  it("tells Automatic from By hand when comparing a brief", () => {
+    const automatic = updateAgent(DEFAULT_AGENT_SETTINGS, "freebuff", {
+      brief: AUTO_BRIEF,
+    });
+    expect(automatic.overrides.freebuff?.brief).toEqual({
+      kind: "manual",
+      auto: true,
+    });
+    const byHand = updateAgent(automatic, "freebuff", { brief: MANUAL_BRIEF });
+    expect(byHand.overrides.freebuff).toBeUndefined();
+  });
+
+  it("saves By hand for pi and drops the override at its default", () => {
+    const byHand = updateAgent(DEFAULT_AGENT_SETTINGS, "pi", {
+      brief: MANUAL_BRIEF,
+    });
+    expect(byHand.overrides.pi?.brief).toEqual({ kind: "manual" });
+    const back = updateAgent(byHand, "pi", { brief: { kind: "argument" } });
+    expect(back.overrides.pi).toBeUndefined();
+  });
+
+  it("keeps MANUAL_BRIEF for custom agents from an old browser", () => {
+    const settings = normalizeAgentSettings({
+      custom: [
+        {
+          id: "custom-ab12",
+          label: "Old",
+          command: "old",
+          brief: { kind: "manual" },
+        },
+      ],
+    });
+    expect(settings.custom[0].brief).toEqual({ kind: "manual" });
   });
 
   it("round-trips unknown saved values by dropping malformed entries", () => {
