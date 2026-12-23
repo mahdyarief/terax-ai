@@ -290,6 +290,7 @@ it("keeps allow off by default and sends the shown limits before approving", asy
   const shown = proposals(2).map((p) => p.member);
   const { view, send } = await mountBar({
     initial,
+    props: { name: "shop-api" },
     handle: (request) =>
       request.kind === "list"
         ? initial
@@ -317,7 +318,10 @@ it("keeps allow off by default and sends the shown limits before approving", asy
     name: /Allow for this session/,
   }) as HTMLInputElement;
   expect(allow.checked).toBe(false);
-  expect(view.getByText(/3 at once, 10 in total, only in A/)).toBeTruthy();
+  expect(
+    view.getByText(/3 at once, 10 in total, only in shop-api\. Ends/),
+  ).toBeTruthy();
+  expect(view.container.textContent).not.toContain("only in A");
   expect(view.getByText(/at your cost/)).toBeTruthy();
   fireEvent.click(allow);
   flush();
@@ -337,6 +341,23 @@ it("keeps allow off by default and sends the shown limits before approving", asy
     atOnce: 3,
     total: 10,
   });
+});
+
+it("falls back to this Space when no Space name is passed", async () => {
+  const { view } = await mountBar({
+    initial: {
+      runs: [],
+      canManage: true,
+      proposals: proposals(1),
+      canAllow: true,
+      approval: "ask",
+      canSetApproval: true,
+    },
+  });
+  fireEvent.click(view.getByRole("button", { name: "Details" }));
+  flush();
+  expect(view.getByText(/only in this Space\. Ends/)).toBeTruthy();
+  expect(view.container.textContent).not.toContain("only in A");
 });
 
 it("hides allow in Always allow", async () => {

@@ -58,6 +58,8 @@ export default function ApprovalBar(props: ApprovalBarProps) {
     catalog()?.coordinatorState?.name ??
     catalog()?.coordinatorName ??
     "coordinator";
+  const spaceLabel = () =>
+    props.name ? `only in ${props.name}` : "only in this Space";
   const wants = () => shown().length;
   const summary = () =>
     `${coordName()} wants ${wants()} ${wants() === 1 ? "worker" : "workers"}`;
@@ -153,8 +155,8 @@ export default function ApprovalBar(props: ApprovalBarProps) {
                 />
                 <span class="min-w-0 break-words">
                   Allow for this session: {allowNames(shown())} with these
-                  commands, {ALLOW_AT_ONCE} at once, {ALLOW_TOTAL} in total,
-                  only in {session.scope.spaceId}. Ends with this coordinator.
+                  commands, {ALLOW_AT_ONCE} at once, {ALLOW_TOTAL} in total,{" "}
+                  {spaceLabel()}. Ends with this coordinator.
                   <span class="block text-amber-600 dark:text-amber-400">
                     They then start without asking you, with any task text, at
                     your cost.
