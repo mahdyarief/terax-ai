@@ -1,17 +1,17 @@
 import {
-  commands,
   type AgentEntity_Serialize,
+  commands,
   type Tab_Serialize,
 } from "@/core/commands";
 import { errorMessage } from "@/core/errorMessage";
 import { AGENT_LAUNCHERS, displayAgent } from "@/features/agents";
 import {
+  type ActivityState,
   foldActivity,
   groupByTab,
-  type ActivityState,
 } from "@/features/agents/monitor/activity";
-import type { RemoteTab } from "@/web/tabs";
 import { Button } from "@/ui/button";
+import type { RemoteTab } from "@/web/tabs";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 type Row = {
@@ -143,7 +143,8 @@ export function workspaceAgents(
       status: status === "starting" ? "running" : status,
     };
     if (session && session.provenance !== "hook") row.silent = session.agent;
-    if (typeof updatedAt === "number" && updatedAt > 0) row.updatedAt = updatedAt;
+    if (typeof updatedAt === "number" && updatedAt > 0)
+      row.updatedAt = updatedAt;
     rows.push(row);
   }
   for (const tab of remoteTabs ?? []) {
@@ -198,7 +199,9 @@ export default function WorkspaceAgents(props: {
       props.remoteTabs,
     ),
   );
-  const rows = createMemo(() => arrangeWorkspaceAgents(rawRows(), props.workers));
+  const rows = createMemo(() =>
+    arrangeWorkspaceAgents(rawRows(), props.workers),
+  );
   const [adoptError, setAdoptError] = createSignal("");
   const canAdopt = (row: Row) =>
     !!props.local &&
@@ -228,12 +231,7 @@ export default function WorkspaceAgents(props: {
     }),
     (snapshot) => {
       setActivity((prev) =>
-        foldActivity(
-          prev,
-          snapshot.spaceId,
-          snapshot.rows,
-          snapshot.liveTabs,
-        ),
+        foldActivity(prev, snapshot.spaceId, snapshot.rows, snapshot.liveTabs),
       );
     },
   );
@@ -283,15 +281,20 @@ export default function WorkspaceAgents(props: {
       setHook(agent, { error: String(error) });
     }
   };
-  const hookNote = (agent: string, name: string) => {
+  const hookNote = (agent: string, name: string, managed: boolean) => {
     const state = hooks()[agent];
     const trust =
-      agent === "codex" ? " Codex asks you to trust new hooks: allow them." : "";
+      agent === "codex"
+        ? " Codex asks you to trust new hooks: allow them."
+        : "";
     if (state === "enabled") return `Hooks are on. Restart ${name}.${trust}`;
-    if (state === "on")
-      return agent === "codex"
-        ? "Codex reports its status after your first message. If it asks about hooks, allow them."
-        : `Hooks are on, but ${name} has not reported yet.${trust}`;
+    if (state === "on") {
+      if (agent === "codex") {
+        if (managed) return undefined;
+        return "Codex reports its status after your first message. If it asks about hooks, allow them. If it stays unknown, close Codex and run codex --no-daemon.";
+      }
+      return `Hooks are on, but ${name} has not reported yet.${trust}`;
+    }
     if (typeof state === "object")
       return `Could not turn on hooks: ${state.error}`;
     return "Terax's hooks are off, so its status is unknown.";
@@ -337,93 +340,101 @@ export default function WorkspaceAgents(props: {
                 // one; fall back to the live row for untracked leaves.
                 const shownStatus = activity?.raw ?? row.status;
                 return (
-                <>
-                <button
-                  type="button"
-                  data-agent-row={row.role ?? "other"}
-                  data-child={row.child ? "true" : undefined}
-                  class={[
-                    "flex w-full flex-col gap-1 border-b border-koma-border p-2 text-left hover:bg-koma-hover",
-                    row.child ? "pl-8" : "pl-4",
-                  ]}
-                  onClick={() => props.open(row.tabId, row.leafId)}
-                >
-                  <span class="w-full truncate">{row.name}</span>
-                  <span class="flex w-full items-center gap-2 text-[11px]">
-                    <span
-                      class={
-                        /attention|needs-|error/.test(shownStatus)
-                          ? "text-amber-600 dark:text-amber-400"
-                          : "text-koma-accent"
-                      }
-                      aria-label={
-                        activity && activity.history.length > 1
-                          ? `${shownStatus}, history ${activity.history.join(", ")}`
-                          : undefined
-                      }
+                  <>
+                    <button
+                      type="button"
+                      data-agent-row={row.role ?? "other"}
+                      data-child={row.child ? "true" : undefined}
+                      class={[
+                        "flex w-full flex-col gap-1 border-b border-koma-border p-2 text-left hover:bg-koma-hover",
+                        row.child ? "pl-8" : "pl-4",
+                      ]}
+                      onClick={() => props.open(row.tabId, row.leafId)}
                     >
-                      {shownStatus.replaceAll("-", " ")}
-                    </span>
-                    <Show when={activity && activity.history.length > 1}>
-                      <span
-                        class="truncate text-koma-dim"
-                        aria-label="Status history"
-                      >
-                        {activity!.history
-                          .slice(0, -1)
-                          .map((s) => s.replaceAll("-", " "))
-                          .join(" → ")}
+                      <span class="w-full truncate">{row.name}</span>
+                      <span class="flex w-full items-center gap-2 text-[11px]">
+                        <span
+                          class={
+                            /attention|needs-|error/.test(shownStatus)
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-koma-accent"
+                          }
+                          aria-label={
+                            activity && activity.history.length > 1
+                              ? `${shownStatus}, history ${activity.history.join(", ")}`
+                              : undefined
+                          }
+                        >
+                          {shownStatus.replaceAll("-", " ")}
+                        </span>
+                        <Show when={activity && activity.history.length > 1}>
+                          <span
+                            class="truncate text-koma-dim"
+                            aria-label="Status history"
+                          >
+                            {activity!.history
+                              .slice(0, -1)
+                              .map((s) => s.replaceAll("-", " "))
+                              .join(" → ")}
+                          </span>
+                        </Show>
                       </span>
-                    </Show>
-                  </span>
-                </button>
-                <Show when={canAdopt(row)}>
-                  <div class="border-b border-koma-border px-2 pb-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        if (row.leafId != null)
-                          void adopt(row.tabId, row.leafId);
-                      }}
-                    >
-                      Let it use workers
-                    </Button>
-                  </div>
-                </Show>
-                <Show when={row.silent && hooks()[row.silent] && row.silent}>
-                  {(agent) => (
-                    <div class="flex flex-col items-start gap-1.5 border-b border-koma-border p-2 pl-4 text-[11px] text-koma-dim">
-                      <p
-                        class="break-words"
-                        role={
-                          typeof hooks()[agent()] === "object"
-                            ? "alert"
-                            : "status"
-                        }
-                      >
-                        {hookNote(agent(), row.name)}
-                      </p>
-                      <Show
-                        when={!["on", "enabled"].includes(
-                          hooks()[agent()] as string,
-                        )}
-                      >
+                    </button>
+                    <Show when={canAdopt(row)}>
+                      <div class="border-b border-koma-border px-2 pb-2">
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled={hooks()[agent()] === "enabling"}
-                          onClick={() => void enable(agent())}
+                          onClick={() => {
+                            if (row.leafId != null)
+                              void adopt(row.tabId, row.leafId);
+                          }}
                         >
-                          {hooks()[agent()] === "enabling"
-                            ? "Turning on"
-                            : "Turn on status"}
+                          Let it use workers
                         </Button>
-                      </Show>
-                    </div>
-                  )}
-                </Show>
-                </>
+                      </div>
+                    </Show>
+                    <Show
+                      when={row.silent && hooks()[row.silent] && row.silent}
+                    >
+                      {(agent) => (
+                        <Show when={hookNote(agent(), row.name, !!row.role)}>
+                          {(note) => (
+                            <div class="flex flex-col items-start gap-1.5 border-b border-koma-border p-2 pl-4 text-[11px] text-koma-dim">
+                              <p
+                                class="break-words"
+                                role={
+                                  typeof hooks()[agent()] === "object"
+                                    ? "alert"
+                                    : "status"
+                                }
+                              >
+                                {note()}
+                              </p>
+                              <Show
+                                when={
+                                  !["on", "enabled"].includes(
+                                    hooks()[agent()] as string,
+                                  )
+                                }
+                              >
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={hooks()[agent()] === "enabling"}
+                                  onClick={() => void enable(agent())}
+                                >
+                                  {hooks()[agent()] === "enabling"
+                                    ? "Turning on"
+                                    : "Turn on status"}
+                                </Button>
+                              </Show>
+                            </div>
+                          )}
+                        </Show>
+                      )}
+                    </Show>
+                  </>
                 );
               }}
             </For>
@@ -431,10 +442,7 @@ export default function WorkspaceAgents(props: {
         )}
       </For>
       <Show when={adoptError()}>
-        <p
-          role="alert"
-          class="select-text break-words p-2 text-destructive"
-        >
+        <p role="alert" class="select-text break-words p-2 text-destructive">
           {adoptError()}
         </p>
       </Show>

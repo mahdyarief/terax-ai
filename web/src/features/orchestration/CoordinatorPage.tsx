@@ -6,6 +6,7 @@ import { agentName } from "./AgentSelect";
 import { ApprovalMode, agentCommandFor } from "./StartCoordinator";
 import {
   AllowedNotice,
+  coordinatorReachNotice,
   createMinuteClock,
   formatTaskTime,
   pasteStateLine,
@@ -56,6 +57,7 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
     agentCommandFor(profiles().find((agent) => agent.id === targetProvider()));
   const canManage = () => session.catalog()?.canManage === true;
   const pasteLine = () => pasteStateLine(state()?.pasteState);
+  const reachText = () => coordinatorReachNotice(state());
   const configTeam = () => session.config() ?? session.catalog()?.team;
   const mcpOn = () => configTeam()?.mcp ?? session.catalog()?.mcp === true;
   const stillRunning = () =>
@@ -159,6 +161,17 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
           </Button>
         </Show>
       </div>
+      <Show when={reachText()}>
+        {(line) => (
+          <p
+            role="status"
+            aria-live="polite"
+            class="min-w-0 break-words text-koma-dim"
+          >
+            {line()}
+          </p>
+        )}
+      </Show>
       <Show
         when={
           state()?.state === "ended" &&

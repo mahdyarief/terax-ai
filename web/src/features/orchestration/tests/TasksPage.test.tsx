@@ -5,9 +5,12 @@ import {
   waitFor,
   within,
 } from "@solidjs/testing-library";
-import { flush, onCleanup } from "solid-js";
+import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MISSING_NOTICE, TAKEN_OVER_NOTICE, TOOLS_NOTICE } from "../TaskRow";
 import WorkerPanel, {
+  type CoordinatorState,
+  type Reach,
   type WorkerPanelProps,
   type WorkerRequest,
   type WorkerResult,
@@ -16,6 +19,7 @@ import WorkerPanel, {
 const topics = vi.hoisted(() => ({
   names: [] as string[],
   value: (() => undefined) as () => unknown,
+  publish: (_value: unknown) => {},
 }));
 vi.mock("@/core/state", () => ({
   useTopic: (name: string) => {
@@ -52,6 +56,12 @@ let boot = "";
 let boots = 0;
 beforeEach(() => {
   boot = `boot-${++boots}`;
+  const [value, setValue] = createSignal<unknown>();
+  topics.value = value;
+  topics.publish = (next) => {
+    setValue(next);
+    flush();
+  };
 });
 afterEach(() => {
   cleanup();
@@ -697,4 +707,199 @@ it("gives the agent select, task title and worktrees row touch heights", async (
   flush();
   const agent = view.getByRole("combobox", { name: "Worker 1 agent" });
   expect(agent.className).toContain("pointer-coarse:min-h-11");
+});
+
+it("shows one reach notice per worker only in its state and removes it on connected", async () => {
+  let reach: Reach | undefined = "waiting";
+  const send = vi.fn<(request: WorkerRequest) => Promise<WorkerResult>>(
+    async (request) =>
+      request.kind === "list"
+        ? {
+            runs: [
+              {
+                runId: "r1",
+                tabName: "backend",
+                title: "Run task",
+                status: "running",
+                revision: 1,
+                canTakeover: false,
+                provider: "codex",
+                ...(reach ? { reach } : {}),
+              },
+            ],
+            canStart: true,
+            canManage: true,
+          }
+        : { runs: [] },
+  );
+  const view = render(() => (
+    <WorkerPanel
+      spaceId="A"
+      name="A"
+      activationEpoch={1}
+      bootId={boot}
+      send={send}
+      focus={vi.fn()}
+      close={vi.fn()}
+    />
+  ));
+  flush();
+  await settle();
+  expect(view.queryByText(MISSING_NOTICE)).toBeNull();
+  reach = "missing";
+  topics.publish({ activationEpoch: 1, revision: 1 });
+  await settle();
+  const line = view.getByText(MISSING_NOTICE);
+  expect(line.getAttribute("role")).toBe("status");
+  expect(line.getAttribute("aria-live")).toBe("polite");
+  expect(line.className).toContain("break-words");
+  expect(view.getAllByText(MISSING_NOTICE)).toHaveLength(1);
+  reach = "stopped_early";
+  topics.publish({ activationEpoch: 1, revision: 2 });
+  await settle();
+  expect(
+    view.getByText(
+      "Codex stopped right after it started. Its terminal shows why; an update may help.",
+    ),
+  ).toBeTruthy();
+  expect(view.queryByText(MISSING_NOTICE)).toBeNull();
+  reach = "connected";
+  topics.publish({ activationEpoch: 1, revision: 3 });
+  await settle();
+  expect(view.queryByText(MISSING_NOTICE)).toBeNull();
+  expect(view.queryByText(/stopped right after it started/)).toBeNull();
+  reach = undefined;
+  topics.publish({ activationEpoch: 1, revision: 4 });
+  await settle();
+  expect(view.queryByText(MISSING_NOTICE)).toBeNull();
+});
+
+it("shows one coordinator reach notice at a time and removes it on connected", async () => {
+  let state: CoordinatorState = {
+    state: "running",
+    name: "lead",
+    provider: "codex",
+    tabId: 5,
+    reach: "waiting",
+  };
+  const send = vi.fn<(request: WorkerRequest) => Promise<WorkerResult>>(
+    async (request) =>
+      request.kind === "list"
+        ? {
+            runs: [],
+            canStart: true,
+            canManage: true,
+            coordinatorState: state,
+          }
+        : { runs: [] },
+  );
+  const view = render(() => (
+    <WorkerPanel
+      spaceId="A"
+      name="A"
+      activationEpoch={1}
+      bootId={boot}
+      send={send}
+      focus={vi.fn()}
+      close={vi.fn()}
+    />
+  ));
+  flush();
+  await settle();
+  expect(view.queryByText(MISSING_NOTICE)).toBeNull();
+  expect(view.queryByText(TAKEN_OVER_NOTICE)).toBeNull();
+  state = { ...state, reach: "missing" };
+  topics.publish({ activationEpoch: 1, revision: 1 });
+  await settle();
+  expect(view.getAllByText(MISSING_NOTICE)).toHaveLength(1);
+  state = { ...state, reach: "missing", byHand: true, canStop: false };
+  topics.publish({ activationEpoch: 1, revision: 2 });
+  await settle();
+  expect(view.getByText(TAKEN_OVER_NOTICE)).toBeTruthy();
+  expect(view.queryByText(MISSING_NOTICE)).toBeNull();
+  state = { ...state, reach: "stopped_early" };
+  topics.publish({ activationEpoch: 1, revision: 3 });
+  await settle();
+  expect(
+    view.getByText(
+      "Codex stopped right after it started. Its terminal shows why; an update may help.",
+    ),
+  ).toBeTruthy();
+  state = { ...state, reach: "connected" };
+  topics.publish({ activationEpoch: 1, revision: 4 });
+  await settle();
+  expect(view.queryByText(TAKEN_OVER_NOTICE)).toBeNull();
+  expect(view.queryByText(/stopped right after it started/)).toBeNull();
+});
+
+it("adds the tools line to the review only when the reserve reply says so", async () => {
+  const preview = async (tools?: boolean) => {
+    const send = vi.fn<(request: WorkerRequest) => Promise<WorkerResult>>(
+      async (request) => {
+        if (request.kind === "list") return { ...base, runs: [] };
+        if (request.kind === "reserve")
+          return {
+            runs: [],
+            approvalId: "ticket",
+            briefs: ["Do one", "Do two"],
+            members: [
+              {
+                provider: "claude",
+                tabName: "implement",
+                brief: "Do one",
+                ...(tools === undefined ? {} : { tools }),
+              },
+              {
+                provider: "codex",
+                tabName: "review",
+                brief: "Do two",
+                ...(tools === undefined ? {} : { tools }),
+              },
+            ],
+          };
+        return { runs: [] };
+      },
+    );
+    const bootId = `preview-${++boots}`;
+    const view = render(() => (
+      <WorkerPanel
+        spaceId="A"
+        name="A"
+        activationEpoch={1}
+        bootId={bootId}
+        send={send}
+        focus={vi.fn()}
+        close={vi.fn()}
+      />
+    ));
+    flush();
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "New task" }));
+    flush();
+    fireEvent.click(
+      view.getByRole("button", { name: "Start a worker myself" }),
+    );
+    flush();
+    fireEvent.input(view.getByLabelText("Worker 1 brief"), {
+      target: { value: "Do one" },
+    });
+    fireEvent.input(view.getByLabelText("Worker 2 brief"), {
+      target: { value: "Do two" },
+    });
+    flush();
+    fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+    await waitFor(() =>
+      expect(kinds(send).filter((kind) => kind === "reserve")).toHaveLength(1),
+    );
+    await settle();
+    return view;
+  };
+  const shown = await preview(true);
+  expect(shown.getAllByText(TOOLS_NOTICE)).toHaveLength(2);
+  cleanup();
+  for (const tools of [false, undefined] as const) {
+    const hidden = await preview(tools);
+    expect(hidden.queryByText(TOOLS_NOTICE)).toBeNull();
+    cleanup();
+  }
 });

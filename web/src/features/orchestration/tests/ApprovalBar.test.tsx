@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ApprovalBar, { type ApprovalBarProps } from "../ApprovalBar";
+import { TOOLS_NOTICE } from "../TaskRow";
 import WorkerPanel, {
   type WorkerRequest,
   type WorkerResult,
@@ -1034,4 +1035,27 @@ it("stacks the summary above the buttons below sm and keeps them beside at sm", 
   expect(row.className).toContain("sm:flex-row");
   expect(text.className).toContain("w-full");
   expect(text.className).toContain("sm:flex-1");
+});
+
+it("adds the tools line to the details only when the member has tools", async () => {
+  const withTools = { ...member(1), tools: true };
+  const shown = await mountBar({
+    initial: {
+      runs: [],
+      proposals: [{ id: "p1", member: withTools }],
+    },
+  });
+  fireEvent.click(shown.view.getByRole("button", { name: "Details" }));
+  flush();
+  expect(shown.view.getByText(TOOLS_NOTICE)).toBeTruthy();
+  cleanup();
+  const without = await mountBar({
+    initial: {
+      runs: [],
+      proposals: [{ id: "p1", member: member(1) }],
+    },
+  });
+  fireEvent.click(without.view.getByRole("button", { name: "Details" }));
+  flush();
+  expect(without.view.queryByText(TOOLS_NOTICE)).toBeNull();
 });

@@ -10,6 +10,7 @@ import {
 import { agentName } from "./AgentSelect";
 import { ALLOW_AT_ONCE, ALLOW_TOTAL, errorText } from "./approveGroup";
 import StopRequests from "./StopRequests";
+import { TOOLS_NOTICE } from "./TaskRow";
 import {
   createSession,
   type Member,
@@ -176,6 +177,11 @@ function Bar(props: ApprovalBarProps) {
                           : "Starts a new conversation. The worker does not remember the earlier task."}
                       </p>
                     )}
+                  </Show>
+                  <Show when={member.tools === true}>
+                    <p class="min-w-0 break-words text-koma-dim">
+                      {TOOLS_NOTICE}
+                    </p>
                   </Show>
                   <pre class="select-text whitespace-pre-wrap break-all">
                     {member.brief}

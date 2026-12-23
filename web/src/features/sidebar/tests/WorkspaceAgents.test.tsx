@@ -1,14 +1,14 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { afterEach, expect, it, vi } from "vitest";
-import { createSignal, flush } from "solid-js";
 import type { AgentEntity_Serialize, Tab_Serialize } from "@/core/commands";
 import type { RemoteTab } from "@/web/tabs";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
+import { SidebarRail } from "../SidebarRail";
 import WorkspaceAgents, {
   formatElapsed,
   type WorkersBoard,
   workspaceAgents,
 } from "../WorkspaceAgents";
-import { SidebarRail } from "../SidebarRail";
 
 const mocks = vi.hoisted(() => ({
   agentHooksStatus: vi.fn(),
@@ -92,12 +92,9 @@ it("dedupes the same active leaf across native entity and remote snapshot", () =
     remote({ agent: { kind: "codex", state: "working" } }),
   ];
   expect(
-    workspaceAgents(
-      "here",
-      tabs,
-      { a: entity(), b: entity() },
-      [remoteTabs[0]],
-    ),
+    workspaceAgents("here", tabs, { a: entity(), b: entity() }, [
+      remoteTabs[0],
+    ]),
   ).toEqual([
     {
       tabId: 1,
@@ -235,9 +232,9 @@ it("shows the accepted status, not a stale out-of-order replay", async () => {
     />
   ));
   await vi.waitFor(() =>
-    expect(ui.getByRole("button", { name: /Claude Code/ }).textContent).toContain(
-      "done",
-    ),
+    expect(
+      ui.getByRole("button", { name: /Claude Code/ }).textContent,
+    ).toContain("done"),
   );
   setEntities({ a: stale });
   // The stale replay is folded away, so the accepted `done` stays displayed.
@@ -285,9 +282,19 @@ it("shows the coordinator, its workers indented once, then other agents", () => 
         }),
       }}
       workers={{
-        coordinator: { tabId: 9, name: "coordinator", state: "running", provider: "claude" },
+        coordinator: {
+          tabId: 9,
+          name: "coordinator",
+          state: "running",
+          provider: "claude",
+        },
         children: [
-          { tabId: 2, tabName: "backend", provider: "codex", status: "running" },
+          {
+            tabId: 2,
+            tabName: "backend",
+            provider: "codex",
+            status: "running",
+          },
           { tabId: 4, tabName: "tests", provider: "codex", status: "running" },
         ],
       }}
@@ -326,7 +333,12 @@ it("offers Let it use workers to other detected agents in a local Space", () => 
       tabs={tabs}
       entities={entities}
       workers={{
-        coordinator: { tabId: 1, name: "coordinator", state: "ended", provider: "claude" },
+        coordinator: {
+          tabId: 1,
+          name: "coordinator",
+          state: "ended",
+          provider: "claude",
+        },
         children: [],
       }}
       local
@@ -345,7 +357,12 @@ it("offers Let it use workers to other detected agents in a local Space", () => 
       tabs={tabs}
       entities={entities}
       workers={{
-        coordinator: { tabId: 1, name: "coordinator", state: "ended", provider: "claude" },
+        coordinator: {
+          tabId: 1,
+          name: "coordinator",
+          state: "ended",
+          provider: "claude",
+        },
         children: [],
       }}
       local={false}
@@ -353,12 +370,19 @@ it("offers Let it use workers to other detected agents in a local Space", () => 
       open={vi.fn()}
     />
   ));
-  expect(remote.queryByRole("button", { name: "Let it use workers" })).toBeNull();
+  expect(
+    remote.queryByRole("button", { name: "Let it use workers" }),
+  ).toBeNull();
 });
 
 it("hides Let it use workers while a coordinator runs and shows it after it ended", () => {
   const [workers, setWorkers] = createSignal<WorkersBoard>({
-    coordinator: { tabId: 1, name: "coordinator", state: "running", provider: "claude" },
+    coordinator: {
+      tabId: 1,
+      name: "coordinator",
+      state: "running",
+      provider: "claude",
+    },
     children: [],
   });
   const entities = {
@@ -383,7 +407,12 @@ it("hides Let it use workers while a coordinator runs and shows it after it ende
   ));
   expect(ui.queryByRole("button", { name: "Let it use workers" })).toBeNull();
   setWorkers({
-    coordinator: { tabId: 1, name: "coordinator", state: "ended", provider: "claude" },
+    coordinator: {
+      tabId: 1,
+      name: "coordinator",
+      state: "ended",
+      provider: "claude",
+    },
     children: [],
   });
   flush();
@@ -448,10 +477,29 @@ it("says installed hooks are silent instead of offering them", async () => {
   mocks.agentHooksStatus.mockResolvedValue(true);
   const ui = panel();
   await ui.findByText(
-    "Codex reports its status after your first message. If it asks about hooks, allow them.",
+    "Codex reports its status after your first message. If it asks about hooks, allow them. If it stays unknown, close Codex and run codex --no-daemon.",
   );
   expect(ui.queryByText(/has not reported/)).toBeNull();
   expect(ui.queryByRole("button", { name: "Turn on status" })).toBeNull();
+});
+
+it("does not put the Codex hint beside a Terax-started worker or coordinator", async () => {
+  mocks.agentHooksStatus.mockResolvedValue(true);
+  const ui = panel({
+    workers: {
+      coordinator: {
+        tabId: 1,
+        name: "lead",
+        state: "running",
+        provider: "codex",
+      },
+      children: [],
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  flush();
+  expect(mocks.agentHooksStatus).toHaveBeenCalled();
+  expect(ui.queryByText(/Codex reports its status/)).toBeNull();
 });
 
 it("keeps the old silent text for another agent", async () => {

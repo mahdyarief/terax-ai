@@ -5,8 +5,10 @@ import { agentName } from "./AgentSelect";
 import WorkerHandoff from "./WorkerHandoff";
 import type {
   Allowed,
+  CoordinatorState,
   FinishedTask,
   PasteState,
+  Reach,
   Run,
   WorkerMessage,
   WorkerSession,
@@ -37,6 +39,7 @@ export type TaskRowData = {
   canSend?: boolean;
   complete?: boolean;
   run?: Run;
+  reach?: Reach;
 };
 
 export function runTask(run: Run): TaskRowData {
@@ -63,6 +66,7 @@ export function runTask(run: Run): TaskRowData {
     canStop: run.canStop,
     canSend: run.canSend,
     complete: run.complete,
+    reach: run.reach,
     run,
   };
 }
@@ -82,7 +86,37 @@ export function finishedTask(task: FinishedTask): TaskRowData {
     artifact: task.artifact,
     startedAt: task.startedAt,
     endedAt: task.endedAt,
+    reach: task.reach,
   };
+}
+
+export const TAKEN_OVER_NOTICE =
+  "This agent was not started by Terax. If its requests do not arrive, start a new coordinator here.";
+export const MISSING_NOTICE =
+  "This agent has not connected to Terax. Answer any question in its terminal, or stop it and start it again here.";
+export const TOOLS_NOTICE =
+  "Terax also gives this agent its own tools for agents and tasks.";
+
+export function reachNotice(
+  reach: Reach | undefined,
+  name: string,
+  takenOver = false,
+): string | undefined {
+  if (reach === "missing")
+    return takenOver ? TAKEN_OVER_NOTICE : MISSING_NOTICE;
+  if (reach === "stopped_early")
+    return `${name} stopped right after it started. Its terminal shows why; an update may help.`;
+  return undefined;
+}
+
+export function coordinatorReachNotice(
+  state: CoordinatorState | undefined,
+): string | undefined {
+  if (!state) return undefined;
+  const name = state.provider
+    ? agentName(state.provider)
+    : (state.name ?? "coordinator");
+  return reachNotice(state.reach, name, state.byHand === true);
 }
 
 export const PASTE_STATE_TEXT: Record<PasteState, string> = {
@@ -245,6 +279,13 @@ export default function TaskRow(props: {
   };
   const buttonClass = "pointer-coarse:min-h-11 pointer-coarse:min-w-11";
   const pasteLine = () => pasteStateLine(item().pasteState);
+  const reachText = () => {
+    const provider = item().provider;
+    return reachNotice(
+      item().reach,
+      provider ? agentName(provider) : item().tabName,
+    );
+  };
   const typingPaste = () =>
     isTypingPaste({ status: item().state, pasteState: item().pasteState });
   return (
@@ -529,6 +570,17 @@ export default function TaskRow(props: {
             )}
           </Show>
         </div>
+      </Show>
+      <Show when={reachText()}>
+        {(line) => (
+          <p
+            role="status"
+            aria-live="polite"
+            class="min-w-0 break-words text-koma-dim"
+          >
+            {line()}
+          </p>
+        )}
       </Show>
     </article>
   );

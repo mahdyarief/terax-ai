@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MISSING_NOTICE, TAKEN_OVER_NOTICE } from "../TaskRow";
 import WorkerPanel, {
+  type CoordinatorState,
   type WorkerPanelProps,
   type WorkerRequest,
   type WorkerResult,
@@ -513,4 +515,51 @@ it("shows no approval mode on an old host", async () => {
     },
   });
   expect(view.queryByRole("combobox", { name: "Worker approval" })).toBeNull();
+});
+
+it("shows one reach notice for the coordinator in its state and none while waiting", async () => {
+  const open = (patch: Partial<CoordinatorState>) =>
+    mount({
+      initial: {
+        runs: [],
+        canManage: true,
+        coordinatorState: {
+          ...runningState,
+          provider: "codex",
+          ...patch,
+        },
+      },
+    });
+  const stopped = await open({ reach: "stopped_early" });
+  expect(
+    stopped.view.getByText(
+      "Codex stopped right after it started. Its terminal shows why; an update may help.",
+    ),
+  ).toBeTruthy();
+  cleanup();
+  const missing = await open({ reach: "missing" });
+  const line = missing.view.getByText(MISSING_NOTICE);
+  expect(line.getAttribute("role")).toBe("status");
+  expect(line.getAttribute("aria-live")).toBe("polite");
+  expect(line.className).toContain("break-words");
+  cleanup();
+  const taken = await open({
+    reach: "missing",
+    byHand: true,
+    canStop: false,
+  });
+  expect(taken.view.getByText(TAKEN_OVER_NOTICE)).toBeTruthy();
+  expect(taken.view.queryByText(MISSING_NOTICE)).toBeNull();
+  expect(taken.view.getAllByRole("status")).toHaveLength(1);
+  cleanup();
+  for (const reach of ["waiting", "connected"] as const) {
+    const quiet = await open({ reach });
+    expect(quiet.view.queryByText(MISSING_NOTICE)).toBeNull();
+    expect(quiet.view.queryByText(TAKEN_OVER_NOTICE)).toBeNull();
+    expect(quiet.view.queryByText(/stopped right after it started/)).toBeNull();
+    cleanup();
+  }
+  const unknown = await open({});
+  expect(unknown.view.queryByText(MISSING_NOTICE)).toBeNull();
+  expect(unknown.view.queryByText(TAKEN_OVER_NOTICE)).toBeNull();
 });

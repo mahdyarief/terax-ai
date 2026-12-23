@@ -34,6 +34,7 @@ export type Member = {
   role?: string;
   skills?: string[];
   taskSkills?: string[];
+  tools?: boolean;
 };
 type Request =
   | { kind: "reserve"; requestId: string; members: Member[] }
@@ -88,6 +89,7 @@ type Request =
     }
   | { kind: "endAllow" }
   | { kind: "setApproval"; mode: "ask" | "always" };
+export type Reach = "connected" | "waiting" | "missing" | "stopped_early";
 export type WorkerRequest = Request & {
   spaceId: string;
   activationEpoch: number;
@@ -121,6 +123,7 @@ export type Run = {
   startedAt?: number;
   updatedAt?: number;
   child?: boolean;
+  reach?: Reach;
   messages?: WorkerMessage[];
 };
 export type WorkerMessage = {
@@ -140,6 +143,7 @@ export type FinishedTask = {
   artifact?: string;
   startedAt?: number;
   endedAt?: number;
+  reach?: Reach;
 };
 export type CoordinatorState = {
   state: "running" | "ended";
@@ -154,6 +158,7 @@ export type CoordinatorState = {
   canResume?: boolean;
   paste?: string;
   pasteState?: PasteState;
+  reach?: Reach;
 };
 export type Allowed = {
   atOnce: number;

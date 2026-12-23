@@ -4,12 +4,14 @@ import { createSignal, For, Loading, lazy, Show } from "solid-js";
 import AgentSelect, { agentName } from "./AgentSelect";
 import TaskRow, {
   AllowedNotice,
+  coordinatorReachNotice,
   createMinuteClock,
   finishedTask,
   formatTaskTime,
   isTypingPaste,
   runTask,
   type TaskRowData,
+  TOOLS_NOTICE,
 } from "./TaskRow";
 import type { Member, WorkerSession } from "./WorkerPanel";
 
@@ -69,6 +71,7 @@ export default function TasksPage(props: { session: WorkerSession }) {
     if (!state?.startedAt) return "";
     return formatTaskTime(state.startedAt, now(), state.state === "running");
   };
+  const coordinatorReach = () => coordinatorReachNotice(coordinatorState());
 
   const needs = () =>
     session
@@ -189,6 +192,17 @@ export default function TasksPage(props: { session: WorkerSession }) {
             </Button>
           </Show>
         </div>
+      </Show>
+      <Show when={coordinatorReach()}>
+        {(line) => (
+          <p
+            role="status"
+            aria-live="polite"
+            class="min-w-0 break-words text-koma-dim"
+          >
+            {line()}
+          </p>
+        )}
       </Show>
       <AllowedNotice
         allowed={session.catalog()?.allowed}
@@ -581,6 +595,11 @@ export default function TasksPage(props: { session: WorkerSession }) {
                               : "Starts a new conversation. The worker does not remember the earlier task."}
                           </p>
                         )}
+                      </Show>
+                      <Show when={session.reviewed()[i()]?.tools === true}>
+                        <p class="min-w-0 break-words text-koma-dim">
+                          {TOOLS_NOTICE}
+                        </p>
                       </Show>
                       <pre class="whitespace-pre-wrap break-all">
                         {member.brief}
