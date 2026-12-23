@@ -497,7 +497,7 @@ fn description(op: &str) -> &'static str {
     match op {
         "get_context" => "Inspect the active Terax tab and workspace context.",
         "get_selection" => "Ask the user to share the active editor selection once.",
-        "list_terminals" => "List the open terminal tabs of this Space, including agents a person opened, without screen contents. agent_list lists only the workers that Terax manages.",
+        "list_terminals" => "List the open terminal tabs of this Space, including agents a person opened, with the agent, whether it runs or is quiet, and the time of the last output, without screen contents. Quiet does not mean done. agent_list lists only the workers that Terax manages.",
         "notify" => "Show a brief status in the current workspace.",
         "manage_layout" => "Split existing tabs, resize, focus or restore the terminal layout without closing sessions.",
         "show_diff" => "Show a working-tree or staged Git diff without editing the repository.",

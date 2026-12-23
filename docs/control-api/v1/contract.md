@@ -77,7 +77,11 @@ revision, personRevision, runs, reason, createdAt, updatedAt}]}`: open tasks and
 the 10 newest closed ones, with `reason` (`approval`, `question`, `stop` or
 `brief`) only while a shown `needs_you` is derived, and `proposed: true` while a
 proposal for the task waits for the person. A run in `agent_list` has
-`reportState` (`question`, `done` or `failed`) after such a report. `agent_wait` polls
+`reportState` (`question`, `done` or `failed`) after such a report,
+`lastOutputAt` (Unix milliseconds) once its terminal printed, and `quiet: true`
+while a Freebuff worker prints nothing for long; both leave `status` alone and
+never wake `agent_wait`. `list_terminals` rows carry `agent: {name, state}` and
+`lastOutputAt`, never contents. `agent_wait` polls
 `agent_list` and `task_list` once per round. With `changed` false it returns
 `{changed, cursor}` only, except that without `since` it always returns all
 current agents and tasks and answers at once with `changed` true when a worker

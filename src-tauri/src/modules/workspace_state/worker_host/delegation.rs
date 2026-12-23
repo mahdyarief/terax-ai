@@ -1035,6 +1035,17 @@ fn public_run(id: &str, run: &Live) -> Value {
     value
 }
 
+/// Whether the terminal prints, never what. `status` stays what the worker
+/// said, so a waiting coordinator does not wake for silence.
+fn add_output(row: &mut Value, last: Option<u64>, quiet: bool) {
+    if let Some(at) = last {
+        row["lastOutputAt"] = json!(at);
+    }
+    if quiet {
+        row["quiet"] = json!(true);
+    }
+}
+
 fn read_skill(team: &Team, id: &Value, allowed: &[String]) -> Result<Value, String> {
     team.skills
         .iter()
@@ -1279,7 +1290,11 @@ fn dispatch_scoped(
         {
             run.name.clone_from(&tab.title);
         }
-        runs.push(public_run(id, run));
+        let mut row = public_run(id, run);
+        if let Some(target) = state.pane_target(run.pane, Some(run.pty)) {
+            add_output(&mut row, target.link.last_output(), target.link.quiet_since().is_some());
+        }
+        runs.push(row);
     }
     match op {
         "" => Ok(json!([
@@ -2030,6 +2045,18 @@ pub(super) mod tests {
         c.propose(&args, &team, &Settings::default()).unwrap();
         let member = &c.pending(&team, &Settings::default(), clock())[0]["member"];
         assert_eq!((&member["provider"], &member["model"]), (&json!("codex"), &json!("gpt-5")));
+    }
+
+    #[test]
+    fn a_listed_run_tells_when_its_terminal_printed_and_keeps_its_status() {
+        let run = super::super::tests::live("space");
+        let plain = public_run("run", &run);
+        let mut row = plain.clone();
+        add_output(&mut row, None, false);
+        assert_eq!(row, plain);
+        add_output(&mut row, Some(7), true);
+        assert_eq!((&row["lastOutputAt"], &row["quiet"]), (&json!(7), &json!(true)));
+        assert_eq!(row["status"], plain["status"]);
     }
 
     #[test]

@@ -139,8 +139,13 @@ struct Live {
     reach_tools: bool,
     /// Contact before this time does not count (launch or takeover).
     reach_since: u64,
+    /// Freebuff was seen in its terminal, also behind another command's name.
+    seen_freebuff: bool,
 }
 impl Live {
+    fn is_freebuff(&self) -> bool {
+        self.seen_freebuff || self.provider == "freebuff"
+    }
     /// A report proves the worker has its task, so the paste is over.
     #[cfg(test)]
     fn set_report(&mut self, message: &str, artifact: Option<mailbox::ResultRef>) {
@@ -1057,7 +1062,9 @@ impl Workers {
             if run.space != view.scope.space_id {
                 continue;
             }
-            if run.talk.ended() || state.pane_target(run.pane, Some(run.pty)).is_none() {
+            let target = state.pane_target(run.pane, Some(run.pty));
+            run.seen_freebuff |= target.as_ref().is_some_and(|t| t.link.is_freebuff());
+            if run.talk.ended() || target.is_none() {
                 let _ = self.registry.record_exit(view, id, &run.pty.to_string());
                 gone.push(id.clone());
             } else {
@@ -2563,6 +2570,7 @@ fn execute_inner(
                                 allow_id: auto.and_then(|s| s.allow_id),
                                 reach_tools: reach_tools.get(i).copied().unwrap_or(false),
                                 reach_since: started,
+                                seen_freebuff: false,
                             },
                         );
                         if let Err(error) = s.commit_publish(
@@ -3175,6 +3183,7 @@ pub(super) mod tests {
             allow_id: None,
             reach_tools: false,
             reach_since: 0,
+            seen_freebuff: false,
         }
     }
 
@@ -6493,12 +6502,57 @@ pub(super) mod tests {
             Some("failed"),
             Some("boom"),
             None,
+            None,
             true,
             now + 3,
         );
         let task = host.tasklists.task(&space, task.id).unwrap();
         assert_eq!(task.status, Status::NeedsYou);
         assert_eq!(task.note, "Which key?");
+    }
+
+    #[test]
+    fn a_freebuff_that_ends_with_an_open_task_needs_the_person() {
+        use super::super::task_list::{Status, WorkerEvent};
+        let (mut host, _scope, space, _path, _dir) = task_host();
+        let now = clock();
+        let mut end = |run_id: &str, provider: &str, seen: bool, report: Option<&str>, state| {
+            let task = host.tasklists.create(&space, run_id, "", now).unwrap();
+            let mut run = live(&space);
+            run.provider = provider.into();
+            run.seen_freebuff = seen;
+            host.tasklists
+                .emit(&space, task.id, WorkerEvent::Started { run: run_id.into() }, true, now)
+                .unwrap();
+            if let Some(report) = report {
+                run.set_report_state(report, None, Some("done"));
+                host.tasklists
+                    .emit(&space, task.id, WorkerEvent::ReportedDone { run: run_id.into() }, true, now)
+                    .unwrap();
+            }
+            host.live.insert(run_id.into(), run);
+            // The coordinator is live: only a Freebuff's end goes past it.
+            continuation::leave_run_bare(
+                &mut host.live,
+                &mut host.tasks,
+                &mut host.exited,
+                &mut host.tasklists,
+                run_id,
+                state,
+                true,
+            );
+            let task = host.tasklists.task(&space, task.id).unwrap();
+            (task.status, task.note.clone())
+        };
+        let told = "Freebuff ended without a report. Check what it changed, or start it again.";
+        assert_eq!(end("a", "freebuff", false, None, None), (Status::NeedsYou, told.into()));
+        assert_eq!(end("b", "wrapper", true, None, None), (Status::NeedsYou, told.into()));
+        assert_eq!(end("c", "codex", false, None, None), (Status::Waiting, "Result unknown".into()));
+        assert_eq!(end("d", "freebuff", false, None, Some("stopped")).0, Status::Waiting);
+        assert_eq!(
+            end("e", "freebuff", false, Some("ok"), None),
+            (Status::Waiting, "Reported, coordinator checks it".into()),
+        );
     }
 
     #[test]

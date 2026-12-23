@@ -88,14 +88,14 @@ on every call.
 | `get_context` | Any allowed pane | none | Returns the caller's own `spaceId`, `tabId`, `paneId` and `host`. |
 | `get_selection` | Any allowed pane | none | Asks the person to share the selected editor text once. Returns `text`, or `permission_denied` when they refuse, do not answer in about 4 seconds, or the window is not focused. |
 | `notify` | Any allowed pane | `message` | Shows a short status. Within 1.5 seconds of the last one it is dropped and `coalesced` is true. |
-| `list_terminals` | Any allowed pane | none | Lists the open terminal tabs of this Space, including agent tabs a person opened (`tabId`, `title`, `paneId`, `status`, `position`), never their contents. `agent_list` lists only the workers Terax manages. |
+| `list_terminals` | Any allowed pane | none | Lists the open terminal tabs of this Space, including agent tabs a person opened (`tabId`, `title`, `paneId`, `status`, `position`), never their contents. `agent` is `{name, state}` while an agent runs in that pane, and `lastOutputAt` the time (Unix milliseconds) the terminal last printed. `state` is `running`, `quiet`, `working`, `waiting`, `finished`, `failed` or `idle`; see [Agents without hooks](#agents-without-hooks). `agent_list` lists only the workers Terax manages. |
 | `manage_layout` | Any allowed pane | `action`; `tabId` for `focus` and `split`; `percent` for `resize`; nothing more for `restore` | Arranges existing terminal tabs. Works only while the caller's tab is the active one, and never closes a tab. |
 | `show_diff` | Any allowed pane | `path`, optional `staged`, `focus` | Opens the working-tree diff of a file, or the staged one. The repository is not changed. |
 | `open_file` | Any allowed pane | `path`, optional `line`, `column`, `focus` | Opens a file in the editor. |
 | `show_preview` | Any allowed pane | `path`, optional `mode` (`preview`\|`split`), `beside`, `focus` | Shows Markdown or Mermaid; HTML and PDF only in `preview` mode. |
 | `get_diagnostics` | Any allowed pane | `path`, optional `offset`, `revision` | Reads the diagnostics of an open file; `not_analyzed` when it is not open. `offset` above 0 needs `revision`. |
-| `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. `conversation` is `continues` when the run continued an earlier worker's conversation, otherwise `new`. |
-| `agent_wait` | Coordinator | optional `since`, `seconds` (1 to 50, default 50) | Waits until `agent_list` or `task_list` differs from `since` or the time ends. With `changed` false the answer is `{changed, cursor}` only, except that without `since` it always carries all current agents and tasks and answers at once with `changed` true when a worker already reported, is complete or ended. With `changed` true and `since` it carries only the agents and tasks changed since `since`, the tasks of the returned runs with their current revision, and a run that left the list as `{runId, name, status: "gone"}`. It polls `agent_list` and, when offered, `task_list` once per round every 2 seconds and opens a fresh control connection per poll. While work is left the answer has `next`. A cancelled call or a closed pipe ends it at once without an answer. |
+| `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. `conversation` is `continues` when the run continued an earlier worker's conversation, otherwise `new`. `lastOutputAt` is when its terminal last printed, and `quiet: true` says that a Freebuff worker has printed nothing for long. |
+| `agent_wait` | Coordinator | optional `since`, `seconds` (1 to 50, default 50) | Waits until `agent_list` or `task_list` differs from `since` or the time ends; `lastOutputAt` and `quiet` do not count as a difference. With `changed` false the answer is `{changed, cursor}` only, except that without `since` it always carries all current agents and tasks and answers at once with `changed` true when a worker already reported, is complete or ended. With `changed` true and `since` it carries only the agents and tasks changed since `since`, the tasks of the returned runs with their current revision, and a run that left the list as `{runId, name, status: "gone"}`. It polls `agent_list` and, when offered, `task_list` once per round every 2 seconds and opens a fresh control connection per poll. While work is left the answer has `next`. A cancelled call or a closed pipe ends it at once without an answer. |
 | `agent_status` | Coordinator | `name` | Reads one of those workers' current status, with the same fields. |
 | `agent_spawn` | Coordinator | `name`, `brief`, `requestId`, and `role` or `provider` (or both), optional `title`, `model`, `task` | Proposes one new worker; requires human approval. `task` names the task it works on; without it Terax makes one from the worker title. |
 | `agent_assign` | Coordinator | `name`, `brief`, `requestId`, optional `title`, `task` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. Also works after that worker's process has exited. See [Continuing a conversation](#continuing-a-conversation). |
@@ -111,6 +111,26 @@ on every call.
 | `skill_list` | Coordinator, Worker | none | Coordinator: shared skill ids. Worker: its assigned skill ids (shared + role + worker + task skills). |
 | `skill_read` | Coordinator, Worker | `id` | Reads one skill from the same allowed set. |
 | `role_list` | Coordinator | none | Lists configured roles (`id`, `provider`). |
+
+### Agents without hooks
+
+Freebuff has no hooks, so Terax knows only three things about it: that its
+process runs, whether its terminal prints, and what the program signals to the
+terminal (OSC 9, 99 or 777, shown as `waiting`). Terax only looks; it writes
+nothing into that terminal.
+
+- `running`: it runs, and printed something in the last minute.
+- `quiet`: it runs, and printed nothing for a minute. This can mean that it is
+  done, thinks, or waits for the person; Terax does not know which. It becomes
+  `running` again after about three seconds of steady output, not after one
+  redraw. The task does not change.
+- Ended: the terminal has no `agent` any more, and a worker leaves `agent_list`
+  (`agent_wait` returns it as `gone`). When it ends without a `done` or `failed`
+  report, its open task becomes `needs_you` with the reason in `note`.
+
+Freebuff is recognised as `freebuff`, `freebuff-auth run ...`, with a path or
+through a runner such as `npx`. Behind a script with another name it is
+recognised on Linux and macOS only.
 
 `open_file`, `show_preview`, `get_diagnostics` and the other interface tools act
 on the screen that holds the terminal's Space, a desktop window or an `/app`

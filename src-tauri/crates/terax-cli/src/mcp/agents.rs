@@ -115,7 +115,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
     }
     let (description, properties, required) = match op {
         "agent_list" => (
-            "List the named workers in this workspace.",
+            "List the named workers in this workspace. lastOutputAt is when its terminal last printed; quiet only means that it prints nothing, not that it is done.",
             json!({}),
             json!([]),
         ),

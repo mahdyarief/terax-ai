@@ -1396,6 +1396,17 @@ mod wait_tests {
     }
 
     #[test]
+    fn output_and_silence_do_not_wake_a_wait_but_the_end_does() {
+        let run = json!({"runId":"r","name":"w","revision":1,"complete":false,"status":"running"});
+        let mut quiet = run.clone();
+        quiet["lastOutputAt"] = json!(5);
+        quiet["quiet"] = json!(true);
+        let at = |runs: Value| Snapshot::of(&runs, &json!([]));
+        assert_eq!(at(json!([run])), at(json!([quiet])));
+        assert_ne!(at(json!([quiet])), at(json!([])));
+    }
+
+    #[test]
     fn a_run_that_left_the_list_is_returned_as_gone_from_the_cursor() {
         let agents_before = json!([
             {"runId":"r1","name":"backend","revision":1,"report":null,"complete":false,"status":"running"},
