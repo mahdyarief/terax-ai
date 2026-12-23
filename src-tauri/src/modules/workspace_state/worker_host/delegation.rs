@@ -1023,6 +1023,9 @@ fn public_run(id: &str, run: &Live) -> Value {
     if let Some(state) = &run.report_state {
         value["reportState"] = json!(state);
     }
+    if let Some(state) = run.paste_state {
+        value["pasteState"] = json!(state);
+    }
     if let Some(model) = &run.model {
         value["model"] = json!(model);
     }
@@ -1049,7 +1052,7 @@ pub(crate) fn public_agent(
 ) -> Result<Value, String> {
     // A proposal leads to a review: capture the login PATH before any lock.
     if matches!(op, "agent_spawn" | "agent_assign" | "task_create") {
-        crate::modules::lsp::login_path();
+        crate::modules::agent_command::find_freebuff_auth(app);
     }
     let mut pending: Option<PendingStart> = None;
     let result = app
@@ -1160,6 +1163,10 @@ fn dispatch_scoped(
         if !worker_op_supported(op) {
             return Err("permission_denied".into());
         }
+        // Any call but the tool listing proves the agent has its task.
+        if !op.is_empty() {
+            run.called();
+        }
         return match op {
             "" => Ok(json!([
                 "skill_list",
@@ -1253,6 +1260,9 @@ fn dispatch_scoped(
             tasklists.coordinator_ended(&meta.id, &live_runs, clock());
         }
         return Err("permission_denied".into());
+    }
+    if !op.is_empty() && c.paste_state.is_none() {
+        c.paste = None;
     }
     // Work on an allowance is valid only while the bound coordinator is live.
     let ids = &team.shared;

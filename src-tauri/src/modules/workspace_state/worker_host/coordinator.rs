@@ -363,10 +363,13 @@ pub(super) struct Adopt<'a> {
     pub pane: u32,
     pub target: &'a crate::modules::pty::PaneTarget,
     pub enable: bool,
+    /// Freebuff runs there: the person pastes the start text.
+    pub freebuff: bool,
     pub settings: &'a Settings,
     pub cli: Option<&'a str>,
 }
 
+/// The start text that goes into the terminal, if any.
 pub(super) fn adopt(ctx: Adopt<'_>) -> Result<Option<String>, String> {
     let team = team_store::load(ctx.team_path)?;
     if !team.mcp && !ctx.enable {
@@ -377,8 +380,14 @@ pub(super) fn adopt(ctx: Adopt<'_>) -> Result<Option<String>, String> {
     } else {
         None
     };
-    let coordinator =
+    let mut coordinator =
         delegation::bind(&ctx.state.model, ctx.meta, ctx.pane, ctx.target, ctx.host)?;
+    let text = if ctx.freebuff {
+        coordinator.paste = text;
+        None
+    } else {
+        text
+    };
     let was_live = ctx
         .host
         .coordinators
@@ -1355,6 +1364,38 @@ mod tests {
     }
 
     #[test]
+    fn a_freebuff_terminal_gets_its_start_text_from_the_person() {
+        let mut rig = rig();
+        let model = rig.model();
+        let space = model.spaces().iter().find(|s| s.meta.id == rig.space).unwrap();
+        let TabKind::Terminal(terminal) = &space.tabs[0].kind else {
+            panic!("initial tab is a terminal");
+        };
+        let target = PaneTarget { pty_id: 31, owner: Arc::from("main"), link: AgentLink::new() };
+        let Rig { service, space: id, team_path, settings, host, meta, .. } = &mut rig;
+        let typed = service
+            .with_session(|state| {
+                adopt(Adopt {
+                    state,
+                    space_id: id,
+                    team_path,
+                    host,
+                    meta,
+                    pane: terminal.active_leaf_id,
+                    target: &target,
+                    enable: true,
+                    freebuff: true,
+                    settings,
+                    cli: None,
+                })
+            })
+            .unwrap();
+        assert_eq!(typed, None, "nothing for the window to insert");
+        let kept = rig.host.coordinators[&rig.space].paste.as_deref().unwrap();
+        assert!(kept.contains("You coordinate CLI workers"));
+    }
+
+    #[test]
     fn bind_with_enable_turns_mcp_on_and_answers_agent_spawn() {
         let mut rig = rig();
         let model = rig.model();
@@ -1386,6 +1427,7 @@ mod tests {
                     pane,
                     target: &target,
                     enable: true,
+                    freebuff: false,
                     settings,
                     cli: None,
                 })
@@ -1703,6 +1745,7 @@ mod tests {
                     pane,
                     target,
                     enable,
+                    freebuff: false,
                     settings,
                     cli: None,
                 })

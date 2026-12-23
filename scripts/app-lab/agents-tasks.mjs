@@ -4,7 +4,9 @@
 // 1440 wide and one 390 with touch, on the same Space.
 //
 //   node scripts/app-lab/agents-tasks.mjs --binary PATH [--web DIR] [--cli PATH]
-//        [--base PATH] [--out DIR] [--keep]
+//        [--base PATH] [--out DIR] [--keep] [--case freebuff]
+//
+// --case freebuff runs only the Freebuff worker: the person copies and pastes.
 //
 // The host runs as a headless test service on its own free port with a
 // temporary HOME and XDG folders; ports 7681 and 8681 are never used and no
@@ -71,6 +73,7 @@ function parseArgs(argv) {
     out: path.join(TMP, "agent-tasks-e2e"),
     keep: false,
     port: null,
+    case: "tasks",
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -86,6 +89,7 @@ function parseArgs(argv) {
     else if (arg === "--base" || arg.startsWith("--base=")) options.base = value("--base");
     else if (arg === "--out" || arg.startsWith("--out=")) options.out = value("--out");
     else if (arg === "--keep") options.keep = true;
+    else if (arg === "--case" || arg.startsWith("--case=")) options.case = value("--case");
     else if (arg === "--port" || arg.startsWith("--port=")) options.port = Number(value("--port"));
     else if (arg === "--help" || arg === "-h") {
       console.log("usage: agents-tasks.mjs --binary PATH [--web DIR] [--cli PATH] [--base PATH] [--out DIR]");
@@ -190,7 +194,7 @@ class Run {
     for (const file of fs.readdirSync(FAKES)) {
       const target = path.join(fakebin, file);
       fs.copyFileSync(path.join(FAKES, file), target);
-      if (["codex", "claude", "agy", "foreign-daemon", "noconnect.py", "wrong-terax"].includes(file)) fs.chmodSync(target, 0o755);
+      if (["codex", "claude", "agy", "foreign-daemon", "noconnect.py", "wrong-terax", "freebuff-auth"].includes(file)) fs.chmodSync(target, 0o755);
     }
     const cliWrapper = path.join(fakebin, "terax");
     fs.writeFileSync(cliWrapper, `#!/bin/sh\nexec ${JSON.stringify(this.options.cli)} "$@"\n`);
@@ -198,7 +202,7 @@ class Run {
     fs.writeFileSync(path.join(this.home, ".bash_profile"), `export PATH="${fakebin}:/usr/bin:/bin"\n`);
     const switches = path.join(this.home, "reach-fake");
     fs.mkdirSync(switches, { recursive: true });
-    fs.writeFileSync(path.join(switches, "scenario"), "tasks\n");
+    fs.writeFileSync(path.join(switches, "scenario"), `${this.options.case}\n`);
     this.env = {
       USER: process.env.USER || "dy",
       SHELL: "/bin/bash",
@@ -213,7 +217,7 @@ class Run {
       REACH_FAKE_A: "0",
       REACH_FAKE_B: "0",
       REACH_FAKE_C: "0",
-      REACH_FAKE_SCENARIO: "tasks",
+      REACH_FAKE_SCENARIO: this.options.case,
     };
   }
 
@@ -316,6 +320,10 @@ class Run {
       const url = new URL(route.request().url());
       const index = url.pathname === "/app/" || url.pathname === "/app";
       if (url.pathname.startsWith("/api/") || (url.pathname.startsWith("/app/") && !index)) return route.continue();
+      // Vite refuses a file of a linked node_modules, and no terminal draws.
+      if (/^\/@fs\/.*\/ghostty[^/]*\.wasm$/.test(url.pathname)) {
+        return route.fulfill({ contentType: "application/wasm", body: fs.readFileSync(url.pathname.slice(4)) });
+      }
       const response = await fetch(`http://127.0.0.1:1420${index ? "/index.html" : url.pathname + url.search}`);
       if (index) {
         const html = (await response.text()).replace("<head>", '<head><script type="module" src="/src/web/runtime/main.ts"></script>');
@@ -923,6 +931,90 @@ async function flow(run) {
   check("step 9: no token in any log", leaked.length === 0, leaked.slice(0, 2).join(" | ").slice(0, 200));
 }
 
+async function freebuffFlow(run) {
+  const { wide, narrow } = run;
+  for (const context of Object.values(run.contexts)) {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: run.base });
+  }
+  const pages = [["wide", wide], ["narrow", narrow]];
+  const both = (what, id, want) => run.wait(what, 20_000, async () => {
+    const seen = await Promise.all(pages.map(([, page]) => run.status(page, id)));
+    if (seen.every((status) => status === want)) return true;
+    throw new Error(`task ${id} shows ${seen.join(" and ")}`);
+  }).then(() => check(what, true));
+  const freebuff = (name) => run.events().filter((e) => e.agent === "freebuff" && e.event === name);
+
+  await run.openPanel(narrow);
+  await (await run.openPanel(wide)).getByLabel("Coordinator agent").selectOption("codex");
+  await run.panel(wide).getByRole("button", { name: "Start", exact: true }).click();
+
+  // The first task by the wide window, the follow-up by the narrow one.
+  for (const [index, [label, page, tab]] of [["first", wide, "helper"], ["second", narrow, "helper-next"]].entries()) {
+    const id = index + 1;
+    const proposed = await run.waitEvent(`${label}: proposed`, (e) => e.event === "proposed" && e.label === label, 40_000);
+    check(`${label}: the coordinator hears that a person approves`, /asked to approve.*agent_wait/.test(proposed.next ?? ""), proposed.next);
+    const bar = page.getByRole("region", { name: "Approval", exact: true });
+    await run.wait(`${label}: the bar asks`, 10_000, () => bar.isVisible());
+    await run.wait(`${label}: the bar shows freebuff-auth run auto`, 10_000, async () => {
+      const text = await bar.innerText();
+      if (text.includes("freebuff-auth run auto")) return true;
+      const details = bar.getByRole("button", { name: /Review|Details|Show/ }).first();
+      if (await details.count()) await details.click();
+      throw new Error(text.replace(/\s+/g, " ").slice(0, 200));
+    });
+    check(`${label}: the bar shows freebuff-auth run auto`, true);
+    await run.shot(`freebuff-${id}a-approve`);
+    const approval = await run.approveIn(page);
+    if (approval.error) fail(`${label}: approval refused: ${approval.error}`);
+    await run.wait(`${label}: the stand-in started`, 15_000, async () => freebuff("started").length === id);
+    check(`${label}: started as run auto`, freebuff("started").at(-1).argv.join(" ") === "run auto");
+    await both(`${label}: Needs you in both windows`, id, "Needs you");
+    await run.openPanel(page);
+    const row = run.panel(page).locator(`article[data-task-id="${id}"]`);
+    const note = await run.noteText(page, id);
+    check(`${label}: says where to paste`, note === `Copy the task and paste it in the tab "${tab}".`, note);
+    const copy = row.getByRole("button", { name: "Copy", exact: true });
+    check(`${label}: one Copy button`, (await copy.count()) === 1);
+    const told = await run.waitEvent(`${label}: the coordinator hears that a person pastes`, (e) =>
+      e.event === "wait-return" && e.label === label && e.status === "waiting_paste", 20_000);
+    check(`${label}: next says so once and to keep waiting`, (told.next ?? "").split("pastes it").length === 2 && /do not end your turn/.test(told.next), told.next);
+    // Long enough for a wrong automatic paste to show up.
+    await sleep(4000);
+    const before = freebuff("input").length;
+    check(`${label}: nothing was typed into Freebuff`, before === 0 || (index === 1 && before === run.inputsBefore), String(before));
+    await run.shot(`freebuff-${id}b-copy`);
+    await copy.click();
+    await row.getByRole("button", { name: "Open tab", exact: true }).click();
+    if (page === narrow) await run.panel(page).waitFor({ state: "hidden", timeout: 5000 });
+    await sleep(1000); // the tab's terminal takes its size
+    const area = await page.locator("[data-terminal-area]").boundingBox();
+    await page.mouse.click(area.x + 100, area.y + 200);
+    await page.keyboard.press("Control+Shift+V");
+    await run.wait(`${label}: the paste arrived`, 8000, async () => freebuff("input").length > before);
+    await page.keyboard.press("Enter");
+    const task = await run.wait(`${label}: the task arrived`, 8000, async () => freebuff("task")[index]);
+    check(`${label}: the text names the exact terax-cli`, /^"\/.*terax-cli"$/.test(task.program ?? ""), task.program);
+    await run.wait(`${label}: its first call worked`, 8000, async () => freebuff("ran").some((e) => e.at >= task.at && e.ok));
+    await run.openPanel(page);
+    await both(`${label}: In progress after the paste, without another click`, id, "In progress");
+    await run.shot(`freebuff-${id}c-working`);
+    run.open(`report-${label}`);
+    await both(`${label}: Waiting after the report`, id, "Waiting");
+    run.open(`complete-${label}`);
+    await run.waitEvent(`${label}: completed`, (e) => e.event === "completed" && e.label === label, 20_000);
+    for (const [name, other] of pages) {
+      await run.wait(`${label}: Done in ${name}`, 10_000, async () => {
+        await run.openClosed(other);
+        return (await run.status(other, id)) === "Done";
+      });
+    }
+    check(`${label}: Done in both windows`, true);
+    await run.shot(`freebuff-${id}d-done`);
+    run.inputsBefore = freebuff("input").length;
+  }
+  check("no page errors", run.pageErrors.length === 0, run.pageErrors.slice(0, 2).join(" | "));
+}
+
 const options = parseArgs(process.argv.slice(2));
 const run = new Run(options);
 console.log(`agents-tasks: binary ${options.binary}`);
@@ -933,7 +1025,7 @@ try {
   await run.startVite();
   await run.startApp();
   await run.openWindows();
-  await flow(run);
+  await (options.case === "freebuff" ? freebuffFlow : flow)(run);
   console.log("ALL PASS");
 } catch (error) {
   console.log(`FAIL case tasks: ${error.message}`);

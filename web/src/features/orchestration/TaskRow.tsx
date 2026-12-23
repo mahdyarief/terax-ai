@@ -147,6 +147,10 @@ export function pasteStateLine(
     : undefined;
 }
 
+function pasteHint(tab?: string): string {
+  return `Copy the task and paste it in the tab ${tab ? `"${tab}"` : "of this worker"}.`;
+}
+
 export function isTypingPaste(run: {
   status: string;
   pasteState?: string;
@@ -402,7 +406,7 @@ export default function TaskRow(props: {
             when={pasteLine()}
             fallback={
               <p class="break-words text-koma-dim">
-                Copy the brief and paste it into this worker's terminal.
+                {pasteHint(item().tabName)}
               </p>
             }
           >
@@ -424,7 +428,7 @@ export default function TaskRow(props: {
                 </pre>
                 <Show when={!typingPaste()}>
                   <div class="flex flex-wrap gap-2">
-                    <CopyButton text={brief()} label="Copy brief" />
+                    <CopyButton text={brief()} label="Copy" />
                     <Button
                       size="sm"
                       variant="outline"
@@ -720,7 +724,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
         const run = newest();
         return (
           (run ? pasteStateLine(run.pasteState) : undefined) ??
-          (task().note || "Copy the brief and paste it into the terminal.")
+          pasteHint(run?.tabName)
         );
       }
       return task().note || "Needs you";
@@ -1084,14 +1088,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
             {(run) => (
               <Show when={run().status === "waiting_paste" && run().brief}>
                 <div class="flex min-w-0 flex-col items-start gap-1">
-                  <Show
-                    when={pasteStateLine(run().pasteState)}
-                    fallback={
-                      <p class="break-words text-koma-dim">
-                        Copy the brief and paste it into this worker's terminal.
-                      </p>
-                    }
-                  >
+                  <Show when={pasteStateLine(run().pasteState)}>
                     {(line) => (
                       <p
                         role="status"
@@ -1107,7 +1104,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
                   </pre>
                   <Show when={!isTypingPaste(run())}>
                     <div class="flex flex-wrap gap-2">
-                      <CopyButton text={run().brief!} label="Copy brief" />
+                      <CopyButton text={run().brief!} label="Copy" />
                       <Button
                         variant="outline"
                         disabled={session.busy()}

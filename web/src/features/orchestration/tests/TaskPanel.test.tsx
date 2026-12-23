@@ -1183,11 +1183,44 @@ describe("rows, menus and text", () => {
     });
     await settle();
     expect(view.getByText("Do the thing")).toBeTruthy();
+    expect(view.getAllByRole("button", { name: "Copy" })).toHaveLength(1);
     fireEvent.click(view.getByRole("button", { name: "I pasted it" }));
     await waitFor(() => expect(kinds(send)).toContain("dismissBrief"));
     expect(
       send.mock.calls.find(([r]) => r.kind === "dismissBrief")![0],
     ).toMatchObject({ kind: "dismissBrief", runId: "rp", revision: 1 });
+  });
+
+  it("names the tab to paste in, once", async () => {
+    const { view } = await mount({
+      initial: {
+        ...base,
+        tasks: [
+          task(1, "needs_you", {
+            title: "Paste task",
+            runs: ["rp"],
+            reason: "brief",
+          }),
+        ],
+        runs: [
+          {
+            runId: "rp",
+            tabName: "helper",
+            title: "Paste task",
+            status: "waiting_paste",
+            revision: 1,
+            canTakeover: false,
+            canSend: true,
+            brief: "Do the thing",
+            provider: "freebuff",
+          },
+        ],
+      },
+    });
+    await settle();
+    expect(
+      view.getAllByText('Copy the task and paste it in the tab "helper".'),
+    ).toHaveLength(1);
   });
 
   it("continues with a new worker on the same task from the row menu", async () => {

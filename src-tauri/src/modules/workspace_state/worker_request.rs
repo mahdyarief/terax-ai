@@ -6,7 +6,7 @@ use crate::modules::agent_command;
 use crate::modules::agent_resume::continue_args;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use terax_state::settings::Settings;
+use terax_state::settings::{AgentBrief, Settings};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -295,7 +295,12 @@ pub(super) fn review(
         with_program(&mut agent)?;
         let member_tools = if team.mcp && scope.coordinator.is_some() {
             let found = reach::tools(&member.provider, &agent, scope.cli);
-            let line = reach::report_line(Reach::for_launch(found.is_some(), scope.cli));
+            let way = Reach::for_launch(found.is_some(), scope.cli);
+            let line = if matches!(agent.brief, AgentBrief::Manual { .. }) {
+                reach::pasted_report_line(way)
+            } else {
+                reach::report_line(way)
+            };
             reach::set_report_line(&mut member.brief, &line);
             if member.brief.len() > super::worker_roles::MAX_PROMPT_BYTES {
                 return Err("prompt_too_large".into());
@@ -944,7 +949,8 @@ pub(super) mod tests {
         let (freebuff, freebuff_program, _) = named_settings(dir.path(), "freebuff", "");
         let made = look(&freebuff, "freebuff");
         assert_eq!(made.launches[0].argv, [freebuff_program.as_str()]);
-        assert_eq!(made.members[0].brief, brief);
+        let pasted = reach::pasted_report_line(Reach::Cli(Some(cli)));
+        assert_eq!(made.members[0].brief, format!("do\n\n{pasted}"));
     }
 
     #[test]

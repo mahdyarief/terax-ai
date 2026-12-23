@@ -173,6 +173,14 @@ pub fn report_line(reach: Reach<'_>) -> String {
     }
 }
 
+/// For a task a person pastes: the first call shows Terax that it arrived.
+pub fn pasted_report_line(reach: Reach<'_>) -> String {
+    format!(
+        "{} Run that last command once before you start, so Terax sees that you have the task.",
+        report_line(reach)
+    )
+}
+
 /// Whether a whole line is the report line this module appends, old bare
 /// `terax` form included.
 fn own_report_line(line: &str) -> bool {
@@ -369,6 +377,16 @@ mod tests {
             assert!(text.contains(tool), "{tool}");
             assert!(ALLOWED.contains(&tool), "{tool}");
         }
+    }
+
+    #[test]
+    fn the_line_of_a_pasted_task_is_replaced_like_any_other() {
+        let mut brief = "do it".to_owned();
+        set_report_line(&mut brief, &pasted_report_line(Reach::Cli(Some("/old/terax-cli"))));
+        assert!(brief.contains("\"/old/terax-cli\" task inbox. Run that last command once"));
+        let new = pasted_report_line(Reach::Cli(Some("/new/terax-cli")));
+        set_report_line(&mut brief, &new);
+        assert_eq!(brief, format!("do it\n\n{new}"));
     }
 
     #[test]

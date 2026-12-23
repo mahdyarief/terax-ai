@@ -290,7 +290,14 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
       </Show>
       <Show when={pasteLine() || state()?.paste}>
         <div class="flex min-w-0 flex-col items-start gap-1">
-          <Show when={pasteLine()}>
+          <Show
+            when={pasteLine()}
+            fallback={
+              <p class="break-words text-koma-dim">
+                Copy the start text and paste it in the coordinator's tab.
+              </p>
+            }
+          >
             {(line) => (
               <p
                 role="status"

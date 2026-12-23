@@ -161,6 +161,15 @@ impl Live {
             .map(str::to_owned);
         self.updated_at = clock();
     }
+    /// A call from the terminal ends the wait for a person's paste. While
+    /// Terax types, its own result decides.
+    fn called(&mut self) {
+        if self.paste.is_some() && self.paste_state != Some("typing") {
+            self.paste = None;
+            self.paste_state = None;
+            self.updated_at = clock();
+        }
+    }
     /// An answer to a question clears the Needs you reason at once.
     fn answered(&mut self) -> bool {
         if self.report_state.as_deref() == Some("question") {
@@ -1241,7 +1250,7 @@ pub(crate) async fn dispatch(
     fs::blocking(move || {
         // The first login capture can take seconds: do it before any lock.
         if captures_login_path(&req.action) {
-            crate::modules::lsp::login_path();
+            crate::modules::agent_command::find_freebuff_auth(&app);
         }
         let result = execute(&app, &caller, &req);
         // Also after an error: part of a batch may have started.
@@ -1786,6 +1795,7 @@ fn execute_inner(
                                 pane: *pane,
                                 target: &target,
                                 enable: *enable,
+                                freebuff: app.state::<PtyState>().runs_freebuff(target.pty_id),
                                 settings: &settings,
                                 cli,
                             })?;
@@ -3645,6 +3655,16 @@ pub(super) mod tests {
         let dismiss = json!({"spaceId":"s","activationEpoch":1,"bootId":"b",
             "action":{"kind":"dismissBrief","runId":"r","revision":1}});
         assert!(serde_json::from_value::<Request>(dismiss).is_ok());
+    }
+
+    #[test]
+    fn a_call_from_the_worker_ends_the_wait_for_its_paste_but_not_the_typing() {
+        for (state, left) in [(None, false), (Some("typed"), false), (Some("typing"), true)] {
+            let mut run = Live { paste: Some("do it".into()), paste_state: state, ..live("space") };
+            run.called();
+            assert_eq!(run_status(&run) == "waiting_paste", left, "{state:?}");
+            assert_eq!(run.paste_state, state.filter(|_| left));
+        }
     }
 
     #[test]

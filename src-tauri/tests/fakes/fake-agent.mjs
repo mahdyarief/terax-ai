@@ -641,6 +641,49 @@ async function tasksCoordinator(session) {
   process.exit(1);
 }
 
+// A Freebuff worker: a person pastes its task, then a follow-up the same way.
+async function freebuffCoordinator(session) {
+  checkToolPolicy(session.tools, ["agent_spawn", "agent_assign", "agent_wait", "task_create", "task_complete"]);
+  const call = async (name, args, timeoutMs = 15_000) => {
+    const response = await session.callTool(name, args, timeoutMs);
+    if (response.ok) return response.json ?? {};
+    event("tool-error", { role, tool: name, reason: safe(response.text).slice(0, 300) });
+    session.close();
+    process.exit(1);
+  };
+  const finish = async (label, name) => {
+    let since;
+    for (let round = 0; round < 60; round++) {
+      const data = await call("agent_wait", { seconds: 10, ...(since ? { since } : {}) }, 25_000);
+      since = data.cursor ?? since;
+      const run = (data.agents ?? []).find((agent) => agent.name === name);
+      event("wait-return", { role, label, status: run?.status ?? null, next: data.next ?? null });
+      if (run?.reportState === "done") {
+        await gate(`complete-${label}`);
+        await call("task_complete", { name, revision: run.revision });
+        event("completed", { role, label });
+        return;
+      }
+      await sleep(300);
+    }
+    event("error", { role, reason: `${label} was never reported` });
+    process.exit(1);
+  };
+  const first = await call("task_create", { title: "Fix the icon", requestId: "fb-1" });
+  const spawned = await call("agent_spawn", {
+    name: "helper", provider: "freebuff", title: "Fix the icon", brief: "Change the icon.", requestId: "fb-spawn", task: first.task,
+  });
+  event("proposed", { role, label: "first", next: spawned.next ?? null });
+  await finish("first", "helper");
+  const second = await call("task_create", { title: "Check the icon", requestId: "fb-2" });
+  const assigned = await call("agent_assign", {
+    name: "helper", title: "Check the icon", brief: "Check the icon.", requestId: "fb-assign", task: second.task,
+  });
+  event("proposed", { role, label: "second", next: assigned.next ?? null });
+  await finish("second", "helper-next");
+  await sleep(300_000);
+}
+
 async function tasksWorker(session) {
   checkToolPolicy(session.tools, ["task_report", "task_inbox"]);
   if (NAME === "claude") checkClaudeAllowed(p.allowedTools, ["task_report", "task_inbox"]);
@@ -697,6 +740,7 @@ async function runMcp() {
   const session = await mcpSession(server);
   const toolNames = session.tools.map((tool) => tool.name).sort();
   event("mcp-tools", { role, tools: toolNames });
+  if (scenario() === "freebuff" && role === "coordinator") await freebuffCoordinator(session);
   if (scenario() === "tasks") {
     if (role === "coordinator") await tasksCoordinator(session);
     else await tasksWorker(session);

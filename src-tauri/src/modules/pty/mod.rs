@@ -220,6 +220,11 @@ impl PtyState {
 
     /// Validates the live terminal generation against the newest terminal in
     /// the same window and pane. Pane ids are local to their windows.
+    pub(crate) fn runs_freebuff(&self, id: u32) -> bool {
+        let session = self.sessions.read().unwrap().get(&id).cloned();
+        session.is_some_and(|session| session.runs_freebuff())
+    }
+
     pub fn pane_target(&self, pane_id: u32, expected_pty: Option<u32>) -> Option<PaneTarget> {
         let sessions = self.sessions.read().unwrap();
         let owner = match expected_pty {

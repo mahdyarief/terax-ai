@@ -533,9 +533,7 @@ it("shows each paste state line in the right group with the right buttons", asyn
   expect(
     within(running).getByText(lines.typing).getAttribute("aria-live"),
   ).toBe("polite");
-  expect(
-    within(running).queryByRole("button", { name: "Copy brief" }),
-  ).toBeNull();
+  expect(within(running).queryByRole("button", { name: "Copy" })).toBeNull();
   expect(
     within(running).queryByRole("button", { name: "I pasted it" }),
   ).toBeNull();
@@ -545,9 +543,7 @@ it("shows each paste state line in the right group with the right buttons", asyn
     mounted = await mountPaste(state);
     const needs = mounted.view.getByRole("region", { name: "Needs you" });
     expect(within(needs).getByText(lines[state])).toBeTruthy();
-    expect(
-      within(needs).getByRole("button", { name: "Copy brief" }),
-    ).toBeTruthy();
+    expect(within(needs).getByRole("button", { name: "Copy" })).toBeTruthy();
     expect(
       within(needs).getByRole("button", { name: "I pasted it" }),
     ).toBeTruthy();
@@ -557,9 +553,7 @@ it("shows each paste state line in the right group with the right buttons", asyn
   mounted = await mountPaste("pasted");
   const pasted = mounted.view.getByRole("region", { name: "Needs you" });
   expect(within(pasted).getByText(lines.pasted)).toBeTruthy();
-  expect(
-    within(pasted).getByRole("button", { name: "Copy brief" }),
-  ).toBeTruthy();
+  expect(within(pasted).getByRole("button", { name: "Copy" })).toBeTruthy();
   expect(
     within(pasted).queryByRole("button", { name: "I pasted it" }),
   ).toBeNull();
@@ -572,12 +566,10 @@ it("shows each paste state line in the right group with the right buttons", asyn
     const needs = mounted.view.getByRole("region", { name: "Needs you" });
     expect(
       within(needs).getByText(
-        "Copy the brief and paste it into this worker's terminal.",
+        'Copy the task and paste it in the tab "waiting".',
       ),
     ).toBeTruthy();
-    expect(
-      within(needs).getByRole("button", { name: "Copy brief" }),
-    ).toBeTruthy();
+    expect(within(needs).getByRole("button", { name: "Copy" })).toBeTruthy();
     expect(
       within(needs).getByRole("button", { name: "I pasted it" }),
     ).toBeTruthy();
