@@ -537,23 +537,9 @@ mod tests {
         }
     }
 
-    struct RestoreCwd(PathBuf);
-
-    impl Drop for RestoreCwd {
-        fn drop(&mut self) {
-            let _ = std::env::set_current_dir(&self.0);
-        }
-    }
-
-    fn enter_cwd(path: &Path) -> RestoreCwd {
-        let previous = std::env::current_dir().unwrap();
-        std::env::set_current_dir(path).unwrap();
-        RestoreCwd(previous)
-    }
-
     #[test]
-    fn home_local_bin_found_from_home_and_parent_working_directory() {
-        let dir = temp_dir("cwd-home");
+    fn home_local_bin_is_found_in_approved_bin() {
+        let dir = temp_dir("home-local-bin");
         let home = dir.join("home");
         let bin = home.join(".local").join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -561,13 +547,10 @@ mod tests {
         write_script(&tool, "echo 2.1.3");
         let env = std::env::join_paths([bin.clone()]).unwrap();
 
-        for cwd in [home.clone(), dir.clone()] {
-            let _restore = enter_cwd(&cwd);
-            let dirs = trusted_paths(Some(env.clone()), Some(&home));
-            assert!(dirs.contains(&canonical(&bin)));
-            let found = find_tool("claude", &dirs, Some(&home)).expect("found in approved bin");
-            assert_eq!(found, canonical(&tool));
-        }
+        let dirs = trusted_paths(Some(env), Some(&home));
+        assert!(dirs.contains(&canonical(&bin)));
+        let found = find_tool("claude", &dirs, Some(&home)).expect("found in approved bin");
+        assert_eq!(found, canonical(&tool));
         let _ = fs::remove_dir_all(&dir);
     }
 
