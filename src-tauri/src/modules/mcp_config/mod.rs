@@ -367,6 +367,14 @@ fn contains_mask(value: &Value) -> bool {
     }
 }
 
+fn args_list(entry: &Map<String, Value>) -> Vec<&Value> {
+    entry
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().collect())
+        .unwrap_or_default()
+}
+
 fn ensure_address_not_swapped(
     name: &str,
     submitted: &Value,
@@ -378,29 +386,49 @@ fn ensure_address_not_swapped(
     let Some(stored) = existing_servers.get(name).and_then(Value::as_object) else {
         return Ok(());
     };
-    for key in ["command", "url"] {
-        let Some(submitted_value) = submitted
-            .as_object()
-            .and_then(|entry| entry.get(key))
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        if stored.get(key).and_then(Value::as_str) == Some(submitted_value) {
-            continue;
+    let Some(submitted_entry) = submitted.as_object() else {
+        return Ok(());
+    };
+    let swapped = |moved: bool| {
+        moved.then(|| {
+            format!("server {name} now has another server's address; enter its secrets again")
+        })
+    };
+    if let Some(url) = submitted_entry.get("url").and_then(Value::as_str) {
+        if stored.get("url").and_then(Value::as_str) != Some(url) {
+            let moved = existing_servers.iter().any(|(other_name, other)| {
+                other_name != name
+                    && other
+                        .as_object()
+                        .and_then(|other| other.get("url"))
+                        .and_then(Value::as_str)
+                        == Some(url)
+            });
+            if let Some(err) = swapped(moved) {
+                return Err(err);
+            }
         }
-        let moved = existing_servers.iter().any(|(other_name, other)| {
-            other_name != name
-                && other
-                    .as_object()
-                    .and_then(|other| other.get(key))
-                    .and_then(Value::as_str)
-                    == Some(submitted_value)
-        });
-        if moved {
-            return Err(format!(
-                "server {name} now has another server's address; enter its secrets again"
-            ));
+    }
+    if let Some(command) = submitted_entry.get("command").and_then(Value::as_str) {
+        let submitted_args = args_list(submitted_entry);
+        let submitted_pair = (Some(command), submitted_args);
+        let stored_pair = (
+            stored.get("command").and_then(Value::as_str),
+            args_list(stored),
+        );
+        if stored_pair != submitted_pair {
+            let moved = existing_servers.iter().any(|(other_name, other)| {
+                other_name != name
+                    && other.as_object().is_some_and(|other| {
+                        (
+                            other.get("command").and_then(Value::as_str),
+                            args_list(other),
+                        ) == submitted_pair
+                    })
+            });
+            if let Some(err) = swapped(moved) {
+                return Err(err);
+            }
         }
     }
     Ok(())
@@ -810,6 +838,76 @@ mod tests {
             raw["mcpServers"]["a"]["headers"]["Authorization"],
             json!("Bearer real-a")
         );
+    }
+
+    #[test]
+    fn save_allows_command_change_to_shared_command_with_different_args() {
+        let doc = json!({
+            "mcpServers": {
+                "a": {
+                    "command": "uvx",
+                    "args": ["server-a"],
+                    "env": {"API_KEY": "sk-real-a"}
+                },
+                "b": {
+                    "command": "npx",
+                    "args": ["server-b"],
+                    "env": {"API_KEY": "sk-real-b"}
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), pretty(&doc)).unwrap();
+        let view = read(dir.path()).unwrap();
+        let mut servers = view["servers"].clone();
+        servers["a"]["command"] = json!("npx");
+        save(dir.path(), view["revision"].as_str().unwrap(), servers).unwrap();
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(raw["mcpServers"]["a"]["command"], json!("npx"));
+        assert_eq!(raw["mcpServers"]["a"]["args"], json!(["server-a"]));
+        assert_eq!(
+            raw["mcpServers"]["a"]["env"]["API_KEY"],
+            json!("sk-real-a")
+        );
+        assert_eq!(
+            raw["mcpServers"]["b"]["env"]["API_KEY"],
+            json!("sk-real-b")
+        );
+    }
+
+    #[test]
+    fn save_refuses_exchanged_command_and_args_with_masked_secrets() {
+        let doc = json!({
+            "mcpServers": {
+                "a": {
+                    "command": "npx",
+                    "args": ["server-a"],
+                    "env": {"API_KEY": "sk-real-a"}
+                },
+                "b": {
+                    "command": "npx",
+                    "args": ["server-b"],
+                    "env": {"API_KEY": "sk-real-b"}
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), pretty(&doc)).unwrap();
+        let before = std::fs::read(dir.path().join(CONFIG_FILE)).unwrap();
+        let view = read(dir.path()).unwrap();
+        let mut servers = view["servers"].clone();
+        let a = servers["a"].clone();
+        let b = servers["b"].clone();
+        servers["a"] = b;
+        servers["b"] = a;
+        let err = save(dir.path(), view["revision"].as_str().unwrap(), servers).unwrap_err();
+        assert!(
+            err.contains("server a now has another server's address; enter its secrets again"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(dir.path().join(CONFIG_FILE)).unwrap(), before);
     }
 
     #[test]
