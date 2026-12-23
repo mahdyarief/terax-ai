@@ -42,6 +42,20 @@ export function SelectSurface(props: {
         <SelectPrimitive.Item
           data-slot="select-item"
           item={item.item}
+          // The present choice makes no selection event, so it closes the list here.
+          // allowDuplicateSelectionEvents would also close it when options refresh.
+          onClick={() => {
+            if (item.item.key === props.selected.value) props.onClose();
+          }}
+          onKeyDown={(event) => {
+            if (
+              ["Enter", " "].includes(event.key) &&
+              item.item.key === props.selected.value
+            ) {
+              event.preventDefault();
+              props.onClose();
+            }
+          }}
           class={cn(
             "relative flex w-full cursor-default items-center gap-2.5 rounded-md py-1.5 pr-8 pl-2.5 text-xs pointer-coarse:py-2 font-medium outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
             item.item.rawValue.separatorBefore &&
