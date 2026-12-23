@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FileRowHoverCard } from "../FileRowHoverCard";
+import { FileRowHoverCard, onWayToCard } from "../FileRowHoverCard";
 
 describe("FileRowHoverCard DOM", () => {
   afterEach(() => cleanup());
@@ -83,4 +83,73 @@ describe("FileRowHoverCard DOM", () => {
     expect(immediateStopped).toBe(false);
   });
 
+  describe("resting the pointer on a row", () => {
+    const pointer = (type: string, target: Element) =>
+      target.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerType: "mouse" }),
+      );
+    const shown = () => document.body.textContent?.includes("/workspace/src");
+    const open = async () => {
+      vi.useFakeTimers();
+      render(() => (
+        <FileRowHoverCard path="/workspace/src/a.ts" name="a.ts" onOpenFile={() => {}}>
+          {(triggerProps: any) => (
+            <button type="button" data-testid="row-btn" {...triggerProps}>
+              a.ts
+            </button>
+          )}
+        </FileRowHoverCard>
+      ));
+      const row = screen.getByTestId("row-btn");
+      pointer("pointerenter", row);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(shown()).toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
+      return row;
+    };
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    // Kobalte's HoverCard throws here, which blanks the explorer for a frame.
+    it("opens the card and keeps the row", async () => {
+      const row = await open();
+      expect(shown()).toBe(true);
+      expect(row.isConnected).toBe(true);
+    });
+
+    it("stays over the card and closes after the pointer has left", async () => {
+      await open();
+      const card = Array.from(document.querySelectorAll("button")).find(
+        (button) => button.textContent === "Open",
+      )!;
+      pointer("pointermove", document.body);
+      await vi.advanceTimersByTimeAsync(60);
+      pointer("pointermove", card);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(shown()).toBe(true);
+      pointer("pointermove", document.body);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(shown()).toBe(false);
+    });
+
+    it("closes for the context menu", async () => {
+      const row = await open();
+      pointer("contextmenu", row);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(shown()).toBe(false);
+    });
+  });
+
+  it("keeps the way from the row to the card free, on both sides", () => {
+    const row = new DOMRect(100, 100, 200, 24);
+    const right = new DOMRect(308, 100, 288, 90);
+    expect(onWayToCard(row, right, 304, 110)).toBe(true);
+    expect(onWayToCard(row, right, 290, 140)).toBe(true);
+    expect(onWayToCard(row, right, 210, 140)).toBe(false);
+    expect(onWayToCard(row, right, 150, 110)).toBe(false);
+    const left = new DOMRect(-196, 100, 288, 90);
+    expect(onWayToCard(row, left, 96, 110)).toBe(true);
+    expect(onWayToCard(row, left, 304, 110)).toBe(false);
+  });
 });
