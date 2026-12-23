@@ -77,15 +77,25 @@ impl AgentService {
         let registry = self.lock();
         for entry in tabs {
             let tab = &mut entry.tab;
-            let Some((owner, ids)) = registry.windows.values().find_map(|owner| {
-                let ids: Vec<_> = tab.panes.iter().filter_map(|pane| {
-                    pane.pty_id.filter(|&id| owner.agents.owns_pane(id, pane.leaf_id, tab.id))
+            let Some((owner, owned)) = registry.windows.values().find_map(|owner| {
+                let owned: Vec<_> = tab.panes.iter().filter_map(|pane| {
+                    pane.pty_id
+                        .filter(|&id| owner.agents.owns_pane(id, pane.leaf_id, tab.id))
+                        .map(|id| (id, pane.leaf_id))
                 }).collect();
-                (!ids.is_empty()).then_some((owner, ids))
+                (!owned.is_empty()).then_some((owner, owned))
             }) else {
                 continue;
             };
+            let ids: Vec<_> = owned.iter().map(|(id, _)| *id).collect();
             tab.agent = owner.agents.tab_activity(&ids).map(|(activity, name)| {
+                let pane = owned.iter()
+                    .find(|(id, _)| {
+                        owner.agents.tab_activity(&[*id]).is_some_and(|single| {
+                            single.0 == activity && single.1 == name
+                        })
+                    })
+                    .map(|(_, leaf)| *leaf);
                 super::web_remote::tabs::RemoteAgent {
                     silent: name.is_some_and(|name| owner.agents.silent(&ids, name)),
                     kind: name.map(str::to_owned),
@@ -95,6 +105,7 @@ impl AgentService {
                         Activity::Working => "working",
                         Activity::Attention => "attention",
                     }.into(),
+                    pane,
                 }
             });
         }
@@ -455,6 +466,33 @@ mod tests {
         let agent = entries[0].tab.agent.as_ref().unwrap();
         assert_eq!((agent.kind.as_deref(), agent.state.as_str()), (Some("codex"), "idle"));
         assert!(agent.silent);
+    }
+
+    #[test]
+    fn a_split_tab_lists_the_leaf_the_agent_runs_in() {
+        use crate::modules::web_remote::tabs::RemoteTabEntry;
+        let service = AgentService::default();
+        let mut agents = WindowAgents::default();
+        let _ = agents.open(7, Some(3), Some(5));
+        let _ = agents.open(8, Some(4), Some(5));
+        let _ = agents.apply(
+            7,
+            ModelEvent::Signal { id: 7, kind: SignalKind::Started, agent: Some("codex"), at: 1 },
+            1,
+        );
+        service.lock().windows.insert("main".into(), Owner { agents, focus: None });
+        let tab = serde_json::from_value(serde_json::json!({
+            "id": 5, "title": "t", "kind": "terminal",
+            "panes": [
+                { "leafId": 4, "ptyId": 8, "active": true },
+                { "leafId": 3, "ptyId": 7, "active": false },
+            ],
+        }))
+        .unwrap();
+        let mut entries = [RemoteTabEntry { window: "remote-1".into(), tab }];
+        service.project_tabs(entries.iter_mut());
+        let agent = entries[0].tab.agent.as_ref().unwrap();
+        assert_eq!(agent.pane, Some(3));
     }
 
     #[test]

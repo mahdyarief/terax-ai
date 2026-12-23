@@ -1919,7 +1919,7 @@ export function App(props: {
         ?.orchestrationManage !== true
     )
       return false;
-    if (!context.enabled) return false;
+    if (!context.enabled) return true;
     return workerRights()[context.spaceId] === true;
   };
   function readEnabledEpoch(spaceId: string, before: number) {
@@ -2131,13 +2131,14 @@ export function App(props: {
     const mod = await import("@/web/terminal/remoteFileDrop");
     const deadline = Date.now() + 3000;
     let ready = false;
+    let active = false;
     for (;;) {
       const current = space()?.tabs.find((item) => item.id === tabId);
-      const active =
+      active =
         current?.kind === "terminal" &&
         current.activeLeafId === leaf &&
         space()?.activeTabId === tabId;
-      if (active && mod.hasRemotePty(leaf)) {
+      if (active && mod.hasRemotePty(leaf) && mod.remoteTextReady(leaf)) {
         ready = true;
         break;
       }
@@ -2150,13 +2151,21 @@ export function App(props: {
         toast("Tab is gone", { description: "Nothing was pasted." });
       } else if (current.private) {
         toast("Tab is private", { description: "Nothing was pasted." });
+      } else if (!active) {
+        toast("Another pane is active", { description: "Nothing was pasted." });
+      } else if (!mod.remoteTextReady(leaf)) {
+        toast("This terminal is not ready for text.", {
+          description: "Nothing was pasted.",
+        });
       } else {
         toast("Another pane is active", { description: "Nothing was pasted." });
       }
       return;
     }
     if (!mod.pasteRemoteCommand(leaf, text)) {
-      toast("Another pane is active", { description: "Nothing was pasted." });
+      toast("This terminal is not ready for text.", {
+        description: "Nothing was pasted.",
+      });
     }
   }
   async function setApprovalMode(mode: "ask" | "always"): Promise<void> {

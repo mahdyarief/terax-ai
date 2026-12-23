@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
-import { createSignal } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import type { AgentEntity_Serialize, Tab_Serialize } from "@/core/commands";
 import type { RemoteTab } from "@/web/tabs";
 import WorkspaceAgents, {
   formatElapsed,
+  type WorkersBoard,
   workspaceAgents,
 } from "../WorkspaceAgents";
 import { SidebarRail } from "../SidebarRail";
@@ -85,6 +86,7 @@ it("limits remote status to non-private tabs in this workspace", () => {
 it("dedupes the same active leaf across native entity and remote snapshot", () => {
   const remoteTabs = [
     remote({
+      agent: { kind: "codex", state: "working", pane: 7 },
       panes: [{ leafId: 7, ptyId: 1, active: true }],
     }),
     remote({ agent: { kind: "codex", state: "working" } }),
@@ -111,7 +113,7 @@ it("dedupes the same active leaf across native entity and remote snapshot", () =
 it("keeps split-pane agents separate and dedupes only the active leaf", () => {
   const remoteTabs = [
     remote({
-      agent: { kind: "codex", state: "attention" },
+      agent: { kind: "codex", state: "attention", pane: 8 },
       panes: [
         { leafId: 8, ptyId: 2, active: false },
         { leafId: 7, ptyId: 1, active: true },
@@ -136,10 +138,11 @@ it("keeps split-pane agents separate and dedupes only the active leaf", () => {
   ]);
 });
 
-it("attributes a remote-only tab to its active focused pane", () => {
+it("attributes a remote-only tab to its agent pane, not the active pane", () => {
   const open = vi.fn();
   const remoteTabs = [
     remote({
+      agent: { kind: "codex", state: "working", pane: 4 },
       panes: [
         { leafId: 4, ptyId: 1, active: false },
         { leafId: 9, ptyId: 2, active: true },
@@ -156,7 +159,7 @@ it("attributes a remote-only tab to its active focused pane", () => {
     />
   ));
   fireEvent.click(ui.getByRole("button", { name: /Codex/ }));
-  expect(open).toHaveBeenCalledWith(1, 9);
+  expect(open).toHaveBeenCalledWith(1, 4);
 });
 
 it("drops private, foreign and stale agents", async () => {
@@ -323,7 +326,7 @@ it("offers Let it use workers to other detected agents in a local Space", () => 
       tabs={tabs}
       entities={entities}
       workers={{
-        coordinator: { tabId: 1, name: "coordinator", state: "running", provider: "claude" },
+        coordinator: { tabId: 1, name: "coordinator", state: "ended", provider: "claude" },
         children: [],
       }}
       local
@@ -342,7 +345,7 @@ it("offers Let it use workers to other detected agents in a local Space", () => 
       tabs={tabs}
       entities={entities}
       workers={{
-        coordinator: { tabId: 1, name: "coordinator", state: "running", provider: "claude" },
+        coordinator: { tabId: 1, name: "coordinator", state: "ended", provider: "claude" },
         children: [],
       }}
       local={false}
@@ -351,6 +354,56 @@ it("offers Let it use workers to other detected agents in a local Space", () => 
     />
   ));
   expect(remote.queryByRole("button", { name: "Let it use workers" })).toBeNull();
+});
+
+it("hides Let it use workers while a coordinator runs and shows it after it ended", () => {
+  const [workers, setWorkers] = createSignal<WorkersBoard>({
+    coordinator: { tabId: 1, name: "coordinator", state: "running", provider: "claude" },
+    children: [],
+  });
+  const entities = {
+    coordinator: entity({ tabId: 1, leafId: 7 }),
+    other: entity({
+      tabId: 2,
+      leafId: 8,
+      session: { ...entity().session!, agent: "codex" },
+    }),
+  };
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={entities}
+      workers={workers()}
+      local
+      adopt={vi.fn()}
+      open={vi.fn()}
+    />
+  ));
+  expect(ui.queryByRole("button", { name: "Let it use workers" })).toBeNull();
+  setWorkers({
+    coordinator: { tabId: 1, name: "coordinator", state: "ended", provider: "claude" },
+    children: [],
+  });
+  flush();
+  expect(ui.getByRole("button", { name: "Let it use workers" })).toBeTruthy();
+});
+
+it("offers no button for an agent without a known pane", () => {
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      remoteTabs={[remote({ agent: { kind: "codex", state: "working" } })]}
+      local
+      adopt={vi.fn()}
+      open={vi.fn()}
+    />
+  ));
+  expect(ui.getByRole("button", { name: /Codex/ })).toBeTruthy();
+  expect(ui.queryByRole("button", { name: "Let it use workers" })).toBeNull();
 });
 
 const silent = (agent = "codex") => ({

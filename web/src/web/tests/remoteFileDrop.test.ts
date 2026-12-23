@@ -102,25 +102,26 @@ describe("remote terminal submit and focus", () => {
     expect(text.endsWith("\r")).toBe(true);
   });
 
-  it("pasteRemoteCommand pastes bracketed or raw text without sending Enter", () => {
+  it("pasteRemoteCommand sends nothing when bracketed paste is off", () => {
     registerRemotePty(15, { ptyId: 17, documentNonce: "n", session: "s" });
     expect(hasRemotePty(15)).toBe(true);
     expect(hasRemotePty(99)).toBe(false);
-    pasteRemoteCommand(15, "use terax agents");
-    expect(sendInputMock).toHaveBeenCalledTimes(1);
-    const [, bytes] = sendInputMock.mock.calls[0] as [number, Uint8Array];
-    const text = new TextDecoder().decode(bytes);
-    expect(text).toBe("use terax agents");
-    expect(text.endsWith("\r")).toBe(false);
+    setRemotePtyModel(15, { mode: () => false } as never);
+    expect(pasteRemoteCommand(15, "line1\nline2")).toBe(false);
+    expect(sendInputMock).not.toHaveBeenCalled();
+  });
 
-    sendInputMock.mockReset();
-    sendInputMock.mockResolvedValue(undefined);
+  it("pasteRemoteCommand pastes one bracketed paste without sending Enter", () => {
+    registerRemotePty(15, { ptyId: 17, documentNonce: "n", session: "s" });
     setRemotePtyModel(15, {
       mode: (m: number) => m === 2004,
     } as never);
-    pasteRemoteCommand(15, "hello");
+    expect(pasteRemoteCommand(15, "line1\nline2")).toBe(true);
+    expect(sendInputMock).toHaveBeenCalledTimes(1);
     const [, pasted] = sendInputMock.mock.calls[0] as [number, Uint8Array];
-    expect(new TextDecoder().decode(pasted)).toBe("\x1b[200~hello\x1b[201~");
+    const text = new TextDecoder().decode(pasted);
+    expect(text).toBe("\x1b[200~line1\rline2\x1b[201~");
+    expect(text.endsWith("\r")).toBe(false);
     expect(pasteRemoteCommand(999, "hello")).toBe(false);
   });
 

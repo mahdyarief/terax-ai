@@ -3,6 +3,7 @@ import {
   encodeTerminalPaste,
   encodeTerminalSubmission,
 } from "@/features/terminal/ghostty/input/terminalInputEncoding";
+import { ghosttyBlocks } from "@/features/terminal/ghostty/blockSessionRegistry";
 import { formatDroppedPaths } from "@/features/terminal/lib/quoteShellPath";
 import { toast } from "@/ui/toast";
 import { createSignal } from "solid-js";
@@ -117,12 +118,19 @@ export function hasRemotePty(leafId: number): boolean {
   return leaves.has(leafId);
 }
 
-export function pasteRemoteCommand(leafId: number, text: string): boolean {
+export function remoteTextReady(leafId: number): boolean {
   const pty = leaves.get(leafId);
   if (!pty) return false;
+  if (ghosttyBlocks(leafId)?.getMode() === "prompt") return false;
   const model = pty.model ?? models.get(leafId);
-  const bracketedPaste = model?.mode(2004) ?? false;
-  const data = encodeTerminalPaste(text, bracketedPaste);
+  return model?.mode(2004) === true;
+}
+
+export function pasteRemoteCommand(leafId: number, text: string): boolean {
+  if (!remoteTextReady(leafId)) return false;
+  const pty = leaves.get(leafId);
+  if (!pty) return false;
+  const data = encodeTerminalPaste(text, true);
   void sendInput(
     pty.ptyId,
     new TextEncoder().encode(data),

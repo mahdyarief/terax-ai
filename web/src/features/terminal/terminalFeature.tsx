@@ -15,6 +15,7 @@ import {
   clearGhosttySession,
   disposeGhosttySession,
   ghosttyPtyIdForLeaf,
+  ghosttyReadyForText,
   pasteIntoGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
@@ -265,14 +266,19 @@ export function createTerminalFeature(options: {
     }
     const deadline = Date.now() + 3000;
     let ready = false;
+    let active = false;
     for (;;) {
       const currentTab = options.space()?.tabs.find(
         (item) => item.id === tabId,
       );
-      const active =
-        currentTab?.kind === "terminal" && currentTab.activeLeafId === leaf;
+      active = currentTab?.kind === "terminal" && currentTab.activeLeafId === leaf;
       const current = terminals.get(leaf);
-      if (active && current?.handle() && current.focused()) {
+      if (
+        active &&
+        current?.handle() &&
+        current.focused() &&
+        ghosttyReadyForText(leaf)
+      ) {
         ready = true;
         break;
       }
@@ -285,6 +291,14 @@ export function createTerminalFeature(options: {
         toast("Tab is gone", { description: "Nothing was pasted." });
       } else if (current.private) {
         toast("Tab is private", { description: "Nothing was pasted." });
+      } else if (!active) {
+        toast("Another pane is active", {
+          description: "Nothing was pasted.",
+        });
+      } else if (!ghosttyReadyForText(leaf)) {
+        toast("This terminal is not ready for text.", {
+          description: "Nothing was pasted.",
+        });
       } else {
         toast("Another pane is active", {
           description: "Nothing was pasted.",

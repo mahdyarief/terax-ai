@@ -12,7 +12,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { TerminalPane } from "../TerminalPane";
 import { createTerminalFeature } from "../terminalFeature";
 
-const { handle, search, drop, shell, blocks, paste } = vi.hoisted(() => ({
+const { handle, search, drop, shell, blocks, paste, ready } = vi.hoisted(() => ({
   handle: {
     focus: vi.fn(),
     writeAtPrompt: vi.fn(),
@@ -28,6 +28,7 @@ const { handle, search, drop, shell, blocks, paste } = vi.hoisted(() => ({
   shell: vi.fn(),
   blocks: vi.fn(),
   paste: vi.fn(() => true),
+  ready: vi.fn(() => true),
   drop: { target: () => null },
 }));
 vi.mock("../launchAgentGroup", () => ({
@@ -45,6 +46,7 @@ vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyPtyIdForLeaf: vi.fn(),
   clearGhosttySession: vi.fn(),
   disposeGhosttySession: vi.fn(),
+  ghosttyReadyForText: ready,
   pasteIntoGhosttySession: paste,
 }));
 vi.mock("@/features/terminal/ghostty/blockSessionRegistry", () => ({
@@ -68,6 +70,8 @@ vi.mock("../TerminalPane", () => ({
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  ready.mockReturnValue(true);
+  vi.useRealTimers();
 });
 
 it("routes shell actions to the registered leaf and rechecks focus after looking up its shell", async () => {
@@ -310,6 +314,20 @@ it("pastes the coordinator start text into a focused terminal without sending it
     tabId: 4,
   });
   expect(paste).toHaveBeenCalledExactlyOnceWith(12, "use terax agents");
+});
+
+it("sends nothing when bracketed paste is off", async () => {
+  vi.useFakeTimers();
+  const { toastEntries } = await import("@/ui/toast");
+  ready.mockReturnValue(false);
+  const { feature } = renderPasteTab();
+  const pending = feature.insert(4, "line one\nline two");
+  await vi.advanceTimersByTimeAsync(3100);
+  await pending;
+  expect(paste).not.toHaveBeenCalled();
+  expect(toastEntries()[0]?.notification.title).toBe(
+    "This terminal is not ready for text.",
+  );
 });
 
 it("pastes nothing and says why for private, missing or split panes", async () => {

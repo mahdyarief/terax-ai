@@ -442,6 +442,13 @@ export function queuePromptPaste(
   return sessions.get(leafId)?.input?.deferPaste(text, insert) ?? false;
 }
 
+export function ghosttyReadyForText(leafId: number): boolean {
+  const session = sessions.get(leafId);
+  if (!session || session.shellExited || session.disposed) return false;
+  if (ghosttyBlocks(leafId)?.getMode() === "prompt") return false;
+  return session.model?.modes().bracketedPaste === true;
+}
+
 export function pasteIntoGhosttySession(leafId: number, text: string): boolean {
   const blocks = ghosttyBlocks(leafId);
   if (blocks?.getMode() === "prompt" && blocks.paste) {

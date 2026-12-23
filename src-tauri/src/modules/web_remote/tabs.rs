@@ -43,6 +43,9 @@ pub struct RemoteAgent {
     pub kind: Option<String>,
     /// `working`, `attention`, `finished` or `idle`.
     pub state: String,
+    /// The leaf this agent's terminal runs in, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<u32>,
 }
 
 /// One tab, terminal or not. A window never sends itself as the owner; the

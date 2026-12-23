@@ -3,12 +3,12 @@ import { App } from "@/app/App";
 import { commands } from "@/core/commands";
 import { setRemoteContext } from "@/core/remoteWorkspace";
 import { DEFAULT_AGENT_SETTINGS, saveAgentSettings } from "@/features/agents";
-import { hostBuiltins } from "@/features/agents/tests/hostAgents";
+import { hostBuiltins, hostDefaults } from "@/features/agents/tests/hostAgents";
 import {
   registerRemotePty,
   setRemotePtyModel,
 } from "@/web/terminal/remoteFileDrop";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -296,6 +296,112 @@ it("starts a coordinator from off in /app, waiting for the new epoch and focusin
   await vi.waitFor(() => expect(helpers.focusTab).toHaveBeenCalledWith(7));
 });
 
+it("starts a coordinator from the launcher in /app while orchestration is off", async () => {
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: false,
+          revision: 2,
+          activationEpoch: 1,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+    settings: hostDefaults,
+  });
+  let enabled = false;
+  vi.mocked(commands.workspaceCommand).mockImplementation((async (cmd: any) => {
+    if (cmd?.kind === "setOrchestration" && !enabled) {
+      enabled = true;
+      publish({
+        ...store(),
+        workspace: {
+          activeId: "a",
+          stamp,
+          spaces: [
+            space("a", "Project", {
+              enabled: true,
+              revision: 3,
+              activationEpoch: 2,
+            }),
+          ],
+        },
+      });
+    }
+    return null;
+  }) as never);
+  const requested: any[] = [];
+  helpers.worker = (request) => {
+    const action = request.action;
+    if (action.kind === "list")
+      return { runs: [], canStart: true, canManage: true };
+    if (action.kind === "startCoordinator") {
+      requested.push(request);
+      return { runs: [], tabId: 7 };
+    }
+    return { runs: [] };
+  };
+  const view = await mount();
+  fireEvent.click(view.getByRole("button", { name: "New tab" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Agents" }));
+  const box = (await screen.findByRole("checkbox", {
+    name: "Can start workers",
+  })) as HTMLInputElement;
+  fireEvent.click(box);
+  flush();
+  fireEvent.submit(box.closest("form") as HTMLFormElement);
+  await vi.waitFor(() => expect(requested).toHaveLength(1));
+  expect(commands.workspaceCommand).toHaveBeenCalledWith({
+    kind: "setOrchestration",
+    spaceId: "a",
+    enabled: true,
+    expectedRevision: 2,
+    activationEpoch: 1,
+  });
+  expect(requested[0]).toMatchObject({
+    spaceId: "a",
+    bootId: "boot",
+    activationEpoch: 2,
+    action: { kind: "startCoordinator", provider: "claude", command: "claude" },
+  });
+});
+
+it("shows Can start workers in the launcher on first opening when orchestration is on", async () => {
+  const listKinds: string[] = [];
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: true,
+          revision: 2,
+          activationEpoch: 1,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+    settings: hostDefaults,
+  });
+  helpers.worker = (request) => {
+    if (request.action.kind === "list") {
+      listKinds.push(request.action.kind);
+      return { runs: [], canStart: true, canManage: true };
+    }
+    return { runs: [] };
+  };
+  const view = await mount();
+  fireEvent.click(view.getByRole("button", { name: "New tab" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Agents" }));
+  expect(
+    await screen.findByRole("checkbox", { name: "Can start workers" }),
+  ).toBeTruthy();
+  expect(listKinds.length).toBeGreaterThan(0);
+});
+
 it("adopts an agent in an inactive split pane and pastes into its pane without Enter", async () => {
   const splitTab = {
     id: 5,
@@ -312,13 +418,7 @@ it("adopts an agent in an inactive split pane and pastes into its pane without E
       dir: "row",
       ratios: [0.5, 0.5],
       children: [
-        {
-          kind: "leaf",
-          id: 11,
-          slotId: null,
-          cwd: "/work",
-          session: { agent: "claude", sessionId: "s-1" },
-        },
+        { kind: "leaf", id: 11, slotId: null, cwd: "/work" },
         { kind: "leaf", id: 12, slotId: null, cwd: "/work" },
       ],
     },
@@ -349,7 +449,7 @@ it("adopts an agent in an inactive split pane and pastes into its pane without E
       kind: "terminal",
       spaceId: "a",
       window: "remote-1",
-      agent: { kind: "claude", state: "idle" },
+      agent: { kind: "claude", state: "idle", pane: 11 },
       panes: [
         { leafId: 1, ptyId: 42, active: false },
         { leafId: 2, ptyId: 43, active: true },
@@ -357,7 +457,7 @@ it("adopts an agent in an inactive split pane and pastes into its pane without E
     },
   ];
   registerRemotePty(11, { ptyId: 42, documentNonce: "n", session: "s" });
-  setRemotePtyModel(11, { mode: () => false } as never);
+  setRemotePtyModel(11, { mode: (m: number) => m === 2004 } as never);
   vi.mocked(commands.workspacePane).mockImplementationOnce((async (
     tabId: number,
     action: { kind: string; leafId?: number },
@@ -412,8 +512,67 @@ it("adopts an agent in an inactive split pane and pastes into its pane without E
     Uint8Array,
   ];
   expect(ptyId).toBe(42);
-  expect(new TextDecoder().decode(bytes)).toBe("use terax agents");
+  expect(new TextDecoder().decode(bytes)).toBe(
+    "\x1b[200~use terax agents\x1b[201~",
+  );
   expect(helpers.focusTab).toHaveBeenCalledWith(5);
+});
+
+it("sends nothing from adopt when bracketed paste is off in /app", async () => {
+  vi.useFakeTimers();
+  const { toastEntries } = await import("@/ui/toast");
+  const singleTab = {
+    id: 6,
+    kind: "terminal",
+    title: "shell",
+    activeLeafId: 21,
+    blocks: false,
+    private: false,
+    cold: false,
+    cwd: "/work",
+    tree: { kind: "leaf", id: 21, slotId: null, cwd: "/work" },
+  };
+  const spaceView = { activeTabId: 6, tabMru: [6], tabs: [singleTab] };
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", { enabled: true, revision: 4, activationEpoch: 5 }),
+      ],
+    },
+    "space:a": spaceView,
+  });
+  helpers.tabs = [
+    {
+      id: 6,
+      title: "shell",
+      kind: "terminal",
+      spaceId: "a",
+      window: "remote-1",
+      agent: { kind: "claude", state: "idle", pane: 21 },
+      panes: [{ leafId: 21, ptyId: 52, active: true }],
+    },
+  ];
+  registerRemotePty(21, { ptyId: 52, documentNonce: "n", session: "s" });
+  setRemotePtyModel(21, { mode: () => false } as never);
+  helpers.worker = (request) => {
+    if (request.action.kind === "list")
+      return { runs: [], canStart: true, canManage: true };
+    if (request.action.kind === "bindCoordinator")
+      return { runs: [], tabId: 6, startText: "line1\nline2" };
+    return { runs: [] };
+  };
+  const view = await mount();
+  fireEvent.click(headerAgents(view));
+  const adopt = await view.findByRole("button", { name: "Let it use workers" });
+  fireEvent.click(adopt);
+  await vi.advanceTimersByTimeAsync(3100);
+  expect(helpers.sendInput).not.toHaveBeenCalled();
+  expect(toastEntries()[0]?.notification.title).toBe(
+    "This terminal is not ready for text.",
+  );
+  vi.useRealTimers();
 });
 
 it("shows the approval bar in another tab of the Space and not in another Space, with the Space name", async () => {

@@ -10,7 +10,7 @@ import {
   groupByTab,
   type ActivityState,
 } from "@/features/agents/monitor/activity";
-import { panes, type RemoteTab } from "@/web/tabs";
+import type { RemoteTab } from "@/web/tabs";
 import { Button } from "@/ui/button";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
@@ -155,7 +155,7 @@ export function workspaceAgents(
       title === undefined
     )
       continue;
-    const leafId = panes(tab).find((pane) => pane.active)?.leafId;
+    const leafId = tab.agent.pane;
     const key = leafId == null ? null : `${tab.id}:${leafId}`;
     if (key !== null && seen.has(key)) continue;
     const row: Row = {
@@ -205,7 +205,8 @@ export default function WorkspaceAgents(props: {
     !!props.adopt &&
     row.leafId != null &&
     !row.child &&
-    row.role !== "coordinator";
+    row.role !== "coordinator" &&
+    props.workers?.coordinator?.state !== "running";
   async function adopt(tabId: number, pane: number) {
     setAdoptError("");
     try {
