@@ -43,9 +43,9 @@ export function SelectSurface(props: {
           data-slot="select-item"
           item={item.item}
           class={cn(
-            "relative flex w-full cursor-default items-center gap-2.5 rounded-md py-1.5 pr-8 pl-2.5 text-xs pointer-coarse:py-2.5 font-medium outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
+            "relative flex w-full cursor-default items-center gap-2.5 rounded-md py-1.5 pr-8 pl-2.5 text-xs pointer-coarse:py-2 font-medium outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50",
             item.item.rawValue.separatorBefore &&
-              "mt-3 before:pointer-events-none before:absolute before:inset-x-[-6px] before:-top-1.5 before:h-px before:bg-border",
+              "mt-3 before:pointer-events-none before:absolute before:inset-x-[-6px] before:-top-1.5 before:h-px before:bg-border pointer-coarse:mt-2 pointer-coarse:before:-top-1",
             props.itemClass,
           )}
         >
@@ -71,7 +71,7 @@ export function SelectSurface(props: {
           <SelectPrimitive.Listbox
             id={props.id}
             aria-label={props.label}
-            class="max-h-(--kb-popper-content-available-height) overflow-x-hidden overflow-y-auto overscroll-contain p-1.5 outline-none"
+            class="max-h-(--kb-popper-content-available-height) overflow-x-hidden overflow-y-auto overscroll-contain p-1.5 outline-none pointer-coarse:p-1"
           />
         </SelectPrimitive.Content>
       </SelectPrimitive.Portal>

@@ -38,7 +38,18 @@ export function RowActions(props: {
           </Button>
         )}
       >
-        {() => <MenuActions actions={() => props.actions} />}
+        {() => (
+          <MenuActions
+            actions={() =>
+              // A finger that misses "Edit" must not land on "Delete".
+              props.actions.flatMap((action): MenuAction[] =>
+                action.destructive
+                  ? [{ label: "Before delete", kind: "separator" }, action]
+                  : [action],
+              )
+            }
+          />
+        )}
       </DropdownMenu>
     </Show>
   );

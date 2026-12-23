@@ -753,7 +753,7 @@ export function ShellPalette(props: Props) {
                         row().select?.(event.metaKey || event.ctrlKey)
                       }
                       class={[
-                        "group/command-item relative flex w-full cursor-default h-7 items-center rounded-md px-2.5 text-left text-xs pointer-coarse:h-9 font-medium outline-hidden select-none aria-selected:bg-muted aria-selected:text-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+                        "group/command-item relative flex w-full cursor-default h-7 items-center rounded-md px-2.5 text-left text-xs pointer-coarse:h-8 font-medium outline-hidden select-none aria-selected:bg-muted aria-selected:text-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
                         row().file ? "gap-2.5" : "gap-2",
                       ]}
                     >
