@@ -262,7 +262,7 @@ function TabButton(props: {
               }}
               aria-label={`Close ${props.tab.title}`}
               data-remote-touch-target=""
-              class="rounded px-1.5 text-muted-foreground hover:bg-background hover:text-foreground"
+              class="rounded-md px-1.5 text-muted-foreground hover:bg-background hover:text-foreground"
             >
               ×
             </button>
@@ -275,7 +275,7 @@ function TabButton(props: {
               onClick={() => { props.onClose?.(); setConfirming(false); }}
               aria-label={`Close ${props.tab.title}`}
               data-remote-touch-target=""
-              class="rounded px-1.5 font-medium text-destructive hover:bg-background"
+              class="rounded-md px-1.5 font-medium text-destructive hover:bg-background"
             >
               Close
             </button>
@@ -283,7 +283,7 @@ function TabButton(props: {
               type="button"
               onClick={() => setConfirming(false)}
               data-remote-touch-target=""
-              class="rounded px-1.5 text-muted-foreground hover:bg-background hover:text-foreground"
+              class="rounded-md px-1.5 text-muted-foreground hover:bg-background hover:text-foreground"
             >
               Cancel
             </button>
@@ -323,7 +323,7 @@ function TabList(props: {
                   type="button"
                   onClick={() => toggle(group.key)}
                   aria-expanded={open() ? "true" : "false"}
-                  class="flex min-w-0 flex-1 items-start gap-1.5 rounded px-1 py-0.5 text-left hover:bg-accent"
+                  class="flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-accent"
                 >
                   <span aria-hidden="true" class={`mt-1 w-2 shrink-0 text-[9px] text-muted-foreground transition-transform ${open() ? "rotate-90" : ""}`}>▶</span>
                   <span
@@ -350,7 +350,7 @@ function TabList(props: {
                     type="button"
                     onClick={() => props.onNew?.(group)}
                     aria-label={`New terminal in ${group.label}`}
-                    class="rounded px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                    class="rounded-md px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
                     +
                   </button>
@@ -388,7 +388,7 @@ function PanePicker(props: {
             <button
               type="button"
               onClick={() => props.onSelect(pane)}
-              class={`rounded-full px-2 py-0.5 text-[10px] ${pane.leafId === props.selected ? "bg-primary text-primary-foreground" : "bg-black/60 text-white"}`}
+              class={`rounded-md px-2 py-0.5 text-[10px] ${pane.leafId === props.selected ? "bg-primary text-primary-foreground" : "bg-black/60 text-white"}`}
             >
               pane {index() + 1}
             </button>
@@ -402,8 +402,8 @@ function PanePicker(props: {
 export function MonitorAppSwitch(props: { grant: Grant }) {
   const [hint, setHint] = createSignal(false);
   return (
-    <nav aria-label="View" class="relative flex shrink-0 items-center rounded-full bg-muted/60 p-0.5 text-[11px]">
-      <span aria-current="page" class="rounded-full bg-background px-2 py-0.5 font-medium text-foreground shadow-xs">Monitor</span>
+    <nav aria-label="View" class="relative flex shrink-0 items-center rounded-lg bg-muted/60 p-0.5 text-[11px]">
+      <span aria-current="page" class="rounded-md bg-background px-2 py-0.5 font-medium text-foreground shadow-xs">Monitor</span>
       <Show
         when={props.grant.app}
         fallback={
@@ -413,13 +413,13 @@ export function MonitorAppSwitch(props: { grant: Grant }) {
             aria-expanded={hint() ? "true" : "false"}
             title="Ask a full-access device to turn on App for this one."
             onClick={() => setHint((open) => !open)}
-            class="rounded-full px-2 py-0.5 text-muted-foreground/60"
+            class="rounded-md px-2 py-0.5 text-muted-foreground/60"
           >
             App
           </button>
         }
       >
-        <a href="/app/" class="rounded-full px-2 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground">App</a>
+        <a href="/app/" class="rounded-md px-2 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground">App</a>
       </Show>
       <Show when={hint()}>
         <span role="status" class="absolute top-full right-0 z-20 mt-1 max-w-56 rounded-md border bg-card px-2 py-1 text-[10px] whitespace-normal text-muted-foreground shadow-sm">
@@ -664,7 +664,7 @@ export default function RemoteApp(props: {
           "padding-right": "max(0.75rem, env(safe-area-inset-right))",
         }}
       >
-        <button type="button" class="rounded px-2 py-1 text-xs hover:bg-accent md:hidden" aria-label="Show tabs" onClick={() => setDrawer(true)}>☰</button>
+        <button type="button" class="rounded-md px-2 py-1 text-xs hover:bg-accent md:hidden" aria-label="Show tabs" onClick={() => setDrawer(true)}>☰</button>
         <span
           role="status"
           aria-label={`Connection: ${tabs.status()}`}
@@ -684,7 +684,7 @@ export default function RemoteApp(props: {
               const first = waiting().find((tab) => tabKey(tab) !== key());
               if (first) select(first);
             }}
-            class="terax-attention-pulse shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700"
+            class="terax-attention-pulse shrink-0 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700"
           >
             {waiting().length} waiting
           </button>
@@ -696,7 +696,7 @@ export default function RemoteApp(props: {
             title="Resize the terminal to this screen. Other views of it follow."
             aria-pressed={fit() ? "true" : "false"}
             onClick={() => { const next = !fit(); setFit(next); saveFit(next); }}
-            class={`shrink-0 rounded px-2 py-1 text-xs ${fit() ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
+            class={`shrink-0 rounded-md px-2 py-1 text-xs ${fit() ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
           >
             Fit
           </button>
@@ -704,7 +704,7 @@ export default function RemoteApp(props: {
             type="button"
             aria-pressed={typing() ? "true" : "false"}
             onClick={() => setTyping((v) => !v)}
-            class={`shrink-0 rounded px-2 py-1 text-xs ${typing() ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
+            class={`shrink-0 rounded-md px-2 py-1 text-xs ${typing() ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
           >
             {typing() ? "Typing" : "Type"}
           </button>
@@ -745,7 +745,7 @@ export default function RemoteApp(props: {
                 when={notificationsSupported()}
                 fallback={<p class="border-b border-border/60 px-3 py-2 text-[10px] text-muted-foreground">Turn on HTTPS in Settings → Remote for notifications.</p>}
               >
-                <button type="button" onClick={() => void toggleNotifications()} aria-pressed={notifyOn() ? "true" : "false"} class="w-full border-b border-border/60 px-3 py-2 text-left text-[11px] text-muted-foreground hover:bg-accent">
+                <button type="button" onClick={() => void toggleNotifications()} aria-pressed={notifyOn() ? "true" : "false"} class="w-full border-b border-border/60 px-3 py-1 text-left text-[11px] text-muted-foreground hover:bg-accent">
                   Notify me when an agent waits: {notifyOn() ? "On" : "Off"}
                 </button>
               </Show>

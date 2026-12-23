@@ -253,14 +253,64 @@ pub(crate) async fn accept_loop(
 }
 
 pub(crate) async fn respond(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
+    let path = request.uri().path().to_string();
     let host = request
         .headers()
         .get(HOST)
         .and_then(|value| value.to_str().ok());
     if !deps.hosts.allows(host) {
+        if http_rules::wants_page(request.headers()) {
+            let html = http_rules::refused_host_page(host, &path);
+            let head = request.method() == Method::HEAD;
+            return html_page(StatusCode::FORBIDDEN, html, head);
+        }
         return secure(text(StatusCode::FORBIDDEN, "This host is not allowed."));
     }
-    let path = request.uri().path().to_string();
+    let opened = (matches!(*request.method(), Method::GET | Method::HEAD)
+        && path != super::ws::WS_PATH
+        && http_rules::wants_page(request.headers()))
+    .then(|| request.method() == Method::HEAD);
+    let response = route(deps, request, &path).await;
+    match opened {
+        Some(head) => explain(response, &path, head).await,
+        None => response,
+    }
+}
+
+fn html_page(status: StatusCode, html: String, head: bool) -> Response<Body> {
+    secure(asset_response(
+        status,
+        "text/html; charset=utf-8",
+        "no-store",
+        html.into_bytes(),
+        head,
+    ))
+}
+
+/// Puts a page around the short text of an error a person ran into.
+async fn explain(response: Response<Body>, path: &str, head: bool) -> Response<Body> {
+    let status = response.status();
+    let headers = response.headers();
+    // The port proxy drops the policy of the server it asks, so only Terax's
+    // own answers carry this one: a dev server keeps its error pages.
+    let ours = headers
+        .get("Content-Security-Policy")
+        .is_some_and(|value| value == http_rules::CSP)
+        && headers
+            .get(CONTENT_TYPE)
+            .is_some_and(|value| value.as_bytes().starts_with(b"text/plain"));
+    if !ours || !(status.is_client_error() || status.is_server_error()) {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let Ok(message) = body.collect().await.map(|body| body.to_bytes());
+    match http_rules::dead_end_page(path, status, &String::from_utf8_lossy(&message)) {
+        Some(html) => html_page(status, html, head),
+        None => Response::from_parts(parts, full(message.to_vec())),
+    }
+}
+
+async fn route(deps: &Deps, request: Request<ReqBody>, path: &str) -> Response<Body> {
     if path == super::ws::WS_PATH {
         return super::ws::handle_upgrade(deps, request);
     }
@@ -277,7 +327,7 @@ pub(crate) async fn respond(deps: &Deps, request: Request<ReqBody>) -> Response<
         return super::app::download::handle_get(deps, request).await;
     }
     if request.method() == Method::POST {
-        return post(deps, request, &path).await;
+        return post(deps, request, path).await;
     }
     if request.method() != Method::GET && request.method() != Method::HEAD {
         return secure(text(
@@ -321,7 +371,7 @@ pub(crate) async fn respond(deps: &Deps, request: Request<ReqBody>) -> Response<
     if path == "/api/app/callbacks" {
         return super::app::callbacks::handle_callbacks(deps, request);
     }
-    if let Some((id, "stream")) = pty_route(&path) {
+    if let Some((id, "stream")) = pty_route(path) {
         let query = request.uri().query().unwrap_or("");
         let doc = query_param(query, "document");
         let session = query_param(query, "session");
@@ -336,7 +386,7 @@ pub(crate) async fn respond(deps: &Deps, request: Request<ReqBody>) -> Response<
         return super::app::serve::handle_app(
             deps,
             request.headers(),
-            &path,
+            path,
             request.method() == Method::HEAD,
         );
     }
@@ -348,7 +398,7 @@ pub(crate) async fn respond(deps: &Deps, request: Request<ReqBody>) -> Response<
         // monitor, which every paired device may use.
         return secure(redirect(http_rules::MONITOR_PATH));
     }
-    serve_static(deps, &path, request.method() == Method::HEAD)
+    serve_static(deps, path, request.method() == Method::HEAD)
 }
 
 /// Readable before pairing, like the pages: it names this host and its
@@ -1504,6 +1554,7 @@ pub(crate) async fn bind(
         any_ip: bind == RemoteBind::All,
         // `tailscale serve` and a public host's proxy both answer on 443.
         allow_default_port: https || !extra_names.is_empty(),
+        own: http_rules::OwnName::default(),
     };
     Ok(Bound {
         listener,
@@ -2078,6 +2129,117 @@ pub(super) mod tests {
         let _ = stop.send(true);
     }
 
+    fn raw_ask(port: u16, host: &str, path: &str, extra: &str) -> String {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        stream.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    const PAGE: &str = "Accept: text/html,*/*;q=0.8\r\n";
+
+    #[test]
+    fn a_page_load_gets_a_page_for_a_dead_end_and_everything_else_plain_text() {
+        let (port, stop, deps) = serve_for_test();
+        deps.hosts.own.set("box.tail1.ts.net");
+        let here = format!("localhost:{port}");
+
+        let refused = raw_ask(port, "evil<b>.example", "/app/", PAGE);
+        assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+        let lower = refused.to_ascii_lowercase();
+        assert!(lower.contains("content-type: text/html"), "{refused}");
+        assert!(lower.contains("content-security-policy: default-src 'self'"));
+        assert!(lower.contains("x-frame-options: deny"));
+        assert!(refused.contains("evil&lt;b&gt;.example"));
+        assert!(refused.contains("<a href=\"/app/\">Try again</a>"));
+        assert!(!refused.contains("<script"));
+        for secret in ["box", "tail1", "127.0.0.1", env!("CARGO_PKG_VERSION")] {
+            assert!(!refused.contains(secret), "{secret}: {refused}");
+        }
+        for (path, extra) in [
+            ("/api/me", "Accept: */*\r\n"),
+            ("/assets/app.js", ""),
+            (super::super::ws::WS_PATH, "Upgrade: websocket\r\n"),
+        ] {
+            let plain = raw_ask(port, "evil.example", path, extra);
+            assert!(plain.starts_with("HTTP/1.1 403"), "{plain}");
+            assert!(plain.ends_with("This host is not allowed."), "{plain}");
+        }
+
+        for (path, status, says) in [
+            ("/nope", "404", "Nothing is at this address"),
+            ("/app/nope", "403", "This device may not open this"),
+            ("/proxy/3000/", "401", "This browser is not paired"),
+            ("/api/app/download/x", "401", "This browser is not paired"),
+        ] {
+            let page = raw_ask(port, &here, path, PAGE);
+            assert!(page.starts_with(&format!("HTTP/1.1 {status}")), "{page}");
+            assert!(page.contains(&format!("<h1>{says}</h1>")), "{page}");
+            let plain = raw_ask(port, &here, path, "");
+            assert!(plain.starts_with(&format!("HTTP/1.1 {status}")), "{plain}");
+            assert!(!plain.contains("<h1>"), "{plain}");
+        }
+        assert!(!raw_ask(port, &here, "/api/me", PAGE).contains("<h1>"));
+        assert!(raw_ask(port, &here, "/monitor", PAGE).ends_with("<html>web</html>"));
+        let _ = stop.send(true);
+    }
+
+    #[test]
+    fn the_own_name_opens_a_websocket_from_its_own_origin_only() {
+        let (port, stop, deps) = serve_for_test();
+        let name = format!("box.tail1.ts.net:{port}");
+        let ask = |host: &str, origin: &str, cookie: &str| {
+            raw_ask(
+                port,
+                host,
+                super::super::ws::WS_PATH,
+                &format!(
+                    "Origin: http://{origin}\r\nCookie: {cookie}\r\nUpgrade: websocket\r\n\
+Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                ),
+            )
+        };
+        // Not known yet: refused by the host check.
+        assert!(ask(&name, &name, "").ends_with("This host is not allowed."));
+        deps.hosts.own.set("box.tail1.ts.net");
+        assert!(ask(&name, "evil.example", "").ends_with("This origin is not allowed."));
+        assert!(ask(&name, &name, "").starts_with("HTTP/1.1 401"));
+
+        let code = deps.pairing.start();
+        let paired = post(
+            port,
+            &name,
+            "/api/pair",
+            &[],
+            &format!("{{\"code\":\"{code}\",\"deviceName\":\"phone\"}}"),
+        );
+        let cookie = set_cookie(&paired).expect("a device cookie");
+        let me = raw_ask(port, &name, "/api/me", &format!("Cookie: {cookie}\r\n"));
+        assert!(me.starts_with("HTTP/1.1 200"), "{me}");
+        assert!(ask(&name, "evil.example", &cookie).starts_with("HTTP/1.1 403"));
+
+        use std::io::{Read, Write};
+        let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            socket,
+            "GET {} HTTP/1.1\r\nHost: {name}\r\nOrigin: http://{name}\r\nCookie: {cookie}\r\n\
+Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+            super::super::ws::WS_PATH
+        )
+        .unwrap();
+        let mut status = [0u8; 12];
+        socket.read_exact(&mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 101");
+        let _ = stop.send(true);
+    }
+
     #[test]
     fn magicdns_host_over_https_proxy_is_allowed_and_unknown_is_refused() {
         let listener =
@@ -2090,6 +2252,7 @@ pub(super) mod tests {
             names: vec!["aspirexc.tail7aebcd.ts.net".to_string()],
             any_ip: false,
             allow_default_port: true,
+            own: Default::default(),
         };
         deps.https = true;
         tauri::async_runtime::spawn(accept_loop(listener, deps.clone(), stopped));

@@ -406,7 +406,7 @@ export default function SpaceList(props: {
             <Show when={search()}>
               <button
                 type="button"
-                class="absolute right-3.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground"
+                class="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-muted-foreground/70 transition-colors hover:text-foreground"
                 title="Clear search"
                 onClick={() => setSearch("")}
               >
@@ -472,7 +472,7 @@ export default function SpaceList(props: {
                             type="button"
                             aria-label={expanded() ? "Collapse" : "Expand"}
                             aria-expanded={expanded() ? "true" : "false"}
-                            class="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground/60 hover:text-foreground"
+                            class="flex size-4 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 hover:text-foreground"
                             onClick={() => props.toggle(id)}
                           >
                             <Icon
@@ -491,7 +491,7 @@ export default function SpaceList(props: {
                                 <button
                                   type="button"
                                   aria-current={isActive() ? "true" : undefined}
-                                  class="min-w-0 w-full cursor-pointer truncate rounded text-left text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                                  class="min-w-0 w-full cursor-pointer truncate rounded-md text-left text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                                   onPointerDown={(event) =>
                                     start(event, { kind: "space", id })
                                   }
@@ -779,7 +779,7 @@ function TabRow(props: {
       <TabIcon tab={props.tab} agents={props.agents} />
       <button
         type="button"
-        class="flex min-w-0 flex-1 cursor-pointer flex-col rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        class="flex min-w-0 flex-1 cursor-pointer flex-col rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         onPointerDown={props.onStart}
         onPointerMove={props.onMove}
         onPointerUp={(event) => props.onEnd(event, props.onJump)}
@@ -804,7 +804,7 @@ function TabRow(props: {
       <button
         type="button"
         aria-label="Close tab"
-        class="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-focus-within/tab:opacity-70 group-hover/tab:opacity-70 hover:opacity-100"
+        class="flex size-4 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground group-focus-within/tab:opacity-70 group-hover/tab:opacity-70 hover:opacity-100"
         onClick={props.onClose}
       >
         <Icon icon={Cancel01Icon} size={11} strokeWidth={2} />
@@ -842,7 +842,7 @@ function RowAction(props: {
       disabled={props.disabled}
       onClick={props.onClick}
       class={[
-        "flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors disabled:pointer-events-none disabled:opacity-50",
+        "flex size-5 items-center justify-center rounded-md text-muted-foreground/70 transition-colors disabled:pointer-events-none disabled:opacity-50",
         props.destructive
           ? "hover:bg-destructive/10 hover:text-destructive"
           : "hover:bg-accent hover:text-foreground",

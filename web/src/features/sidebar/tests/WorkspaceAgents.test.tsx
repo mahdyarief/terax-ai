@@ -1,11 +1,11 @@
 import type { AgentEntity_Serialize, Tab_Serialize } from "@/core/commands";
 import type { RemoteTab } from "@/web/tabs";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { SidebarRail } from "../SidebarRail";
 import WorkspaceAgents, {
-  formatElapsed,
+  formatAge,
   type WorkersBoard,
   workspaceAgents,
 } from "../WorkspaceAgents";
@@ -231,24 +231,21 @@ it("shows the accepted status, not a stale out-of-order replay", async () => {
       open={vi.fn()}
     />
   ));
-  await vi.waitFor(() =>
-    expect(
-      ui.getByRole("button", { name: /Claude Code/ }).textContent,
-    ).toContain("Done"),
-  );
+  const label = () =>
+    ui.getByRole("button", { name: /Claude Code/ }).getAttribute("aria-label");
+  await vi.waitFor(() => expect(label()).toContain("done"));
   setEntities({ a: stale });
   // The stale replay is folded away, so the accepted `done` stays displayed.
   await new Promise((r) => setTimeout(r, 0));
-  const label = ui.getByRole("button", { name: /Claude Code/ }).textContent;
-  expect(label).toBe("Claude CodeDone");
+  expect(label()).toBe("Tab 1, Claude Code, done");
 });
 
-it("formats elapsed time from an existing timestamp without polling", () => {
-  expect(formatElapsed(1000, 1000)).toBe("0s ago");
-  expect(formatElapsed(1000, 61_000)).toBe("1m ago");
-  expect(formatElapsed(1000, 1000 + 3 * 3_600_000)).toBe("3h ago");
-  expect(formatElapsed(1000, 1000 + 2 * 86_400_000)).toBe("2d ago");
-  expect(formatElapsed(2000, 1000)).toBe("0s ago");
+it("formats a short age", () => {
+  expect(formatAge(1000, 1000)).toBe("now");
+  expect(formatAge(2000, 1000)).toBe("now");
+  expect(formatAge(1000, 121_000)).toBe("2m");
+  expect(formatAge(1000, 1000 + 3 * 3_600_000)).toBe("3h");
+  expect(formatAge(1000, 1000 + 2 * 86_400_000)).toBe("2d");
 });
 
 it("restores visible icons in order, dropping duplicate and stale ids", () => {
@@ -306,16 +303,18 @@ it("shows the coordinator, its workers indented once, then other agents", () => 
   expect(labels).toEqual(["coordinator", "worker", "worker", "other"]);
   const rows = ui.getAllByRole("button", { name: /Codex|Claude Code|Grok/ });
   // One button per agent: worker tab 2 from entities and from the list is one row.
-  const codex = rows.filter((row) => row.textContent?.includes("Codex"));
+  const codex = rows.filter((row) =>
+    row.getAttribute("aria-label")?.includes("Codex"),
+  );
   expect(codex).toHaveLength(2);
   expect(codex[0].getAttribute("data-child")).toBe("true");
-  expect(codex[0].className).toContain("pl-8");
-  const grok = rows.find((row) => row.textContent?.includes("Grok"))!;
+  const grok = rows.find((row) =>
+    row.getAttribute("aria-label")?.includes("Grok"),
+  )!;
   expect(grok.getAttribute("data-child")).toBeNull();
-  expect(grok.className).toContain("pl-4");
 });
 
-it("offers Let it use workers to other detected agents in a local Space", () => {
+it("offers Let it use workers to other detected agents in a local Space", async () => {
   const adopt = vi.fn();
   const entities = {
     coordinator: entity({ tabId: 1, leafId: 7 }),
@@ -345,7 +344,11 @@ it("offers Let it use workers to other detected agents in a local Space", () => 
       open={vi.fn()}
     />
   ));
-  fireEvent.click(ui.getByRole("button", { name: "Let it use workers" }));
+  // Only the agent outside the team has the menu.
+  fireEvent.click(ui.getByRole("button", { name: /^Actions for/ }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Let it use workers" }),
+  );
   expect(adopt).toHaveBeenCalledWith(2, 8);
   cleanup();
 
@@ -369,9 +372,7 @@ it("offers Let it use workers to other detected agents in a local Space", () => 
       open={vi.fn()}
     />
   ));
-  expect(
-    remote.queryByRole("button", { name: "Let it use workers" }),
-  ).toBeNull();
+  expect(remote.queryByRole("button", { name: /^Actions for/ })).toBeNull();
 });
 
 it("hides Let it use workers while a coordinator runs and shows it after it ended", () => {
@@ -415,7 +416,7 @@ it("hides Let it use workers while a coordinator runs and shows it after it ende
     children: [],
   });
   flush();
-  expect(ui.getByRole("button", { name: "Let it use workers" })).toBeTruthy();
+  expect(ui.getByRole("button", { name: "Actions for Tab 2" })).toBeTruthy();
 });
 
 it("offers no button for an agent without a known pane", () => {
@@ -457,33 +458,36 @@ const panel = (props: Partial<Parameters<typeof WorkspaceAgents>[0]> = {}) =>
     />
   ));
 
+const openNote = async (ui: ReturnType<typeof panel>) =>
+  fireEvent.click(
+    await ui.findByRole("button", { name: "About the status of Tab 1" }),
+  );
+
 it("offers one button for missing hooks and says what to do next", async () => {
   mocks.agentHooksStatus.mockResolvedValue(false);
   mocks.agentEnableHooks.mockResolvedValue(null);
   const ui = panel();
-  expect(ui.getByRole("button", { name: /Codex/ }).textContent).toContain(
-    "Running",
-  );
-  const button = await ui.findByRole("button", { name: "Turn on status" });
+  expect(ui.getByRole("button", { name: /Codex, running/ })).toBeTruthy();
+  await openNote(ui);
+  const button = await screen.findByRole("button", { name: "Turn on status" });
   expect(mocks.agentEnableHooks).not.toHaveBeenCalled();
   fireEvent.click(button);
-  await ui.findByText(/Restart Codex.*trust new hooks/);
+  await screen.findByText(/Restart Codex.*trust new hooks/);
   expect(mocks.agentEnableHooks).toHaveBeenCalledExactlyOnceWith("codex");
-  expect(ui.queryByRole("button", { name: "Turn on status" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Turn on status" })).toBeNull();
 });
 
 it("says installed hooks are silent instead of offering them", async () => {
   mocks.agentHooksStatus.mockResolvedValue(true);
   const ui = panel();
-  await ui.findByText(
+  await openNote(ui);
+  await screen.findByText(
     "Codex reports its status after your first message. If it asks about hooks, allow them. If it stays at Starting, close Codex and run codex --no-daemon.",
   );
-  expect(ui.queryByText(/has not reported/)).toBeNull();
+  expect(screen.queryByText(/has not reported/)).toBeNull();
   // It can report, and has not yet.
-  expect(ui.getByRole("button", { name: /Codex/ }).textContent).toBe(
-    "CodexStarting",
-  );
-  expect(ui.queryByRole("button", { name: "Turn on status" })).toBeNull();
+  expect(ui.getByLabelText("Tab 1, Codex, starting")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Turn on status" })).toBeNull();
 });
 
 it("does not put the Codex hint beside a Terax-started worker or coordinator", async () => {
@@ -502,13 +506,16 @@ it("does not put the Codex hint beside a Terax-started worker or coordinator", a
   await new Promise((resolve) => setTimeout(resolve, 0));
   flush();
   expect(mocks.agentHooksStatus).toHaveBeenCalled();
-  expect(ui.queryByText(/Codex reports its status/)).toBeNull();
+  expect(ui.queryByRole("button", { name: /^About the status/ })).toBeNull();
 });
 
 it("keeps the old silent text for another agent", async () => {
   mocks.agentHooksStatus.mockResolvedValue(true);
   const ui = panel({ entities: silent("claude") });
-  await ui.findByText(/Hooks are on, but Claude Code has not reported yet\./);
+  await openNote(ui);
+  await screen.findByText(
+    /Hooks are on, but Claude Code has not reported yet\./,
+  );
 });
 
 it("removes the note once Codex reports", async () => {
@@ -526,13 +533,17 @@ it("removes the note once Codex reports", async () => {
       local
     />
   ));
-  await ui.findByText(/Codex reports its status after your first message/);
+  await openNote(ui);
+  await screen.findByText(/Codex reports its status after your first message/);
   setEntities({
     a: entity({
       session: { ...entity().session!, agent: "codex", state: "working" },
     }),
   });
-  await vi.waitFor(() => expect(ui.queryByText(/Codex reports/)).toBeNull());
+  await vi.waitFor(() =>
+    expect(screen.queryByText(/Codex reports/)).toBeNull(),
+  );
+  expect(ui.queryByRole("button", { name: /^About the status/ })).toBeNull();
   expect(ui.getByRole("button", { name: /Codex/ })).toBeTruthy();
 });
 
@@ -540,9 +551,18 @@ it("keeps the button and shows why turning on failed", async () => {
   mocks.agentHooksStatus.mockResolvedValue(false);
   mocks.agentEnableHooks.mockRejectedValue("not allowed");
   const ui = panel();
-  fireEvent.click(await ui.findByRole("button", { name: "Turn on status" }));
+  await openNote(ui);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Turn on status" }),
+  );
   expect((await ui.findByRole("alert")).textContent).toContain("not allowed");
-  expect(ui.getByRole("button", { name: "Turn on status" })).toBeTruthy();
+  await vi.waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Turn on status" })).toBeNull(),
+  );
+  await openNote(ui);
+  await screen.findByRole("button", { name: "Turn on status" });
+  expect(screen.getByText(/Terax only sees that it runs/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Turn on status" })).toBeTruthy();
 });
 
 it("asks nothing about reporting, hookless or distant agents", async () => {
@@ -577,18 +597,18 @@ it("shows only the present state of an agent that went through several", () => {
     />
   ));
   const row = () =>
-    ui.getByRole("button", { name: /Claude Code/ }).textContent;
-  expect(row()).toBe("Claude CodeIdle");
+    ui.getByRole("button", { name: /Claude Code/ }).getAttribute("aria-label");
+  expect(row()).toBe("Tab 1, Claude Code, idle");
   let time = 1;
   for (const [state, text] of [
-    ["working", "Running"],
-    ["needs-approval", "Needs you"],
-    ["done", "Done"],
-    ["idle", "Idle"],
+    ["working", "running"],
+    ["needs-approval", "needs you"],
+    ["done", "done"],
+    ["idle", "idle"],
   ]) {
     setEntities(at(state, ++time));
     flush();
-    expect(row()).toBe(`Claude Code${text}`);
+    expect(row()).toBe(`Tab 1, Claude Code, ${text}`);
   }
 });
 
@@ -626,19 +646,169 @@ it("shows Freebuff as running or quiet, never as done, and offers no hooks", () 
       local
     />
   ));
-  const row = () => ui.getByRole("button", { name: /Freebuff/ });
-  expect(row().textContent).toBe("FreebuffRunning");
+  const row = () =>
+    ui.getByRole("button", { name: /Freebuff/ }).getAttribute("aria-label");
+  expect(row()).toBe("Tab 1, Freebuff, running");
   setEntities({ a: freebuff(since, 2) });
   flush();
-  expect(row().textContent).toMatch(/^FreebuffQuiet since \D*0?(14|2):03/);
+  expect(row()).toMatch(/^Tab 1, Freebuff, quiet since \D*0?(14|2):03/);
   setEntities({ a: freebuff(null, 3) });
   flush();
   // No trail of states that only say whether it prints.
-  expect(row().textContent).toBe("FreebuffRunning");
+  expect(row()).toBe("Tab 1, Freebuff, running");
   expect(mocks.agentHooksStatus).not.toHaveBeenCalled();
 
   const remoteRow = workspaceAgents("here", tabs, undefined, [
-    remote({ agent: { kind: "freebuff", state: "quiet", silent: true, pane: 7, quietSince: since } }),
+    remote({
+      agent: {
+        kind: "freebuff",
+        state: "quiet",
+        silent: true,
+        pane: 7,
+        quietSince: since,
+      },
+    }),
   ])[0];
   expect(remoteRow).toMatchObject({ status: "quiet", quietSince: since });
+});
+
+it("gives each state its own mark and words only what needs a look", () => {
+  const at = (state: string) => ({
+    a: entity({ session: { ...entity().session, state } as never }),
+  });
+  const [entities, setEntities] = createSignal(at("working"));
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={entities()}
+      open={vi.fn()}
+    />
+  ));
+  const row = ui.getByRole("button", { name: /Claude Code/ });
+  const mark = () => row.querySelector("[data-state]") as HTMLElement;
+  expect(mark().className).toContain("animate-spin");
+  expect(mark().className).toContain("motion-reduce:animate-none");
+  expect(row.textContent).toBe("Tab 1");
+  const shapes = new Set([mark().innerHTML]);
+  let updatedAt = 3000;
+  for (const [state, text] of [
+    ["needs-approval", "Tab 1Needs you"],
+    ["error", "Tab 1Failed"],
+    ["done", "Tab 1"],
+    ["idle", "Tab 1"],
+    ["ended", "Tab 1"],
+  ]) {
+    const next = at(state);
+    (next.a.session as { updatedAt: number }).updatedAt = ++updatedAt;
+    setEntities(next);
+    flush();
+    // The row is kept, so focus and an open popover survive an update.
+    expect(ui.getByRole("button", { name: /Claude Code/ })).toBe(row);
+    expect(row.textContent).toBe(text);
+    expect(mark().className).not.toContain("animate-spin");
+    shapes.add(mark().innerHTML);
+  }
+  expect(shapes.size).toBe(6);
+});
+
+it("counts agents, tells twins apart and marks the active tab", () => {
+  const session = entity().session!;
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      activeTab={2}
+      entities={{
+        a: entity(),
+        b: entity({ leafId: 8 }),
+        c: entity({
+          tabId: 2,
+          leafId: 9,
+          session: { ...session, state: "attention" as never },
+        }),
+      }}
+      open={vi.fn()}
+    />
+  ));
+  expect(ui.getByLabelText("3 in all")).toBeTruthy();
+  expect(ui.getByLabelText("1 needs you").textContent).toBe("1");
+  expect(ui.getByLabelText("Tab 1, Claude Code 1, running")).toBeTruthy();
+  expect(ui.getByLabelText("Tab 1, Claude Code 2, running")).toBeTruthy();
+  const active = ui.getByLabelText("Tab 2, Claude Code, needs you");
+  expect(active.getAttribute("aria-current")).toBe("true");
+  expect(ui.container.querySelectorAll("[aria-current]")).toHaveLength(1);
+});
+
+it("shows a worker's age from the worker list on desktop and /app", () => {
+  const workers = (updatedAt?: number): WorkersBoard => ({
+    coordinator: { tabId: 1, name: "coordinator", state: "running" },
+    children: [
+      {
+        tabId: 2,
+        title: "Fix it",
+        tabName: "helper",
+        status: "running",
+        updatedAt,
+      },
+    ],
+  });
+  const age = (updatedAt: number | undefined, desktop: boolean) => {
+    const ui = panel({
+      entities: desktop ? { a: entity({ tabId: 2, leafId: 8 }) } : undefined,
+      workers: workers(updatedAt),
+    });
+    const row = ui.getByRole("button", { name: /^Fix it/ });
+    const text = row.parentElement?.textContent;
+    cleanup();
+    return text;
+  };
+  const at = Date.now() - 5 * 60_000;
+  expect(age(at, true)).toBe("Fix it5m");
+  expect(age(at, false)).toBe("Fix it5m");
+  expect(age(undefined, true)).toBe("Fix it");
+  expect(age(undefined, false)).toBe("Fix it");
+});
+
+it("counts the age from the present, also between two minutes", () => {
+  vi.useFakeTimers();
+  try {
+    const start = Date.now();
+    const at = (quietSince: number | null, updatedAt: number) => ({
+      a: entity({
+        session: {
+          ...entity().session,
+          state: "starting",
+          quietSince,
+          updatedAt,
+        } as never,
+      }),
+    });
+    const [entities, setEntities] = createSignal(at(null, start));
+    const ui = render(() => (
+      <WorkspaceAgents
+        name="Research"
+        spaceId="here"
+        tabs={tabs}
+        entities={entities()}
+        open={vi.fn()}
+      />
+    ));
+    const age = () =>
+      ui.getByRole("button", { name: /Claude Code/ }).nextElementSibling
+        ?.textContent;
+    expect(age()).toBe("now");
+    vi.advanceTimersByTime(119_000);
+    // Quiet for 61 s, although the last tick was 59 s ago.
+    setEntities(at(start + 58_000, start + 119_000));
+    flush();
+    expect(age()).toBe("1m");
+    vi.advanceTimersByTime(61_000);
+    flush();
+    expect(age()).toBe("2m");
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -1062,7 +1062,7 @@ async function monitorFlow(run) {
     for (const [name, page] of pages) {
       await openList(page);
       await run.wait(`${what} in ${name}`, ms, async () => {
-        const rows = await list(page).locator("button[data-agent-row]").filter({ hasText: "Freebuff" }).allInnerTexts();
+        const rows = await list(page).locator('button[data-agent-row][aria-label*="Freebuff"]').evaluateAll((found) => found.map((row) => row.getAttribute("aria-label")));
         if (rows.length === 2 && rows.every((row) => want.test(row))) return true;
         throw new Error(JSON.stringify(rows));
       });
@@ -1101,7 +1101,7 @@ async function monitorFlow(run) {
   });
   await run.wait("the task is In progress", 10_000, async () => (await run.status(wide, 1)) === "In progress");
 
-  await shows("both are recognised and running", /Running/, 15_000);
+  await shows("both are recognised and running", /running/, 15_000);
   await run.shot("monitor-1-running");
   const look = async (label) => {
     run.open(`look-${label}`);
@@ -1118,8 +1118,8 @@ async function monitorFlow(run) {
   mode("still");
   const stopped = await run.wait("the stand-ins stopped printing", 5000, async () =>
     freebuff("mode").filter((e) => e.mode === "still").length === 2 && Date.now());
-  await shows("still running at first", /Running/, 1000);
-  await shows("both are quiet", /Quiet since/, 75_000);
+  await shows("still running at first", /running/, 1000);
+  await shows("both are quiet", /quiet since/, 75_000);
   const after = Math.round((Date.now() - stopped) / 1000);
   check("quiet came after a minute, not earlier", after >= 55, `${after} s`);
   await run.shot("monitor-2-quiet");
@@ -1131,9 +1131,9 @@ async function monitorFlow(run) {
 
   mode("redraw");
   await sleep(4000);
-  await shows("one redraw stays quiet", /Quiet since/, 1000);
+  await shows("one redraw stays quiet", /quiet since/, 1000);
   mode("spin");
-  await shows("steady output is running again", /Running/, 10_000);
+  await shows("steady output is running again", /running/, 10_000);
 
   for (const [, page] of pages) await closeList(page);
   mode("end");
@@ -1153,7 +1153,7 @@ async function monitorFlow(run) {
   for (const [name, page] of pages) {
     await openList(page);
     await run.wait(`the list has no Freebuff in ${name}`, 5000, async () =>
-      (await list(page).locator("button[data-agent-row]").filter({ hasText: "Freebuff" }).count()) === 0);
+      (await list(page).locator('button[data-agent-row][aria-label*="Freebuff"]').count()) === 0);
   }
   // /app has no history of ends; its count on the Agents button tells it.
   for (const [name, page] of pages) check(`${name}: one decision waits, told once`, (await run.agentCount(page)) === 1);
@@ -1212,7 +1212,7 @@ async function namesFlow(run) {
     await view.first().click();
     const row = list.locator('button[data-child="true"]');
     await run.wait(`${name}: the sidebar row shows the label`, 10_000, async () => {
-      const text = await row.innerText();
+      const text = await row.getAttribute("aria-label");
       if (text.includes("Command Code")) return true;
       throw new Error(text);
     });
