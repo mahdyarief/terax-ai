@@ -814,134 +814,148 @@ export function TaskItemRow(props: TaskItemRowProps) {
       ref={(el) => {
         rowRef = el;
       }}
-      class="flex min-w-0 flex-col gap-1 border-b border-koma-border pb-2"
+      data-task-id={task().id}
+      class="flex min-w-0 flex-col gap-1"
     >
-      <div class="flex min-w-0 items-center gap-2">
-        <Show
-          when={session.catalog()?.canSetStatus === true}
-          fallback={
-            <span class="flex min-h-11 min-w-11 shrink-0 items-center justify-center px-1">
-              <StatusText status={task().status} />
-            </span>
-          }
-        >
-          <StatusMenu
-            task={task()}
-            disabled={session.busy()}
-            cancelBlocked={cancelBlocked()}
-            onPick={pickStatus}
-            onOpenChange={setStatusMenuOpen}
-          />
-        </Show>
+      <div class="agents-task-head min-w-0">
+        <div class="self-center">
+          <Show
+            when={session.catalog()?.canSetStatus === true}
+            fallback={
+              <span class="flex min-h-11 min-w-11 shrink-0 items-center justify-center px-1">
+                <StatusText status={task().status} />
+              </span>
+            }
+          >
+            <StatusMenu
+              task={task()}
+              disabled={session.busy()}
+              cancelBlocked={cancelBlocked()}
+              onPick={pickStatus}
+              onOpenChange={setStatusMenuOpen}
+            />
+          </Show>
+        </div>
         <button
           type="button"
-          class="flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0 py-1 text-left"
+          class="flex min-w-0 flex-col items-start justify-center gap-0 py-1 text-left leading-[18px]"
           aria-expanded={props.opened ? "true" : "false"}
           onClick={() => props.onToggleOpened?.()}
         >
-          <strong class="w-full truncate" title={title()}>
+          <strong data-task-title class="w-full truncate" title={title()}>
             {title()}
           </strong>
-          <span class="w-full truncate text-koma-dim" title={meta()}>
+          <span
+            data-task-meta
+            class="w-full truncate text-koma-dim"
+            title={meta()}
+          >
             {meta()}
           </span>
         </button>
-        <Show when={hasActions()}>
-          <DropdownMenu
-            label={`More: ${title()}`}
-            align="end"
-            trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
-              <>
-                <MenuOpenWatcher open={open} onChange={setMoreMenuOpen} />
-                <Button
-                  id={triggerId}
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-haspopup="menu"
-                  aria-expanded={open() ? "true" : "false"}
-                  aria-controls={open() ? id : undefined}
-                  aria-label={`More: ${title()}`}
-                  disabled={session.busy()}
-                  onClick={toggle}
-                  onKeyDown={onKeyDown}
-                >
-                  <Icon icon={MoreHorizontalIcon} size={16} strokeWidth={1.5} />
-                </Button>
-              </>
-            )}
-          >
-            {() => (
-              <>
-                <Show when={openTabId() !== undefined}>
-                  <MenuItem
-                    class="min-h-7 py-0 text-xs"
-                    onSelect={() => {
-                      const tabId = openTabId();
-                      if (tabId !== undefined) session.focus(tabId);
-                    }}
+        <div class="self-center">
+          <Show when={hasActions()}>
+            <DropdownMenu
+              label={`More: ${title()}`}
+              align="end"
+              trigger={({ id, triggerId, open, toggle, onKeyDown }) => (
+                <>
+                  <MenuOpenWatcher open={open} onChange={setMoreMenuOpen} />
+                  <Button
+                    id={triggerId}
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-haspopup="menu"
+                    aria-expanded={open() ? "true" : "false"}
+                    aria-controls={open() ? id : undefined}
+                    aria-label={`More: ${title()}`}
+                    disabled={session.busy()}
+                    onClick={toggle}
+                    onKeyDown={onKeyDown}
                   >
-                    Open tab
-                  </MenuItem>
-                </Show>
-                <Show when={!!liveRun() && canStopRun(liveRun())}>
-                  <MenuItem
-                    class="min-h-7 py-0 text-xs"
-                    onSelect={() => {
-                      const run = liveRun();
-                      if (run) stopWorker(run);
-                    }}
-                  >
-                    Stop worker
-                  </MenuItem>
-                </Show>
-                <Show when={newest()?.canTakeover}>
-                  <MenuItem
-                    class="min-h-7 py-0 text-xs"
-                    onSelect={() => {
-                      const run = newest();
-                      if (run) move("takeover", run);
-                    }}
-                  >
-                    Take over
-                  </MenuItem>
-                </Show>
-                <Show when={newest()?.canReturn}>
-                  <MenuItem
-                    class="min-h-7 py-0 text-xs"
-                    onSelect={() => {
-                      const run = newest();
-                      if (run) move("returnRun", run);
-                    }}
-                  >
-                    Return to coordinator
-                  </MenuItem>
-                </Show>
-                <Show when={canContinue()}>
-                  <MenuItem
-                    class="min-h-7 py-0 text-xs"
-                    onSelect={() => props.onContinue?.(rowData())}
-                  >
-                    Continue with a new worker
-                  </MenuItem>
-                </Show>
-              </>
-            )}
-          </DropdownMenu>
+                    <Icon
+                      icon={MoreHorizontalIcon}
+                      size={16}
+                      strokeWidth={1.5}
+                    />
+                  </Button>
+                </>
+              )}
+            >
+              {() => (
+                <>
+                  <Show when={openTabId() !== undefined}>
+                    <MenuItem
+                      class="min-h-7 py-0 text-xs"
+                      onSelect={() => {
+                        const tabId = openTabId();
+                        if (tabId !== undefined) session.focus(tabId);
+                      }}
+                    >
+                      Open tab
+                    </MenuItem>
+                  </Show>
+                  <Show when={!!liveRun() && canStopRun(liveRun())}>
+                    <MenuItem
+                      class="min-h-7 py-0 text-xs"
+                      onSelect={() => {
+                        const run = liveRun();
+                        if (run) stopWorker(run);
+                      }}
+                    >
+                      Stop worker
+                    </MenuItem>
+                  </Show>
+                  <Show when={newest()?.canTakeover}>
+                    <MenuItem
+                      class="min-h-7 py-0 text-xs"
+                      onSelect={() => {
+                        const run = newest();
+                        if (run) move("takeover", run);
+                      }}
+                    >
+                      Take over
+                    </MenuItem>
+                  </Show>
+                  <Show when={newest()?.canReturn}>
+                    <MenuItem
+                      class="min-h-7 py-0 text-xs"
+                      onSelect={() => {
+                        const run = newest();
+                        if (run) move("returnRun", run);
+                      }}
+                    >
+                      Return to coordinator
+                    </MenuItem>
+                  </Show>
+                  <Show when={canContinue()}>
+                    <MenuItem
+                      class="min-h-7 py-0 text-xs"
+                      onSelect={() => props.onContinue?.(rowData())}
+                    >
+                      Continue with a new worker
+                    </MenuItem>
+                  </Show>
+                </>
+              )}
+            </DropdownMenu>
+          </Show>
+        </div>
+        <Show when={noteText()}>
+          {(text) => (
+            <p
+              data-task-note
+              class={`col-start-2 col-end-4 min-w-0 whitespace-pre-wrap break-words ${
+                task().status === "needs_you"
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-koma-dim"
+              }`}
+            >
+              {text()}
+            </p>
+          )}
         </Show>
       </div>
-      <Show when={noteText()}>
-        {(text) => (
-          <p
-            class={`whitespace-pre-wrap break-words pl-9 ${
-              task().status === "needs_you"
-                ? "text-amber-600 dark:text-amber-400"
-                : "text-koma-dim"
-            }`}
-          >
-            {text()}
-          </p>
-        )}
-      </Show>
       <Show when={ask()}>
         {(pending) => (
           <div

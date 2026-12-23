@@ -1009,3 +1009,185 @@ describe("task review identity", () => {
     expect(sameReview(shown as never, shown as never)).toBe(true);
   });
 });
+
+async function settleFake() {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+    flush();
+  }
+}
+
+async function mountFake(options: {
+  initial: WorkerResult;
+  handle?: Handle;
+  props?: Partial<WorkerPanelProps>;
+}) {
+  const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
+    async (request) => {
+      const custom = options.handle?.(request);
+      if (custom !== undefined) return await custom;
+      if (request.kind === "list") return options.initial;
+      return { runs: options.initial.runs ?? [] };
+    },
+  );
+  const focus = vi.fn();
+  const view = render(() => (
+    <WorkerPanel
+      spaceId="A"
+      name="A"
+      activationEpoch={1}
+      bootId={boot}
+      send={send}
+      focus={focus}
+      close={vi.fn()}
+      {...options.props}
+    />
+  ));
+  flush();
+  await settleFake();
+  return { view, send, focus };
+}
+
+const rowOrder = (view: Mounted["view"]) =>
+  [...view.container.querySelectorAll("article[data-task-id]")].map((el) =>
+    el.getAttribute("data-task-id"),
+  );
+
+describe("stillness and the focus clock", () => {
+  it("adds a new task at once at its place while a row has the focus, without moving existing rows", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let tasks = [
+      task(1, "in_progress", { title: "First" }),
+      task(2, "planned", { title: "Second" }),
+    ];
+    const { view } = await mountFake({
+      initial: { ...base, tasks },
+      handle: (request) =>
+        request.kind === "list" ? { ...base, tasks } : { runs: [] },
+    });
+    const focused = view.getByRole("button", {
+      name: "Status: In progress. Change status of First",
+    });
+    focused.focus();
+    flush();
+    expect(document.activeElement).toBe(focused);
+    const firstRow = view.getByText("First").closest("article");
+    const secondRow = view.getByText("Second").closest("article");
+    expect(rowOrder(view)).toEqual(["1", "2"]);
+
+    tasks = [
+      ...tasks,
+      task(3, "needs_you", { title: "New need" }),
+      task(4, "in_progress", { title: "New work" }),
+    ];
+    topics.publish({ activationEpoch: 1, revision: 1 });
+    await settleFake();
+
+    expect(view.getByText("New need")).toBeTruthy();
+    expect(view.getByText("New work")).toBeTruthy();
+    expect(rowOrder(view)).toEqual(["3", "1", "4", "2"]);
+    expect(view.getByRole("heading", { name: /Needs you/ })).toBeTruthy();
+    expect(view.getByText("First").closest("article")).toBe(firstRow);
+    expect(view.getByText("Second").closest("article")).toBe(secondRow);
+    expect(document.activeElement).toBe(focused);
+  });
+
+  it("adds a new task at once while a status menu is open and keeps the menu open", async () => {
+    let tasks = [task(1, "in_progress", { title: "First" })];
+    const { view } = await mount({
+      initial: { ...base, tasks },
+      handle: (request) =>
+        request.kind === "list" ? { ...base, tasks } : { runs: [] },
+    });
+    const menu = await openStatus(view, "First");
+    const firstRow = view.getByText("First").closest("article");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    tasks = [...tasks, task(2, "planned", { title: "New plan" })];
+    topics.publish({ activationEpoch: 1, revision: 1 });
+    await settleFake();
+
+    expect(view.getByText("New plan")).toBeTruthy();
+    expect(rowOrder(view)).toEqual(["1", "2"]);
+    expect(view.getByText("First").closest("article")).toBe(firstRow);
+    expect(screen.getByRole("menu")).toBe(menu);
+    expect(screen.getByRole("menu").isConnected).toBe(true);
+  });
+
+  it("changes the group after five seconds without interaction and keeps the focused row node and focus", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let tasks = [
+      task(1, "in_progress", { title: "First" }),
+      task(2, "in_progress", { title: "Second" }),
+    ];
+    const { view } = await mountFake({
+      initial: { ...base, tasks },
+      handle: (request) =>
+        request.kind === "list" ? { ...base, tasks } : { runs: [] },
+    });
+    const focused = view.getByRole("button", {
+      name: "Status: In progress. Change status of First",
+    });
+    focused.focus();
+    flush();
+    const row = view.getByText("First").closest("article")!;
+    tasks = [
+      task(1, "waiting", { title: "First" }),
+      task(2, "in_progress", { title: "Second" }),
+    ];
+    topics.publish({ activationEpoch: 1, revision: 1 });
+    await settleFake();
+    expect(rowOrder(view)).toEqual(["1", "2"]);
+    expect(document.activeElement).toBe(focused);
+
+    await vi.advanceTimersByTimeAsync(4999);
+    flush();
+    expect(rowOrder(view)).toEqual(["1", "2"]);
+    await vi.advanceTimersByTimeAsync(2);
+    await settleFake();
+
+    expect(rowOrder(view)).toEqual(["2", "1"]);
+    expect(view.getByText("First").closest("article")).toBe(row);
+    expect(document.activeElement).toBe(focused);
+    expect(
+      view.getByRole("button", {
+        name: "Status: Waiting. Change status of First",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("extends the focus window by five seconds on a key at four seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let tasks = [
+      task(1, "in_progress", { title: "First" }),
+      task(2, "in_progress", { title: "Second" }),
+    ];
+    const { view } = await mountFake({
+      initial: { ...base, tasks },
+      handle: (request) =>
+        request.kind === "list" ? { ...base, tasks } : { runs: [] },
+    });
+    const focused = view.getByRole("button", {
+      name: "Status: In progress. Change status of First",
+    });
+    focused.focus();
+    flush();
+    tasks = [
+      task(1, "waiting", { title: "First" }),
+      task(2, "in_progress", { title: "Second" }),
+    ];
+    topics.publish({ activationEpoch: 1, revision: 1 });
+    await settleFake();
+    await vi.advanceTimersByTimeAsync(4000);
+    flush();
+    expect(rowOrder(view)).toEqual(["1", "2"]);
+    fireEvent.keyDown(focused, { key: "a" });
+    flush();
+    await vi.advanceTimersByTimeAsync(2000);
+    await settleFake();
+    expect(rowOrder(view)).toEqual(["1", "2"]);
+    await vi.advanceTimersByTimeAsync(3001);
+    await settleFake();
+    expect(rowOrder(view)).toEqual(["2", "1"]);
+    expect(document.activeElement).toBe(focused);
+  });
+});

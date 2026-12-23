@@ -347,6 +347,53 @@ async function measure(page) {
       }
     }
 
+    // Task row spacing: title, worker line and note share one x; the note sits
+    // about 4 px below the worker line (at most 8); rows use space, not lines.
+    const taskRows = [...panel.querySelectorAll("article[data-task-id]")];
+    for (const article of taskRows) {
+      const title = article.querySelector("[data-task-title]");
+      const meta = article.querySelector("[data-task-meta]");
+      const note = article.querySelector("[data-task-note]");
+      if (title && meta && note) {
+        const tx = title.getBoundingClientRect().left;
+        const mx = meta.getBoundingClientRect().left;
+        const nx = note.getBoundingClientRect().left;
+        const spread = Math.max(tx, mx, nx) - Math.min(tx, mx, nx);
+        if (spread > 1.01) {
+          issues.push(
+            `task row note x ${round(nx)} vs title ${round(tx)} and worker line ${round(mx)}: expected within 1 px`,
+          );
+        }
+        const gap =
+          note.getBoundingClientRect().top - meta.getBoundingClientRect().bottom;
+        if (gap > 8.5) {
+          issues.push(
+            `task row note gap above ${round(gap)} px, expected at most 8`,
+          );
+        }
+        if (gap < -0.5) {
+          issues.push(`task row note overlaps the worker line (${round(gap)} px)`);
+        }
+      }
+      const borderBottom = parseFloat(getComputedStyle(article).borderBottomWidth);
+      if (borderBottom > 0.5) {
+        issues.push(
+          `task row has a bottom line (${round(borderBottom)} px); rows should be separated by space`,
+        );
+      }
+    }
+    const groupHeaders = [...panel.querySelectorAll('[role="list"] h3')];
+    for (const header of groupHeaders) {
+      const borderBottom = parseFloat(
+        getComputedStyle(header).borderBottomWidth,
+      );
+      if (!(borderBottom >= 0.5)) {
+        issues.push(
+          `group header "${header.textContent?.trim().slice(0, 20)}" has no line under it (${round(borderBottom)} px)`,
+        );
+      }
+    }
+
     // Primary buttons must keep the mockup's visible fill. The old hand-written
     // page omitted bg-primary from its class strings; the real Button has it.
     const primaries = [

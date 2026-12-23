@@ -68,6 +68,20 @@
   min-height: 44px;
 }
 
+.agents-ui .agents-task-list {
+  display: flex;
+  flex-direction: column;
+  row-gap: 8px;
+}
+
+.agents-ui .agents-task-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: 8px;
+  row-gap: 0;
+  align-items: center;
+}
+
 .agents-ui article[class~="border-b"] > div:first-child {
   align-items: center;
 }
@@ -91,6 +105,10 @@
     :where(div, section, aside, header, form, article, ul, li)[class~="flex-wrap"],
   .agents-ui
     :where(div, section, aside, header, form, article, ul, li)[class~="grid"] {
+    row-gap: 16px;
+  }
+
+  .agents-ui .agents-task-list {
     row-gap: 16px;
   }
 
