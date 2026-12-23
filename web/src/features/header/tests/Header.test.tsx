@@ -102,6 +102,43 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
   expect(disconnect).toHaveBeenCalledOnce();
 });
 
+it("shows the search as an icon at full width, and keeps it open only with text", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  let focusSearch: (() => void) | undefined;
+  const view = render(() => (
+    <Header
+      onToggleSidebar={vi.fn()}
+      onActivateAgent={vi.fn()}
+      renderTabs={() => null}
+      registerSearchFocus={(focus) => {
+        focusSearch = focus;
+      }}
+    />
+  ));
+  expect(view.queryByRole("textbox")).toBeNull();
+  // The shortcut opens it with the cursor in it.
+  focusSearch?.();
+  flush();
+  const field = () => view.getByRole("textbox", { name: "Search" });
+  await waitFor(() => expect(document.activeElement).toBe(field()));
+  fireEvent.input(field(), { target: { value: "git" } });
+  flush();
+  fireEvent.blur(field());
+  flush();
+  expect((field() as HTMLInputElement).value).toBe("git");
+  fireEvent.input(field(), { target: { value: "" } });
+  flush();
+  fireEvent.blur(field());
+  flush();
+  expect(view.queryByRole("textbox")).toBeNull();
+});
+
 it("renders the Agents button left of Settings at every width", () => {
   vi.stubGlobal(
     "ResizeObserver",

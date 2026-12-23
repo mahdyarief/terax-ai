@@ -156,9 +156,27 @@ export function TabBar(props: {
       scroll.scrollLeft += pixels;
     };
     scroll.addEventListener("wheel", wheel, { passive: false });
+    let width = scroll.clientWidth;
+    // The search beside the tabs takes room: an active tab in view stays in view.
+    const keepActive = () => {
+      const before = width;
+      width = scroll.clientWidth;
+      const active = observed;
+      if (!active || width >= before) return;
+      const right = active.offsetLeft + active.offsetWidth;
+      if (
+        active.offsetLeft >= scroll.scrollLeft - 1 &&
+        right <= scroll.scrollLeft + before + 1
+      )
+        active.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    };
     if (typeof ResizeObserver !== "undefined") {
-      resize = new ResizeObserver(measure);
+      resize = new ResizeObserver(() => {
+        measure();
+        keepActive();
+      });
       resize.observe(list);
+      resize.observe(scroll);
       if (observed) resize.observe(observed);
     }
     return () => {
@@ -535,7 +553,7 @@ export function TabBar(props: {
     <div
       ref={scroll}
       data-tauri-drag-region
-      class="min-w-0 shrink overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      class="min-w-0 shrink scroll-pe-8 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       <div class="flex w-max items-center gap-0.5">
         <div
@@ -789,33 +807,36 @@ export function TabBar(props: {
             <DropIndicator />
           </Show>
         </div>
-        <button
-          type="button"
-          ref={newTabButton}
-          title="New tab"
-          aria-label="New tab"
-          aria-haspopup="menu"
-          disabled={props.spaceId === null}
-          class="ml-1 flex size-6 shrink-0 items-center justify-center rounded-md text-koma-dim transition-colors hover:bg-koma-hover hover:text-koma-fg"
-          aria-expanded={newTabMenuOpen() ? "true" : "false"}
-          aria-controls={newTabMenuOpen() ? menuId : undefined}
-          onClick={(event) => openNewTabMenu(event.currentTarget)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
+        {/* Stays at the right edge while the tabs scroll under it. */}
+        <div class="sticky right-0 z-10 shrink-0 bg-koma-panel pl-1">
+          <button
+            type="button"
+            ref={newTabButton}
+            title="New tab"
+            aria-label="New tab"
+            aria-haspopup="menu"
+            disabled={props.spaceId === null}
+            class="flex size-6 shrink-0 items-center justify-center rounded-md text-koma-dim transition-colors hover:bg-koma-hover hover:text-koma-fg"
+            aria-expanded={newTabMenuOpen() ? "true" : "false"}
+            aria-controls={newTabMenuOpen() ? menuId : undefined}
+            onClick={(event) => openNewTabMenu(event.currentTarget)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                openNewTabMenu(event.currentTarget, "first");
+                return;
+              }
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
               event.preventDefault();
-              openNewTabMenu(event.currentTarget, "first");
-              return;
-            }
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-            event.preventDefault();
-            openNewTabMenu(
-              event.currentTarget,
-              event.key === "ArrowUp" ? "last" : "first",
-            );
-          }}
-        >
-          <Icon icon={PlusSignIcon} size={14} strokeWidth={2} />
-        </button>
+              openNewTabMenu(
+                event.currentTarget,
+                event.key === "ArrowUp" ? "last" : "first",
+              );
+            }}
+          >
+            <Icon icon={PlusSignIcon} size={14} strokeWidth={2} />
+          </button>
+        </div>
       </div>
       <MenuPopup
         id={menuId}

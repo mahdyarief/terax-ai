@@ -62,7 +62,7 @@ export function Header(props: Props) {
     <div
       ref={root}
       data-tauri-drag-region=""
-      class={`hit-dense [--hit-height:36px] flex h-10 shrink-0 items-center gap-1.5 sm:h-9 border-b border-koma-border bg-koma-panel select-none ${IS_MAC ? "pr-2 pl-20" : "pr-0 pl-2"}`}
+      class={`hit-dense [--hit-height:36px] flex h-10 shrink-0 items-center gap-1.5 max-md:gap-1 sm:h-9 border-b border-koma-border bg-koma-panel select-none ${IS_MAC ? "pr-2 pl-20" : "pr-0 pl-2"}`}
     >
       <div class="flex shrink-0 items-center gap-0.5">
         <Button
@@ -95,23 +95,22 @@ export function Header(props: Props) {
       </div>
 
       <span
-        class={`${IS_MAC ? "mr-1.5" : "mx-1.5"} h-4 w-px shrink-0 rounded-full bg-koma-border`}
+        class={`${IS_MAC ? "mr-1.5" : "mx-1.5"} h-4 w-px shrink-0 rounded-full bg-koma-border max-md:hidden`}
       />
 
       {/* biome-ignore lint/a11y/noStaticElementInteractions: Prevent the native Reload menu on the tab strip. */}
       <div
-        class="flex min-w-0 flex-1 items-center gap-2"
+        class="flex min-w-0 flex-1 items-center gap-2 max-md:gap-1"
         onContextMenu={(event) => event.preventDefault()}
         data-tauri-drag-region=""
       >
         {props.spaceSwitcher}
         {props.renderTabs(compact)}
-        <div data-tauri-drag-region="" class="h-full min-w-2 flex-1" />
+        <div data-tauri-drag-region="" class="h-full min-w-2 flex-1 max-md:hidden" />
       </div>
 
       <SearchInline
         target={props.searchTarget}
-        compact={compact()}
         shortcut={props.searchShortcut}
         registerFocus={props.registerSearchFocus}
       />

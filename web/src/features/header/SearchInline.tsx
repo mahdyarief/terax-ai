@@ -7,13 +7,11 @@ import { createEffect, createSignal, onSettled, Show } from "solid-js";
 
 export function SearchInline(props: {
   target?: SearchTarget | null;
-  compact: boolean;
   shortcut?: string;
   registerFocus?: (focus: (() => void) | undefined) => void;
 }) {
   const [query, setQuery] = createSignal("");
   const [open, setOpen] = createSignal(false);
-  const expanded = () => !props.compact || open();
   const label = () => {
     const base = props.target?.kind === "git-history" ? "Git search" : "Search";
     return props.shortcut ? `${base} (${props.shortcut})` : base;
@@ -22,7 +20,7 @@ export function SearchInline(props: {
   let pendingFocus = false;
 
   const focus = () => {
-    if (expanded()) input?.focus();
+    if (open()) input?.focus();
     else {
       pendingFocus = true;
       setOpen(true);
@@ -51,11 +49,14 @@ export function SearchInline(props: {
 
   return (
     <div
-      class="relative h-7 shrink-0 transition-[width] duration-200 ease-out"
-      style={{ width: expanded() ? "192px" : "28px" }}
+      class={[
+        "relative h-7 w-7 shrink-0 transition-[width] duration-200 ease-out",
+        // A phone has no room to give: there the field lies over the tabs.
+        open() && "md:w-48",
+      ]}
     >
       <Show
-        when={expanded()}
+        when={open()}
         fallback={
           <div class="absolute inset-0 flex items-center justify-end animate-in fade-in-0 duration-150">
             <Button
@@ -71,7 +72,7 @@ export function SearchInline(props: {
           </div>
         }
       >
-        <div class="absolute inset-0 animate-in fade-in-0 duration-150">
+        <div class="absolute inset-y-0 right-0 z-20 w-48 rounded-md bg-koma-panel animate-in fade-in-0 duration-150">
           <Icon
             icon={Search01Icon}
             size={13}
@@ -97,7 +98,7 @@ export function SearchInline(props: {
               props.target?.setQuery(next);
             }}
             onBlur={() => {
-              if (props.compact && !query()) setOpen(false);
+              if (!query()) setOpen(false);
             }}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
@@ -110,7 +111,7 @@ export function SearchInline(props: {
               } else if (event.key === "Escape") {
                 event.preventDefault();
                 clear();
-                if (props.compact) setOpen(false);
+                setOpen(false);
                 props.target?.focus();
               }
             }}
