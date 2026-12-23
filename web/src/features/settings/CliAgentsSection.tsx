@@ -51,7 +51,14 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import { FieldLabel, SectionHeader } from "./form";
+import {
+  CARD,
+  Field,
+  FieldLabel,
+  OnOff,
+  SectionHeader,
+  SettingGroup,
+} from "./form";
 
 const NO_INTEGRATION = "none";
 const FREEBUFF_NOTE =
@@ -100,50 +107,51 @@ export function CliAgentsSection() {
   const [editing, setEditing] = createSignal<AgentProfile | null>(null);
   const save = saveAgentSettings;
   return (
-    <div class="flex flex-col gap-7">
+    <div class="flex flex-col gap-5">
       <SectionHeader
         title="CLI Agents"
-        description="Agents the launcher starts in a new terminal. Turn them on or off, change their commands, or add your own."
+        description="Agents you can start in a new terminal, and the command for each."
       />
-      <Show when={readOnly}>
-        <p role="note" class="text-[11px] text-muted-foreground">
-          This device needs full access to change agents. Set it on the computer
-          running Terax.
-        </p>
-      </Show>
-      <section class="flex flex-col gap-2">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] font-medium tracking-tight text-muted-foreground">
-            Agents
+      <SettingGroup
+        title="Agents"
+        note={
+          <span role={readOnly ? "note" : undefined}>
+            {readOnly
+              ? "This device needs full access to change agents. Set it on the computer running Terax."
+              : "Commands run in your shell as if you typed them."}
           </span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={
-              readOnly ||
-              agentSettings().builtins.length === 0 ||
-              !canAddCustomAgent(agentSettings())
-            }
-            onClick={() =>
-              setEditing({
-                id: newCustomAgentId(),
-                label: "",
-                command: "",
-                enabled: true,
-                integration: null,
-                icon: "agent",
-                brief: AUTO_BRIEF,
-                modelFlag: null,
-                workspaceCommands: {},
-                builtin: false,
-              })
-            }
-          >
-            <Icon icon={Add01Icon} size={12} strokeWidth={1.75} />
-            Add agent
-          </Button>
-        </div>
-        <ul class="flex flex-col gap-1.5">
+        }
+        plain
+        action={
+          <Show when={!readOnly}>
+            <Button
+              variant="outline"
+              disabled={
+                agentSettings().builtins.length === 0 ||
+                !canAddCustomAgent(agentSettings())
+              }
+              onClick={() =>
+                setEditing({
+                  id: newCustomAgentId(),
+                  label: "",
+                  command: "",
+                  enabled: true,
+                  integration: null,
+                  icon: "agent",
+                  brief: AUTO_BRIEF,
+                  modelFlag: null,
+                  workspaceCommands: {},
+                  builtin: false,
+                })
+              }
+            >
+              <Icon icon={Add01Icon} size={12} strokeWidth={1.75} />
+              Add agent
+            </Button>
+          </Show>
+        }
+      >
+        <ul class={CARD}>
           <For each={agents()}>
             {(agent, i) => (
               <AgentRow
@@ -168,13 +176,7 @@ export function CliAgentsSection() {
             )}
           </For>
         </ul>
-        <p class="text-[10.5px] leading-relaxed text-muted-foreground">
-          Commands run in your shell as if you typed them. Integration installs
-          that CLI's hooks, so its turns raise notifications and show on the
-          tab; pick it for a wrapper of that CLI, such as{" "}
-          <code class="font-mono">ccr code</code> for Claude Code.
-        </p>
-      </section>
+      </SettingGroup>
       <Show when={editing()} keyed>
         {(agent) => {
           const isNew = !agents().some((a) => a.id === agent.id);
@@ -230,17 +232,14 @@ function IconButton(props: {
     <Button
       type="button"
       size="icon"
-      variant="ghost"
-      class={[
-        "text-muted-foreground",
-        props.danger && "hover:text-destructive",
-      ]}
+      variant={props.danger ? "destructive" : "ghost"}
+      class={props.danger ? undefined : "text-muted-foreground"}
       onClick={props.onClick}
       disabled={props.disabled}
       title={props.label}
       aria-label={props.label}
     >
-      <Icon icon={props.icon} size={12} strokeWidth={1.75} />
+      <Icon icon={props.icon} size={14} strokeWidth={1.75} />
     </Button>
   );
 }
@@ -269,33 +268,42 @@ function AgentRow(props: {
   return (
     <li
       class={[
-        "flex items-center gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2 max-sm:flex-wrap max-sm:justify-end",
-        !props.agent.enabled && "opacity-60",
+        "flex min-h-11 items-center gap-2 px-3 py-2 max-sm:flex-wrap max-sm:justify-end",
       ]}
     >
-      <div class="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted/40">
+      <div
+        class={[
+          "flex size-7 shrink-0 items-center justify-center rounded-md bg-muted/40",
+          !props.agent.enabled && "opacity-60",
+        ]}
+      >
         <AgentGlyph agent={props.agent.icon} size={14} />
       </div>
-      <div class="flex min-w-0 flex-1 flex-col max-sm:basis-[calc(100%-3.5rem)]">
-        <span class="flex items-center gap-1.5 text-[12px] font-medium">
+      <div
+        class={[
+          "flex min-w-0 flex-1 flex-col gap-0.5 max-sm:basis-[calc(100%-3.5rem)]",
+          !props.agent.enabled && "opacity-60",
+        ]}
+      >
+        <span class="flex items-center gap-1.5 text-xs font-medium">
           <span class="truncate">{props.agent.label}</span>
           <Show when={props.agent.builtin}>
-            <span class="rounded bg-muted/50 px-1 py-0.5 text-[9px] tracking-wide text-muted-foreground uppercase">
+            <span class="rounded border border-border/60 px-1 text-[10px] text-muted-foreground">
               Built-in
             </span>
           </Show>
           <Show when={integration()}>
             {(i) => (
               <span
-                class="rounded bg-primary/10 px-1 py-0.5 text-[9px] tracking-wide text-primary uppercase"
+                class="rounded border border-border/60 px-1 text-[10px] text-muted-foreground"
                 title={`${i().label} hooks: notifications and tab state`}
               >
-                Hooks
+                Hooks on
               </span>
             )}
           </Show>
         </span>
-        <span class="flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground">
+        <span class="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
           <code class="truncate font-mono">{props.agent.command}</code>
           <Show when={found() === false}>
             <span
@@ -316,49 +324,47 @@ function AgentRow(props: {
           </Show>
         </span>
       </div>
-      <IconButton
-        label="Move up"
-        icon={ArrowUp01Icon}
-        onClick={() => props.onMove(-1)}
-        disabled={props.readOnly || props.first}
-      />
-      <IconButton
-        label="Move down"
-        icon={ArrowDown01Icon}
-        onClick={() => props.onMove(1)}
-        disabled={props.readOnly || props.last}
-      />
-      <IconButton
-        label="Edit"
-        icon={Edit02Icon}
-        onClick={props.onEdit}
-        disabled={props.readOnly}
-      />
       <Show
-        when={props.agent.builtin}
-        fallback={
-          <IconButton
-            label="Delete"
-            icon={Delete02Icon}
-            onClick={props.onDelete}
-            disabled={props.readOnly}
-            danger
-          />
-        }
+        when={!props.readOnly}
+        fallback={<OnOff on={props.agent.enabled} />}
       >
         <IconButton
-          label={`Reset to ${builtinAgent(agentSettings(), props.agent.id)?.command ?? "default"}`}
-          icon={Refresh01Icon}
-          onClick={props.onReset}
-          disabled={props.readOnly || !props.changed}
+          label="Move up"
+          icon={ArrowUp01Icon}
+          onClick={() => props.onMove(-1)}
+          disabled={props.first}
+        />
+        <IconButton
+          label="Move down"
+          icon={ArrowDown01Icon}
+          onClick={() => props.onMove(1)}
+          disabled={props.last}
+        />
+        <IconButton label="Edit" icon={Edit02Icon} onClick={props.onEdit} />
+        <Show
+          when={props.agent.builtin}
+          fallback={
+            <IconButton
+              label="Delete"
+              icon={Delete02Icon}
+              onClick={props.onDelete}
+              danger
+            />
+          }
+        >
+          <IconButton
+            label={`Reset to ${builtinAgent(agentSettings(), props.agent.id)?.command ?? "default"}`}
+            icon={Refresh01Icon}
+            onClick={props.onReset}
+            disabled={!props.changed}
+          />
+        </Show>
+        <Switch
+          checked={props.agent.enabled}
+          onCheckedChange={props.onToggle}
+          aria-label={`Show ${props.agent.label} in the launcher`}
         />
       </Show>
-      <Switch
-        checked={props.agent.enabled}
-        disabled={props.readOnly}
-        onCheckedChange={props.onToggle}
-        aria-label={`Show ${props.agent.label} in the launcher`}
-      />
     </li>
   );
 }
@@ -420,7 +426,7 @@ function AgentDialog(props: {
   return (
     <Dialog
       class="max-w-lg"
-      titleClass="text-[14px]"
+      titleClass="text-sm"
       title={props.isNew ? "Add agent" : `Edit ${props.agent.label || "agent"}`}
       onDismiss={props.onClose}
     >
@@ -474,8 +480,7 @@ function AgentDialog(props: {
             </div>
           </div>
         </Show>
-        <div class="flex flex-col gap-1">
-          <FieldLabel>Name</FieldLabel>
+        <Field label="Name">
           <Input
             value={draft().label}
             onInput={(e) =>
@@ -484,31 +489,32 @@ function AgentDialog(props: {
             placeholder="e.g. Aider"
             autofocus
           />
-        </div>
+        </Field>
         <div class="flex flex-col gap-1">
-          <FieldLabel>Start command</FieldLabel>
-          <Input
-            value={draft().command}
-            onInput={(e) =>
-              setDraft({ ...draft(), command: e.currentTarget.value })
-            }
-            placeholder="e.g. aider --model sonnet"
-            spellcheck={false}
-            autocapitalize="off"
-            autocorrect="off"
-            aria-invalid={commandError() ? "true" : undefined}
-            class="font-mono"
-          />
+          <Field label="Start command">
+            <Input
+              value={draft().command}
+              onInput={(e) =>
+                setDraft({ ...draft(), command: e.currentTarget.value })
+              }
+              placeholder="e.g. aider --model sonnet"
+              spellcheck={false}
+              autocapitalize="off"
+              autocorrect="off"
+              aria-invalid={commandError() ? "true" : undefined}
+              class="font-mono"
+            />
+          </Field>
           <span
             class={[
-              "text-[10.5px]",
+              "text-[11px]",
               commandError() ? "text-destructive" : "text-muted-foreground",
             ]}
           >
             {commandError() ??
               "Typed into a new terminal; aliases and flags work."}
           </span>
-          <span class="text-[10.5px] text-muted-foreground">
+          <span class="text-[11px] text-muted-foreground">
             Paired devices with full app access can read commands, so do not put
             passwords or keys in them.
           </span>
@@ -518,7 +524,7 @@ function AgentDialog(props: {
           fallback={
             <div class="flex flex-col gap-1">
               <FieldLabel>How the task is given</FieldLabel>
-              <p class="break-words text-[10.5px] text-muted-foreground">
+              <p class="break-words text-[11px] text-muted-foreground">
                 {FREEBUFF_NOTE}
               </p>
             </div>
@@ -557,12 +563,12 @@ function AgentDialog(props: {
             </div>
             <p
               id={helpId}
-              class="break-words text-[10.5px] text-muted-foreground"
+              class="break-words text-[11px] text-muted-foreground"
             >
               {BRIEF_HELP[briefChoice()]}
             </p>
             <Show when={!briefOk()}>
-              <span class="break-words text-[10.5px] text-destructive">
+              <span class="break-words text-[11px] text-destructive">
                 Enter one option, such as --prompt.
               </span>
             </Show>
@@ -571,12 +577,12 @@ function AgentDialog(props: {
                 namesFreebuff,
               )}
             >
-              <p class="break-words text-[10.5px] text-muted-foreground">
+              <p class="break-words text-[11px] text-muted-foreground">
                 Where a workspace command starts Freebuff: {FREEBUFF_NOTE}
               </p>
             </Show>
             <Show when={!draft().builtin && briefChoice() === "automatic"}>
-              <p class="break-words text-[10.5px] text-amber-600 dark:text-amber-400">
+              <p class="break-words text-[11px] text-amber-600 dark:text-amber-400">
                 {AUTOMATIC_NOTE}
               </p>
             </Show>
@@ -598,7 +604,7 @@ function AgentDialog(props: {
             />
             <span
               class={[
-                "text-[10.5px]",
+                "text-[11px]",
                 modelOk() ? "text-muted-foreground" : "text-destructive",
               ]}
             >
@@ -638,9 +644,10 @@ function AgentDialog(props: {
               class="w-full"
               itemClass="text-[12px]"
             />
-            <span class="text-[10.5px] text-muted-foreground">
-              Installs that CLI's hooks before launching, for notifications and
-              tab state.
+            <span class="text-[11px] text-muted-foreground">
+              Installs that CLI's hooks, for notifications and tab state. Pick
+              it for a wrapper, such as <code class="font-mono">ccr code</code>{" "}
+              for Claude Code.
             </span>
           </div>
         </Show>
@@ -749,7 +756,7 @@ function WorkspaceCommandsField(props: {
           </Button>
         </div>
       </Show>
-      <span class="text-[10.5px] text-muted-foreground">
+      <span class="text-[11px] text-muted-foreground">
         A different command where the CLI is installed elsewhere, such as a
         server where it lives in <code class="font-mono">~/.local/bin</code>.
         Other workspaces use the start command.

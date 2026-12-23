@@ -15,7 +15,7 @@ import { Button } from "@/ui/button";
 import type { Switch } from "@/ui/switch";
 import { toast } from "@/ui/toast";
 import { createSignal, For, onSettled, Show } from "solid-js";
-import { SettingRow, useSettings } from "./form";
+import { ROW, SettingRow, useSettings } from "./form";
 
 // `Switch` comes from the page: importing it here splits it into its own startup
 // chunk and the settings window goes over its size budget.
@@ -140,12 +140,10 @@ export function BackgroundTerminalsRow(props: { Switch: typeof Switch }) {
     <>
       <SettingRow
         label="Background terminals"
-        description="Shells belong to a small background host, so they keep running when Terax restarts or updates. The host starts with Terax; turn this off and terminals run inside the app as before."
+        description="Shells survive a restart of Terax. Off, they run inside it."
       >
-        <div class="flex items-center gap-3">
-          <span class="text-[12px] text-muted-foreground">
-            {hostRowText(host())}
-          </span>
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-muted-foreground">{hostRowText(host())}</span>
           <Show
             when={
               host().kind === "ok" &&
@@ -153,11 +151,7 @@ export function BackgroundTerminalsRow(props: { Switch: typeof Switch }) {
                 .running
             }
           >
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void stopAllHosts()}
-            >
+            <Button variant="destructive" onClick={() => void stopAllHosts()}>
               Stop all
             </Button>
           </Show>
@@ -169,54 +163,44 @@ export function BackgroundTerminalsRow(props: { Switch: typeof Switch }) {
         </div>
       </SettingRow>
       <Show when={detached().length > 0}>
-        <div class="flex flex-col gap-1 rounded-md border border-border/60 p-3">
-          <span class="text-[12px] font-medium">
-            Detached terminals ({detached().length})
-          </span>
-          <span class="text-[11px] text-muted-foreground">
-            Shells with no attached host clients. Sessions in use elsewhere are
-            hidden.
-          </span>
-          <div class="flex justify-end">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void stopAllDetached()}
-            >
-              Stop all detached ({detached().length})
-            </Button>
-          </div>
-          <ul class="flex flex-col gap-0.5 pt-1">
-            <For each={detached()}>
-              {(shell) => (
-                <li class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <span class="truncate">
-                    {shell.title ?? `terminal ${shell.id}`}
-                    {shell.cwd ? ` · ${shell.cwd}` : ""}
-                    {shell.agent ? ` · ${shell.agent}` : ""} ·{" "}
-                    {shell.activity === "running"
-                      ? "process running"
-                      : "activity unknown"}
-                  </span>
+        <SettingRow
+          label={`Detached terminals (${detached().length})`}
+          description="Shells that no window or browser shows. Those in use elsewhere are hidden."
+        >
+          <Button variant="destructive" onClick={() => void stopAllDetached()}>
+            Stop all detached ({detached().length})
+          </Button>
+        </SettingRow>
+        <ul class="divide-y divide-border/60">
+          <For each={detached()}>
+            {(shell) => (
+              <li class={ROW}>
+                <span class="min-w-0 flex-1 basis-40 text-[11px] break-words text-muted-foreground">
+                  {shell.title ?? `terminal ${shell.id}`}
+                  {shell.cwd ? ` · ${shell.cwd}` : ""}
+                  {shell.agent ? ` · ${shell.agent}` : ""} ·{" "}
+                  {shell.activity === "running"
+                    ? "process running"
+                    : "activity unknown"}
+                </span>
+                <div class="flex items-center gap-2">
                   <Button
-                    size="sm"
                     variant="outline"
                     onClick={() => void reattachDetached(shell)}
                   >
                     Reattach
                   </Button>
                   <Button
-                    size="sm"
-                    variant="outline"
+                    variant="destructive"
                     onClick={() => void stopDetached(shell)}
                   >
                     Stop
                   </Button>
-                </li>
-              )}
-            </For>
-          </ul>
-        </div>
+                </div>
+              </li>
+            )}
+          </For>
+        </ul>
       </Show>
     </>
   );

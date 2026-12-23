@@ -88,13 +88,9 @@ it("pins the selected Space across remote focus changes and fails closed on revo
   flush();
   expect(view.queryByRole("switch")).toBeNull();
   fireEvent.change(view.getByRole("combobox"), { target: { value: "b" } });
-  expect(
-    (
-      (await view.findByRole("switch", {
-        name: "Agent Orchestration for Beta",
-      })) as HTMLInputElement
-    ).disabled,
-  ).toBe(true);
+  expect(await view.findByText(/needs permission to manage/)).toBeTruthy();
+  expect(view.getByText("Off")).toBeTruthy();
+  expect(view.queryByRole("switch")).toBeNull();
   expect(bridge.snapshot).not.toHaveBeenCalled();
 });
 

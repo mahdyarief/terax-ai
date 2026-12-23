@@ -1,11 +1,13 @@
 import type { EditorFormatter } from "@/core/commands";
 import { shortcutLabel } from "@/features/shortcuts";
 import { EXPOSED_LANGUAGES } from "@/features/tabs";
+import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { For, Show } from "solid-js";
 import { SectionHeader, SettingGroup, SettingRow, useSettings } from "./form";
 import {
+  NUMBER_INPUT,
   PreferenceInput,
   PreferenceSelect,
   ToggleRow,
@@ -36,13 +38,16 @@ export function EditorSection() {
     Object.values(prefs().editorFormatterByLang).includes("custom");
 
   return (
-    <div class="flex flex-col gap-6">
+    <div class="flex flex-col gap-5">
       <SectionHeader
         title="Editor"
-        description="Editing behavior, saving, and language servers."
+        description="Editing, saving and language servers."
       />
       <SettingGroup title="Appearance">
-        <SettingRow label="Font size" description="Code editor text size.">
+        <SettingRow
+          label="Font size"
+          description="Text size of the code editor."
+        >
           <PreferenceSelect
             label="Font size"
             value={prefs().editorFontSize}
@@ -54,18 +59,18 @@ export function EditorSection() {
       <SettingGroup title="Editing">
         <ToggleRow
           label="Vim mode"
-          description="Enable Vim keybindings in the code editor."
+          description="Vim keys in the code editor."
           field="vimMode"
         />
         <ToggleRow
           label="Word wrap"
-          description="Wrap long lines instead of scrolling horizontally."
+          description="Wrap long lines instead of scrolling sideways."
           field="editorWordWrap"
         />
         <Show when={prefs().editorWordWrap}>
           <NumberRow
             label="Wrap column"
-            description="Soft-wrap at this column, or earlier when the editor is narrower."
+            description="Wrap here, or earlier when the editor is narrower."
             value={prefs().editorWordWrapColumn}
             min={20}
             max={500}
@@ -80,13 +85,13 @@ export function EditorSection() {
       <SettingGroup title="Saving">
         <ToggleRow
           label="Auto save"
-          description="Automatically save files after a delay when changes are detected."
+          description="Save changed files by themselves after a delay."
           field="editorAutoSave"
         />
         <Show when={prefs().editorAutoSave}>
           <NumberRow
             label="Auto save delay"
-            description="Delay before unsaved changes are saved automatically."
+            description="Wait this long after a change."
             value={prefs().editorAutoSaveDelay}
             min={100}
             max={60000}
@@ -99,13 +104,13 @@ export function EditorSection() {
         </Show>
         <ToggleRow
           label="Format on save"
-          description={`Format the file on explicit save (${shortcutLabel("editor.save", prefs().shortcuts)} / :w) with the formatter below.`}
+          description={`When you save with ${shortcutLabel("editor.save", prefs().shortcuts)} or :w.`}
           field="editorFormatOnSave"
         />
         <Show when={prefs().editorFormatOnSave}>
           <SettingRow
             label="Formatter"
-            description="Language server formats the buffer before writing; external tools run on the saved file from your PATH."
+            description="A language server formats before saving; other tools run on the saved file."
           >
             <PreferenceSelect
               label="Formatter"
@@ -120,7 +125,7 @@ export function EditorSection() {
           <Show when={usesCustom()}>
             <SettingRow
               label="Custom command"
-              description="Runs on the saved file; {file} is replaced with the quoted path (appended when omitted)."
+              description="Runs on the saved file. {file} becomes its path, or the path is added at the end."
             >
               <PreferenceInput
                 label="Custom command"
@@ -153,12 +158,12 @@ function FormatterOverrides() {
     <>
       <SettingRow
         label="Language overrides"
-        description="Use a different formatter for specific languages (e.g. Ruff for Python)."
+        description="Another formatter for some languages, such as Ruff for Python."
       >
-        <button
+        <Button
           type="button"
+          variant="outline"
           disabled={unused().length === 0}
-          class="h-7 rounded-md border border-border px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
           onClick={() => {
             const first = unused()[0];
             if (first)
@@ -166,11 +171,11 @@ function FormatterOverrides() {
           }}
         >
           Add override
-        </button>
+        </Button>
       </SettingRow>
       <For each={Object.keys(byLang())}>
         {(lang) => (
-          <div class="flex items-center justify-end gap-2 rounded-md border border-border/50 bg-muted/20 px-3 py-1.5">
+          <div class="flex flex-wrap items-center justify-end gap-2 px-3 py-2">
             <PreferenceSelect
               label={`Language for ${lang} override`}
               value={lang}
@@ -195,9 +200,10 @@ function FormatterOverrides() {
                 update({ ...byLang(), [lang]: formatter })
               }
             />
-            <button
+            <Button
               type="button"
-              class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              variant="destructive"
+              size="icon"
               aria-label={`Remove ${lang} override`}
               title="Remove override"
               onClick={() => {
@@ -206,8 +212,8 @@ function FormatterOverrides() {
                 void update(next).catch(() => {});
               }}
             >
-              <Icon icon={Cancel01Icon} size={12} strokeWidth={2} />
-            </button>
+              <Icon icon={Delete02Icon} size={14} strokeWidth={1.75} />
+            </Button>
           </div>
         )}
       </For>
@@ -231,7 +237,7 @@ function NumberRow(props: {
         <PreferenceInput
           label={props.label}
           type="number"
-          class="w-20 text-right tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+          class={`w-20 ${NUMBER_INPUT}`}
           value={String(props.value)}
           min={props.min}
           max={props.max}

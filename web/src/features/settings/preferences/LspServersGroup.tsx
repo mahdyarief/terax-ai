@@ -21,12 +21,18 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  createUniqueId,
   For,
   onCleanup,
   Show,
 } from "solid-js";
-import { describeError, SettingRow, useSettings } from "../form";
+import {
+  describeError,
+  Field,
+  SettingGroup,
+  SettingRow,
+  SettingsError,
+  useSettings,
+} from "../form";
 
 const [detected, setDetected] = createSignal<
   ReadonlyMap<string, string | null>
@@ -60,9 +66,6 @@ function detect(command: string, again = false): Promise<string | null> {
   return next;
 }
 
-const ACTION_CLASS =
-  "rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground";
-
 export function LspServersGroup() {
   const settings = useSettings();
   const custom = () => settings.prefs.lspCustomServers;
@@ -89,83 +92,86 @@ export function LspServersGroup() {
   };
 
   return (
-    <section class="flex flex-col gap-2">
-      <div class="flex items-center justify-between">
-        <span class="text-[11px] font-medium tracking-tight text-muted-foreground">
-          Language servers
-        </span>
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          onClick={() => setAdding(true)}
-        >
-          Add custom server
-        </Button>
-      </div>
-      <For each={servers()}>
-        {(server) => {
-          const { id } = server;
-          const path = () => detected().get(server.command);
-          const state = () =>
-            resolveLspSwitchState(
-              settings.prefs.lspActivation[id] === "enabled",
-              path(),
-            );
-          const status = () =>
-            path() ?? (path() === null ? "not found on PATH" : "checking...");
-          return (
-            <SettingRow
-              label={
-                <span class="flex items-center gap-1.5">
-                  {server.name}
-                  <Show when={path()}>
-                    <span class="size-1.5 rounded-full bg-emerald-500" />
-                  </Show>
-                </span>
-              }
-              description={`${server.command} (${Object.keys(server.languages).join(", ")}) - ${status()}`}
-            >
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  class={ACTION_CLASS}
-                  aria-label={`Detect ${server.name} again`}
-                  title="Detect again"
-                  onClick={() => void detect(server.command, true)}
-                >
-                  <Icon icon={Refresh01Icon} size={12} strokeWidth={1.75} />
-                </button>
-                <Show when={custom().some((item) => item.id === id)}>
-                  <button
+    <>
+      <SettingGroup
+        title="Language servers"
+        action={
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setAdding(true)}
+          >
+            Add custom server
+          </Button>
+        }
+      >
+        <For each={servers()}>
+          {(server) => {
+            const { id } = server;
+            const path = () => detected().get(server.command);
+            const state = () =>
+              resolveLspSwitchState(
+                settings.prefs.lspActivation[id] === "enabled",
+                path(),
+              );
+            const status = () =>
+              path() ?? (path() === null ? "not found on PATH" : "checking...");
+            return (
+              <SettingRow
+                label={
+                  <span class="flex items-center gap-1.5">
+                    {server.name}
+                    <Show when={path()}>
+                      <span class="size-1.5 rounded-full bg-emerald-500" />
+                    </Show>
+                  </span>
+                }
+                description={`${server.command} (${Object.keys(server.languages).join(", ")}) - ${status()}`}
+              >
+                <div class="flex items-center gap-2">
+                  <Button
                     type="button"
-                    class="rounded p-1 text-muted-foreground hover:bg-accent hover:text-destructive"
-                    aria-label={`Remove ${server.name} server`}
-                    title="Remove server"
-                    onClick={() => settings.submit(() => remove(id))}
+                    variant="ghost"
+                    size="icon"
+                    class="text-muted-foreground"
+                    aria-label={`Detect ${server.name} again`}
+                    title="Detect again"
+                    onClick={() => void detect(server.command, true)}
                   >
-                    <Icon icon={Delete02Icon} size={12} strokeWidth={1.75} />
-                  </button>
-                </Show>
-                <Switch
-                  checked={state().checked}
-                  disabled={state().checking}
-                  aria-label={`${state().checked ? "Disable" : "Enable"} ${server.name} language server`}
-                  onCheckedChange={(checked) => {
-                    if (!checked)
-                      settings.submit(() => activate(id, "dismissed"));
-                    else if (state().enableAction === "enable") {
-                      settings.submit(() => activate(id, "enabled"));
-                    } else if (state().enableAction === "install") {
-                      setInstallTarget(server);
-                    }
-                  }}
-                />
-              </div>
-            </SettingRow>
-          );
-        }}
-      </For>
+                    <Icon icon={Refresh01Icon} size={14} strokeWidth={1.75} />
+                  </Button>
+                  <Show when={custom().some((item) => item.id === id)}>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="icon"
+                      aria-label={`Remove ${server.name} server`}
+                      title="Remove server"
+                      onClick={() => settings.submit(() => remove(id))}
+                    >
+                      <Icon icon={Delete02Icon} size={14} strokeWidth={1.75} />
+                    </Button>
+                  </Show>
+                  <Switch
+                    checked={state().checked}
+                    disabled={state().checking}
+                    aria-label={`${state().checked ? "Disable" : "Enable"} ${server.name} language server`}
+                    onCheckedChange={(checked) => {
+                      if (!checked)
+                        settings.submit(() => activate(id, "dismissed"));
+                      else if (state().enableAction === "enable") {
+                        settings.submit(() => activate(id, "enabled"));
+                      } else if (state().enableAction === "install") {
+                        setInstallTarget(server);
+                      }
+                    }}
+                  />
+                </div>
+              </SettingRow>
+            );
+          }}
+        </For>
+      </SettingGroup>
       <AddCustomServerDialog open={adding()} onClose={() => setAdding(false)} />
       <Show when={installTarget()} keyed>
         {(server) => (
@@ -177,7 +183,7 @@ export function LspServersGroup() {
           />
         )}
       </Show>
-    </section>
+    </>
   );
 }
 
@@ -192,7 +198,6 @@ const fields = [
 
 function AddCustomServerDialog(props: { open: boolean; onClose: () => void }) {
   const settings = useSettings();
-  const formId = createUniqueId();
   const emptyDraft = {
     name: "",
     command: "",
@@ -271,13 +276,8 @@ function AddCustomServerDialog(props: { open: boolean; onClose: () => void }) {
           <div class="flex flex-col gap-2.5">
             <For each={fields}>
               {([field, label, placeholder]) => (
-                <label
-                  for={`${formId}-${field}`}
-                  class="flex flex-col gap-1 text-[11px] font-medium"
-                >
-                  {label}
+                <Field label={label}>
                   <Input
-                    id={`${formId}-${field}`}
                     type="text"
                     value={draft()[field]}
                     onInput={(event) => {
@@ -286,18 +286,11 @@ function AddCustomServerDialog(props: { open: boolean; onClose: () => void }) {
                     }}
                     placeholder={placeholder}
                   />
-                </label>
+                </Field>
               )}
             </For>
           </div>
-          <Show when={error()}>
-            <p
-              role="alert"
-              class="whitespace-pre-line text-xs text-destructive"
-            >
-              {error()}
-            </p>
-          </Show>
+          <SettingsError message={error()} />
           <div class="flex justify-end">
             <Button type="submit" size="sm" disabled={!valid() || saving()}>
               Add server
@@ -361,6 +354,7 @@ function InstallDialog(props: {
   return (
     <Dialog
       class="max-w-md"
+      titleClass="text-sm"
       title={`Install ${props.server.name} language server`}
       onDismiss={props.onClose}
       description={
@@ -387,33 +381,31 @@ function InstallDialog(props: {
             <span class="min-w-0 flex-1 select-text break-all">
               {install.command}
             </span>
-            <button
+            <Button
               type="button"
-              class="shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              variant="ghost"
+              size="icon"
+              class="text-muted-foreground"
               title="Copy install command"
               aria-label="Copy install command"
               onClick={() => void run(() => copy(install.command))}
             >
               <Icon
                 icon={copied() ? Tick02Icon : Copy01Icon}
-                size={13}
-                strokeWidth={2}
+                size={14}
+                strokeWidth={1.75}
               />
-            </button>
+            </Button>
           </div>
         )}
       </Show>
       <Show when={notFound()}>
-        <p class="text-xs text-destructive">
+        <p class="text-[11px] text-destructive">
           Still not found. Finish the installation and make sure the command is
           available on PATH.
         </p>
       </Show>
-      <Show when={error()}>
-        <p role="alert" class="whitespace-pre-line text-xs text-destructive">
-          {error()}
-        </p>
-      </Show>
+      <SettingsError message={error()} />
       <div class="flex items-center justify-end gap-2">
         <Show when={props.server.install} keyed>
           {(install) => (

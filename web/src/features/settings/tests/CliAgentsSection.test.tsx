@@ -353,12 +353,9 @@ it("offers no changes in /app/ without full access", () => {
   expect(view.getByRole("note").textContent).toContain(
     "This device needs full access to change agents. Set it on the computer running Terax.",
   );
-  const controls = [
-    ...view.getAllByRole("button"),
-    ...view.getAllByRole("switch"),
-  ] as (HTMLButtonElement | HTMLInputElement)[];
-  expect(controls.length).toBeGreaterThan(hostBuiltins.length);
-  expect(controls.every((control) => control.disabled)).toBe(true);
+  expect(view.getAllByText(/^(On|Off)$/)).toHaveLength(hostBuiltins.length);
+  expect(view.queryByRole("button")).toBeNull();
+  expect(view.queryByRole("switch")).toBeNull();
 });
 
 it("lets a full-access /app/ device add, edit, toggle and reset agents", async () => {

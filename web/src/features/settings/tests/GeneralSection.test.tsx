@@ -294,7 +294,7 @@ it("renders the terminal paste toggle", async () => {
   await vi.waitFor(() => expect(commands.settingsUpdate).toHaveBeenCalled());
 });
 
-it("keeps launch at login disabled in a browser and calls no autostart plugin", async () => {
+it("shows launch at login as a plain value in a browser and calls no autostart plugin", async () => {
   const autostart = await import("@tauri-apps/plugin-autostart");
   setRemoteContext({
     session: { id: "browser", label: "remote" },
@@ -313,11 +313,10 @@ it("keeps launch at login disabled in a browser and calls no autostart plugin", 
       <GeneralSection />
     </SettingsProvider>
   ));
-  const toggle = await view.findByRole("switch", {
-    name: "Launch at login",
-  });
-  expect(toggle).toHaveProperty("disabled", true);
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  const row = (await view.findByText("Launch at login")).parentElement
+    ?.parentElement;
+  expect(row?.lastElementChild?.textContent).toBe("On");
+  expect(view.queryByRole("switch", { name: "Launch at login" })).toBeNull();
   expect(
     view.getByText(
       "Set this in the Terax window; a headless host starts from its service.",

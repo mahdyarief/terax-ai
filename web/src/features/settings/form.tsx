@@ -79,7 +79,7 @@ export function SettingsProvider(props: { children: Element }) {
       <Show
         when={topic.value}
         fallback={
-          <p role="status" class="text-[12px] text-muted-foreground">
+          <p role="status" class="text-xs text-muted-foreground">
             Loading settings…
           </p>
         }
@@ -90,70 +90,123 @@ export function SettingsProvider(props: { children: Element }) {
   );
 }
 
+export const CARD =
+  "divide-y divide-border/60 rounded-lg border border-border/60 bg-card/60";
+
+/** One line of a card: name and help on the left, control on the right. A wide
+ * control moves under the name on a narrow page. */
+export const ROW =
+  "flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2";
+
+/** A row of sliders, which bring their own label and value. */
+export const SLIDERS =
+  "flex flex-col gap-3 px-3 py-2.5 [&_input]:-my-1 [&_span]:text-xs [&_span:first-child]:font-medium [&_span:first-child]:text-foreground";
+
 export function SettingsError(props: { message: string }) {
   return (
     <Show when={props.message}>
-      <p role="alert" class="whitespace-pre-line text-[11px] text-destructive">
+      <p
+        role="alert"
+        class="text-[11px] break-words whitespace-pre-line text-destructive"
+      >
         {props.message}
       </p>
     </Show>
   );
 }
 
-export function SectionHeader(props: { title: string; description?: string }) {
+export function SectionHeader(props: {
+  title: string;
+  description?: string;
+  action?: Element;
+}) {
   return (
-    <div class="flex flex-col gap-1">
-      <h1 class="text-[18px] font-semibold tracking-tight">{props.title}</h1>
-      <Show when={props.description}>
-        <p class="text-[12px] text-muted-foreground">{props.description}</p>
-      </Show>
+    <div class="flex items-start justify-between gap-4">
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <h1 class="text-[15px] font-semibold tracking-tight">{props.title}</h1>
+        <Show when={props.description}>
+          <p class="text-[11px] text-muted-foreground">{props.description}</p>
+        </Show>
+      </div>
+      {props.action}
     </div>
   );
 }
 
-export function SettingGroup(props: { title?: string; children: Element }) {
+/** A heading with its action, and one card of rows under it. `plain` leaves
+ * out the card. */
+export function SettingGroup(props: {
+  title?: string;
+  action?: Element;
+  note?: Element;
+  plain?: boolean;
+  class?: string;
+  children: Element;
+}) {
   return (
-    <section class="flex flex-col gap-2">
+    <section class={["flex flex-col gap-1.5", props.class]}>
       <Show when={props.title}>
-        <h2 class="text-[11px] font-medium tracking-tight text-muted-foreground">
-          {props.title}
-        </h2>
+        <div class="flex min-h-7 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+          <h2 class="text-xs font-semibold">{props.title}</h2>
+          {props.action}
+        </div>
       </Show>
-      {props.children}
+      <Show when={props.note}>
+        <p class="text-[11px] text-muted-foreground">{props.note}</p>
+      </Show>
+      <Show when={!props.plain} fallback={props.children}>
+        <div class={CARD}>{props.children}</div>
+      </Show>
     </section>
   );
 }
 
 export function SettingRow(props: {
   label: Element;
-  description?: string;
-  children: Element;
-  class?: string;
+  description?: Element;
+  children?: Element;
 }) {
   return (
-    <div
-      class={[
-        "flex items-start justify-between gap-4 rounded-lg border border-border/60 bg-card/60 px-3 py-2.5",
-        props.class,
-      ]}
-    >
-      <div class="flex min-w-0 flex-col gap-0.5">
-        <span class="text-[12.5px] font-medium">{props.label}</span>
+    <div class={ROW}>
+      <div class="flex min-w-0 flex-1 basis-40 flex-col gap-0.5">
+        <span class="text-xs font-medium break-words">{props.label}</span>
         <Show when={props.description}>
-          <span class="text-[10.5px] leading-relaxed text-muted-foreground">
+          <span class="text-[11px] break-words text-muted-foreground">
             {props.description}
           </span>
         </Show>
       </div>
-      <div class="flex shrink-0 items-center">{props.children}</div>
+      <div class="flex max-w-full min-w-0 items-center text-xs">
+        {props.children}
+      </div>
     </div>
   );
 }
 
+/** What a switch would show, where it cannot be changed. */
+export function OnOff(props: { on: boolean }) {
+  return <span class="text-xs">{props.on ? "On" : "Off"}</span>;
+}
+
 export function FieldLabel(props: { children: Element }) {
   return (
-    <span class="text-[11px] font-medium tracking-tight text-muted-foreground">
+    <span class="text-[11px] font-medium text-muted-foreground">
       {props.children}
     </span>
+  );
+}
+
+/** A form field with its label above it. */
+export function Field(props: {
+  label: string;
+  class?: string;
+  children: Element;
+}) {
+  return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: The control is passed in as a child.
+    <label class={["flex flex-col gap-1", props.class]}>
+      <FieldLabel>{props.label}</FieldLabel>
+      {props.children}
+    </label>
   );
 }

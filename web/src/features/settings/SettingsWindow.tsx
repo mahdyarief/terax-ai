@@ -1,5 +1,6 @@
 import { WindowControls } from "@/app/WindowControls";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
+import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import {
   ComputerTerminal02Icon,
@@ -117,6 +118,12 @@ export function SettingsWindow(
       if (found) setActive(found);
     },
   );
+  // On a narrow page the strip scrolls; keep the chosen tab in it.
+  createEffect(active, (tab) => {
+    document
+      .getElementById(`tab-${tab.id}`)
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  });
   const Section = dynamicComponent(() => active().section);
   onSettled(() => {
     if (!isTauri() || props.onClose) return;
@@ -175,11 +182,14 @@ export function SettingsWindow(
           IS_MAC ? "pr-3 pl-22" : "pr-0 pl-3",
         ]}
       >
-        <div data-tauri-drag-region class="flex flex-1 items-center">
+        <div
+          data-tauri-drag-region
+          class="flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
           <div
             role="tablist"
             aria-label="Settings"
-            class="mx-auto inline-flex h-9 items-center justify-center rounded-full bg-muted/40 px-2 text-muted-foreground"
+            class="hit-dense mx-auto flex items-center gap-0.5 [--hit-height:36px]"
           >
             <For each={tabs}>
               {(tab) => (
@@ -192,9 +202,9 @@ export function SettingsWindow(
                   tabindex={active() === tab ? 0 : -1}
                   onKeyDown={navigate}
                   onClick={() => setActive(tab)}
-                  class="relative inline-flex h-6 flex-1 items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 py-1 text-[11.5px] font-medium whitespace-nowrap text-foreground/60 transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-selected:bg-background aria-selected:text-foreground dark:text-muted-foreground dark:aria-selected:bg-input/30 dark:aria-selected:text-foreground"
+                  class="hit-area relative inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset aria-selected:bg-muted aria-selected:text-foreground"
                 >
-                  <Icon icon={tab.icon} size={16} strokeWidth={1.75} />
+                  <Icon icon={tab.icon} size={14} strokeWidth={1.75} />
                   <span>{tab.label}</span>
                 </button>
               )}
@@ -202,18 +212,19 @@ export function SettingsWindow(
           </div>
         </div>
         {props.onClose ? (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            class="mx-2 text-muted-foreground"
             onClick={() => props.onClose?.()}
-            class="mr-3 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             Close
-          </button>
+          </Button>
         ) : (
           USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />
         )}
       </header>
-      <main class="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-7 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <main class="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-7 sm:px-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div
           role="tabpanel"
           id="settings-panel"
@@ -223,7 +234,7 @@ export function SettingsWindow(
           <SettingsProvider>
             <Loading
               fallback={
-                <p role="status" class="text-[12px] text-muted-foreground">
+                <p role="status" class="text-xs text-muted-foreground">
                   Loading…
                 </p>
               }

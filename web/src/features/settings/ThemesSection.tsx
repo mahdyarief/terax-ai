@@ -1,12 +1,19 @@
 import { type Backdrop, commands, type EditorTheme } from "@/core/commands";
-import { useTheme } from "@/features/theme";
+import {
+  DEFAULT_THEME_ID,
+  type Theme,
+  useTheme,
+  validateTheme,
+} from "@/features/theme";
+import { listBuiltinThemes } from "@/features/theme/themes";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { Switch } from "@/ui/switch";
-import { Edit02Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
-import { listBuiltinThemes } from "@/features/theme/themes";
-import { DEFAULT_THEME_ID, type Theme } from "@/features/theme";
-import { validateTheme } from "@/features/theme";
+import {
+  Delete02Icon,
+  Edit02Icon,
+  PlusSignIcon,
+} from "@hugeicons/core-free-icons";
 import {
   createMemo,
   createSignal,
@@ -22,7 +29,13 @@ import {
   editorThemes,
 } from "./appearance/editorThemes";
 import { handOffThemeEdit, removeThemeFile } from "./appearance/themeFiles";
-import { SectionHeader, SettingsError, SettingRow, useSettings } from "./form";
+import {
+  SectionHeader,
+  SettingGroup,
+  SettingRow,
+  SettingsError,
+  useSettings,
+} from "./form";
 import { PreferenceSelect } from "./preferences/controls";
 
 const builtins = listBuiltinThemes();
@@ -124,72 +137,77 @@ export function ThemesSection() {
   };
 
   return (
-    <div class="flex flex-col gap-6">
+    <div class="flex flex-col gap-5">
       <SectionHeader
         title="Themes"
         description="Theme, background image, and customization."
       />
       <Show when={backdrop() !== "none"}>
-        <SettingRow
-          label={backdrop() === "mica" ? "Mica background" : "Window vibrancy"}
-          description={
-            backdrop() === "mica"
-              ? "Blend the header, status bar and gutters into the desktop wallpaper. Windows 11 only."
-              : "Frost the header, status bar and gutters over what is behind the window. Panes stay solid."
-          }
-        >
-          <Switch
-            aria-label={
+        <SettingGroup title="Window">
+          <SettingRow
+            label={
               backdrop() === "mica" ? "Mica background" : "Window vibrancy"
             }
-            checked={settings.prefs.windowVibrancy}
-            onCheckedChange={(value) =>
-              void settings
-                .update({ windowVibrancy: value })
-                .catch(() => undefined)
+            description={
+              backdrop() === "mica"
+                ? "Blend the header, status bar and gutters into the wallpaper. Windows 11 only."
+                : "Frost the header, status bar and gutters. Panes stay solid."
             }
-          />
-        </SettingRow>
+          >
+            <Switch
+              aria-label={
+                backdrop() === "mica" ? "Mica background" : "Window vibrancy"
+              }
+              checked={settings.prefs.windowVibrancy}
+              onCheckedChange={(value) =>
+                void settings
+                  .update({ windowVibrancy: value })
+                  .catch(() => undefined)
+              }
+            />
+          </SettingRow>
+        </SettingGroup>
       </Show>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: The file picker provides the keyboard alternative to drag and drop. */}
       <div
-        class="flex flex-col gap-2"
         onDragOver={(event) => event.preventDefault()}
         onDrop={(event) => {
           event.preventDefault();
           importFiles(Array.from(event.dataTransfer?.files ?? []));
         }}
       >
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] font-medium tracking-tight text-muted-foreground">
-            Theme
-          </span>
-          <div class="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy()}
-              onClick={() => edit({ action: "create" })}
-            >
-              <Icon
-                icon={PlusSignIcon}
-                size={11}
-                strokeWidth={2}
-                class="size-3"
-              />
-              Create
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy()}
-              onClick={() => themeInput.click()}
-            >
-              Import .terax-theme
-            </Button>
-          </div>
+        <SettingGroup
+          title="Theme"
+          plain
+          action={
+            <div class="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy()}
+                onClick={() => edit({ action: "create" })}
+              >
+                <Icon
+                  icon={PlusSignIcon}
+                  size={11}
+                  strokeWidth={2}
+                  class="size-3"
+                />
+                Create
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy()}
+                onClick={() => themeInput.click()}
+              >
+                Import .terax-theme
+              </Button>
+            </div>
+          }
+        >
           <input
             ref={themeInput}
             aria-label="Theme files"
@@ -202,158 +220,170 @@ export function ThemesSection() {
               event.currentTarget.value = "";
             }}
           />
-        </div>
-        <SettingsError message={importError()} />
-        <div class="grid grid-cols-2 gap-2">
-          <For each={themes()}>
-            {(entry) => {
-              const colors = () => swatch(entry, mode());
-              const selected = () => settings.prefs.themeId === entry.id;
-              const isCustom = () => custom().includes(entry);
-              return (
-                <div
-                  class={[
-                    "group relative rounded-lg border transition-all",
-                    selected()
-                      ? "border-foreground/60 ring-1 ring-foreground/20"
-                      : "border-border/60 hover:border-border",
-                  ]}
-                >
-                  <button
-                    type="button"
-                    aria-pressed={selected() ? "true" : "false"}
-                    disabled={busy()}
+          <SettingsError message={importError()} />
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 pointer-coarse:pt-0.5">
+            <For each={themes()}>
+              {(entry) => {
+                const colors = () => swatch(entry, mode());
+                const selected = () => settings.prefs.themeId === entry.id;
+                const isCustom = () => custom().includes(entry);
+                return (
+                  <div
                     class={[
-                      "flex h-full w-full items-center gap-3 rounded-lg p-2.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
-                      { "pr-16": isCustom() },
+                      "group relative rounded-lg border transition-all",
+                      selected()
+                        ? "border-foreground/60 ring-1 ring-foreground/20"
+                        : "border-border/60 hover:border-border",
                     ]}
-                    onPointerEnter={(event) => {
-                      if (event.pointerType && event.pointerType !== "mouse")
-                        return;
-                      setPointer(entry.id);
-                      preview(entry.id);
-                    }}
-                    onPointerLeave={() => {
-                      setPointer(undefined);
-                      preview(focus());
-                    }}
-                    onFocus={(event) => {
-                      if (!event.currentTarget.matches(":focus-visible"))
-                        return;
-                      setFocus(entry.id);
-                      preview(pointer() ?? entry.id);
-                    }}
-                    onBlur={() => {
-                      setFocus(undefined);
-                      preview(pointer());
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key !== "Escape") return;
-                      setPointer(undefined);
-                      setFocus(undefined);
-                      preview();
-                    }}
-                    onClick={() => {
-                      void settings.update({ themeId: entry.id }).catch(() => {
-                        if (pointer() === entry.id || focus() === entry.id)
-                          preview();
-                      });
-                    }}
                   >
-                    <span
-                      class="flex h-10 w-14 shrink-0 items-center justify-center gap-1 rounded-md border border-border/40"
-                      style={{
-                        background: colors()?.background ?? "var(--background)",
+                    <button
+                      type="button"
+                      aria-pressed={selected() ? "true" : "false"}
+                      disabled={busy()}
+                      class={[
+                        "flex h-full w-full items-center gap-3 rounded-lg p-2.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
+                        { "pr-16": isCustom() },
+                      ]}
+                      onPointerEnter={(event) => {
+                        if (event.pointerType && event.pointerType !== "mouse")
+                          return;
+                        setPointer(entry.id);
+                        preview(entry.id);
+                      }}
+                      onPointerLeave={() => {
+                        setPointer(undefined);
+                        preview(focus());
+                      }}
+                      onFocus={(event) => {
+                        if (!event.currentTarget.matches(":focus-visible"))
+                          return;
+                        setFocus(entry.id);
+                        preview(pointer() ?? entry.id);
+                      }}
+                      onBlur={() => {
+                        setFocus(undefined);
+                        preview(pointer());
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Escape") return;
+                        setPointer(undefined);
+                        setFocus(undefined);
+                        preview();
+                      }}
+                      onClick={() => {
+                        void settings
+                          .update({ themeId: entry.id })
+                          .catch(() => {
+                            if (pointer() === entry.id || focus() === entry.id)
+                              preview();
+                          });
                       }}
                     >
                       <span
-                        class="h-5 w-2 rounded-sm"
+                        class="flex h-10 w-14 shrink-0 items-center justify-center gap-1 rounded-md border border-border/40"
                         style={{
                           background:
-                            colors()?.primary ??
-                            colors()?.accent ??
-                            "var(--accent)",
+                            colors()?.background ?? "var(--background)",
                         }}
-                      />
-                      <span
-                        class="h-5 w-2 rounded-sm opacity-70"
-                        style={{
-                          background:
-                            colors()?.foreground ?? "var(--foreground)",
-                        }}
-                      />
-                      <span
-                        class="h-5 w-2 rounded-sm"
-                        style={{
-                          background: colors()?.muted ?? "var(--muted)",
-                        }}
-                      />
-                    </span>
-                    <span class="flex min-w-0 flex-1 flex-col">
-                      <span class="truncate text-[12.5px] font-medium">
-                        {entry.name}
+                      >
+                        <span
+                          class="h-5 w-2 rounded-sm"
+                          style={{
+                            background:
+                              colors()?.primary ??
+                              colors()?.accent ??
+                              "var(--accent)",
+                          }}
+                        />
+                        <span
+                          class="h-5 w-2 rounded-sm opacity-70"
+                          style={{
+                            background:
+                              colors()?.foreground ?? "var(--foreground)",
+                          }}
+                        />
+                        <span
+                          class="h-5 w-2 rounded-sm"
+                          style={{
+                            background: colors()?.muted ?? "var(--muted)",
+                          }}
+                        />
                       </span>
-                      <Show when={entry.description}>
-                        <span class="truncate text-[11px] text-muted-foreground">
-                          {entry.description}
+                      <span class="flex min-w-0 flex-1 flex-col">
+                        <span class="truncate text-xs font-medium">
+                          {entry.name}
                         </span>
-                      </Show>
-                    </span>
-                  </button>
-                  <Show when={isCustom()}>
-                    <div class="absolute inset-y-0 right-2 flex items-center gap-0.5 opacity-0 transition group-focus-within:opacity-100 group-hover:opacity-100">
-                      <Button
-                        type="button"
-                        aria-label={`Edit ${entry.name}`}
-                        title="Edit theme"
-                        variant="ghost"
-                        size="icon-xs"
-                        class="text-muted-foreground hover:text-foreground"
-                        disabled={busy()}
-                        onClick={() => edit({ action: "edit", id: entry.id })}
-                      >
-                        <Icon icon={Edit02Icon} size={12} strokeWidth={1.75} />
-                      </Button>
-                      <Button
-                        type="button"
-                        aria-label={`Remove ${entry.name}`}
-                        title="Remove theme"
-                        variant="ghost"
-                        size="icon-xs"
-                        class="text-muted-foreground hover:text-destructive"
-                        disabled={busy()}
-                        onClick={() => remove(entry.id)}
-                      >
-                        ×
-                      </Button>
-                    </div>
-                  </Show>
-                </div>
-              );
-            }}
-          </For>
-        </div>
+                        <Show when={entry.description}>
+                          <span class="truncate text-[11px] text-muted-foreground">
+                            {entry.description}
+                          </span>
+                        </Show>
+                      </span>
+                    </button>
+                    <Show when={isCustom()}>
+                      <div class="absolute inset-y-0 right-2 flex items-center gap-0.5 opacity-0 transition group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+                        <Button
+                          type="button"
+                          aria-label={`Edit ${entry.name}`}
+                          title="Edit theme"
+                          variant="ghost"
+                          size="icon-xs"
+                          class="text-muted-foreground hover:text-foreground"
+                          disabled={busy()}
+                          onClick={() => edit({ action: "edit", id: entry.id })}
+                        >
+                          <Icon
+                            icon={Edit02Icon}
+                            size={12}
+                            strokeWidth={1.75}
+                          />
+                        </Button>
+                        <Button
+                          type="button"
+                          aria-label={`Remove ${entry.name}`}
+                          title="Remove theme"
+                          variant="destructive"
+                          size="icon-xs"
+                          disabled={busy()}
+                          onClick={() => remove(entry.id)}
+                        >
+                          <Icon
+                            icon={Delete02Icon}
+                            size={12}
+                            strokeWidth={1.75}
+                          />
+                        </Button>
+                      </div>
+                    </Show>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </SettingGroup>
       </div>
-      <SettingRow
-        label="Editor theme"
-        description="Syntax colors for the code editor. Auto follows the app theme."
-      >
-        <PreferenceSelect<EditorTheme>
+      <SettingGroup title="Editor">
+        <SettingRow
           label="Editor theme"
-          class="w-44"
-          value={settings.prefs.editorTheme}
-          choices={[
-            { value: "auto", label: "Auto (match app theme)" },
-            ...sortedEditorThemes().map((id, index) => ({
-              value: id,
-              label: EDITOR_THEME_LABELS[id],
-              disabled: EDITOR_THEME_MODE[id] !== mode(),
-              separatorBefore: index === 0,
-            })),
-          ]}
-          onChange={(editorTheme) => settings.update({ editorTheme })}
-        />
-      </SettingRow>
+          description="Colors of code. Auto follows the app theme."
+        >
+          <PreferenceSelect<EditorTheme>
+            label="Editor theme"
+            class="w-44"
+            value={settings.prefs.editorTheme}
+            choices={[
+              { value: "auto", label: "Auto (match app theme)" },
+              ...sortedEditorThemes().map((id, index) => ({
+                value: id,
+                label: EDITOR_THEME_LABELS[id],
+                disabled: EDITOR_THEME_MODE[id] !== mode(),
+                separatorBefore: index === 0,
+              })),
+            ]}
+            onChange={(editorTheme) => settings.update({ editorTheme })}
+          />
+        </SettingRow>
+      </SettingGroup>
       <BackgroundSettings />
     </div>
   );

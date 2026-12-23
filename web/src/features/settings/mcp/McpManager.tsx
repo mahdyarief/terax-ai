@@ -3,8 +3,8 @@ import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { Textarea } from "@/ui/textarea";
 import { invoke } from "@tauri-apps/api/core";
-import { createEffect, createSignal, type Element, For, Show } from "solid-js";
-import { FieldLabel } from "../form";
+import { createEffect, createSignal, For, Show } from "solid-js";
+import { Field, SettingsError } from "../form";
 
 type ServerEntry = Record<string, unknown>;
 type Servers = Record<string, ServerEntry>;
@@ -128,16 +128,6 @@ function parseEnv(text: string): Record<string, string> {
     env[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1);
   }
   return env;
-}
-
-function Field(props: { label: string; class?: string; children: Element }) {
-  return (
-    // biome-ignore lint/a11y/noLabelWithoutControl: The control is passed in as a child.
-    <label class={["flex flex-col gap-1", props.class]}>
-      <FieldLabel>{props.label}</FieldLabel>
-      {props.children}
-    </label>
-  );
 }
 
 export function McpManager(props: { root: string }) {
@@ -285,21 +275,18 @@ export function McpManager(props: { root: string }) {
   const changes = () => diffServers(baseline(), servers());
 
   return (
-    <section
-      aria-label="MCP manager"
-      class="rounded-lg border border-border/60 bg-card/60 text-xs select-text"
-    >
+    <section aria-label="MCP manager" class="text-xs select-text">
       <details open={open()} onToggle={(e) => setOpen(e.currentTarget.open)}>
         <summary class="cursor-pointer px-3 py-2.5 select-none">
-          <h2 class="inline text-[12.5px] font-medium">
+          <h2 class="inline text-xs font-medium">
             MCP servers for this project
           </h2>
-          <p class="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
+          <p class="mt-0.5 text-[11px] text-muted-foreground">
             For Claude Code. Terax's own agents are connected without this.
           </p>
         </summary>
         <div class="flex min-w-0 flex-col gap-3 px-3 pb-3">
-          <p class="text-[10.5px] leading-relaxed text-muted-foreground">
+          <p class="text-[11px] text-muted-foreground">
             Edits <code class="font-mono">.mcp.json</code> in{" "}
             <code class="font-mono break-all">{props.root}</code>. Saving starts
             no server.
@@ -308,14 +295,7 @@ export function McpManager(props: { root: string }) {
           <Show when={loading()}>
             <p class="text-muted-foreground">Loading configuration...</p>
           </Show>
-          <Show when={error()}>
-            <p
-              role="alert"
-              class="text-[11px] break-words whitespace-pre-line text-destructive"
-            >
-              {error()}
-            </p>
-          </Show>
+          <SettingsError message={error()} />
           <Show when={stale()}>
             <div class="flex flex-wrap items-center gap-2">
               <p role="status">
@@ -424,8 +404,8 @@ export function McpManager(props: { root: string }) {
                     </Field>
                     <Button
                       type="button"
-                      variant="ghost"
-                      class="self-end text-muted-foreground hover:text-destructive"
+                      variant="destructive"
+                      class="self-end"
                       aria-label={`Remove ${name}`}
                       onClick={() => removeServer(name)}
                     >
@@ -444,14 +424,7 @@ export function McpManager(props: { root: string }) {
                 onInput={(event) => onJsonInput(event.currentTarget.value)}
               />
             </Field>
-            <Show when={jsonError()}>
-              <p
-                role="alert"
-                class="text-[11px] break-words whitespace-pre-line text-destructive"
-              >
-                {jsonError()}
-              </p>
-            </Show>
+            <SettingsError message={jsonError()} />
 
             <div class="flex flex-wrap justify-end gap-2">
               <Button

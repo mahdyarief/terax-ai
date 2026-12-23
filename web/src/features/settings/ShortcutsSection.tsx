@@ -16,7 +16,7 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { SectionHeader, useSettings } from "./form";
+import { ROW, SectionHeader, SettingGroup, useSettings } from "./form";
 
 const capture = (event: KeyboardEvent): KeyBinding | undefined => {
   if (
@@ -100,29 +100,29 @@ export function ShortcutsSection() {
   };
 
   return (
-    <div class="flex flex-col gap-6">
-      <div class="flex items-center justify-between">
-        <SectionHeader
-          title="Shortcuts"
-          description="View and customize keyboard shortcuts."
-        />
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={saving()}
-          ref={resetTrigger}
-          onClick={() => setResetOpen(true)}
-        >
-          <Icon
-            icon={ArrowTurnBackwardIcon}
-            size={12}
-            class="size-3"
-            strokeWidth={2}
-          />
-          Reset All
-        </Button>
-      </div>
+    <div class="flex flex-col gap-5">
+      <SectionHeader
+        title="Shortcuts"
+        description="Click a shortcut, then press the new keys."
+        action={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={saving()}
+            ref={resetTrigger}
+            onClick={() => setResetOpen(true)}
+          >
+            <Icon
+              icon={ArrowTurnBackwardIcon}
+              size={12}
+              class="size-3"
+              strokeWidth={2}
+            />
+            Reset All
+          </Button>
+        }
+      />
       <div class="relative">
         <Icon
           icon={Search01Icon}
@@ -139,7 +139,7 @@ export function ShortcutsSection() {
           class="pl-9"
         />
       </div>
-      <div class="flex flex-col gap-8">
+      <div class="flex flex-col gap-5">
         <For each={SHORTCUT_GROUPS}>
           {(group) => {
             const items = createMemo(() =>
@@ -147,141 +147,136 @@ export function ShortcutsSection() {
             );
             return (
               <Show when={items().length}>
-                <div class="flex flex-col gap-3">
-                  <h3 class="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    {group}
-                  </h3>
-                  <div class="flex flex-col divide-y divide-border/40 overflow-hidden rounded-lg border border-border/60 bg-card/40">
-                    <For each={items()}>
-                      {(item) => {
-                        const isRecording = () => recording() === item.id;
-                        const binding = createMemo(() =>
-                          shortcutLabel(item.id, settings.prefs.shortcuts),
-                        );
-                        const modified = () =>
-                          settings.prefs.shortcuts[item.id] !== undefined;
-                        return (
-                          <div class="group flex items-center justify-between px-3 py-2.5 transition-colors hover:bg-muted/30">
-                            <span class="text-[12.5px] font-medium">
-                              {item.label}
-                              <Show when={notes()[item.id]}>
-                                {(note) => (
-                                  <span class="mt-0.5 block text-[11px] font-normal text-muted-foreground">
-                                    {note()}
-                                  </span>
-                                )}
-                              </Show>
-                            </span>
-                            <div class="flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={saving()}
-                                aria-label={
-                                  isRecording()
-                                    ? `Recording shortcut for ${item.label}. Press Escape to cancel.`
-                                    : `Change shortcut for ${item.label} (${binding() || "Unassigned"})`
-                                }
-                                onClick={(event) => {
-                                  event.currentTarget.focus();
-                                  setRecording(
-                                    isRecording() ? undefined : item.id,
-                                  );
-                                }}
-                                onBlur={() => {
-                                  if (isRecording()) setRecording(undefined);
-                                }}
-                                onKeyDown={(event) => record(item.id, event)}
-                                class="flex min-w-[100px] cursor-pointer items-center justify-end gap-1 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                              >
-                                <Show
-                                  when={isRecording()}
-                                  fallback={
-                                    <Show
-                                      when={binding()}
-                                      fallback={
-                                        <span class="text-[11px] text-muted-foreground italic">
-                                          Unassigned
-                                        </span>
-                                      }
-                                    >
-                                      <KbdGroup>
-                                        <For each={binding().split(" ")}>
-                                          {(token) => (
-                                            <Kbd class="transition-colors group-hover:bg-accent group-hover:text-accent-foreground">
-                                              {token}
-                                            </Kbd>
-                                          )}
-                                        </For>
-                                      </KbdGroup>
-                                    </Show>
-                                  }
-                                >
-                                  <span class="flex items-center gap-2 rounded bg-accent/50 px-2 py-1 text-[11px] ring-1 ring-accent">
-                                    <span class="font-medium motion-safe:animate-pulse">
-                                      Recording...
-                                    </span>
-                                    <span class="text-muted-foreground">
-                                      (Esc to cancel)
-                                    </span>
-                                  </span>
-                                </Show>
-                              </button>
-                              <Show when={!isRecording()}>
-                                <div class="flex items-center gap-1">
-                                  <Show when={modified()}>
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="icon"
-                                      class="text-muted-foreground hover:text-foreground"
-                                      disabled={saving()}
-                                      onClick={() => {
-                                        const next = {
-                                          ...settings.prefs.shortcuts,
-                                        };
-                                        delete next[item.id];
-                                        void save(next);
-                                      }}
-                                      aria-label={`Reset shortcut for ${item.label}`}
-                                      title="Reset to default"
-                                    >
-                                      <Icon
-                                        icon={ArrowTurnBackwardIcon}
-                                        size={12}
-                                        class="size-3"
-                                      />
-                                    </Button>
+                <SettingGroup title={group}>
+                  <For each={items()}>
+                    {(item) => {
+                      const isRecording = () => recording() === item.id;
+                      const binding = createMemo(() =>
+                        shortcutLabel(item.id, settings.prefs.shortcuts),
+                      );
+                      const modified = () =>
+                        settings.prefs.shortcuts[item.id] !== undefined;
+                      return (
+                        <div class={`group ${ROW}`}>
+                          <span class="min-w-0 flex-1 basis-32 text-xs font-medium">
+                            {item.label}
+                            <Show when={notes()[item.id]}>
+                              {(note) => (
+                                <span class="mt-0.5 block text-[11px] font-normal text-muted-foreground">
+                                  {note()}
+                                </span>
+                              )}
+                            </Show>
+                          </span>
+                          <div class="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={saving()}
+                              aria-label={
+                                isRecording()
+                                  ? `Recording shortcut for ${item.label}. Press Escape to cancel.`
+                                  : `Change shortcut for ${item.label} (${binding() || "Unassigned"})`
+                              }
+                              onClick={(event) => {
+                                event.currentTarget.focus();
+                                setRecording(
+                                  isRecording() ? undefined : item.id,
+                                );
+                              }}
+                              onBlur={() => {
+                                if (isRecording()) setRecording(undefined);
+                              }}
+                              onKeyDown={(event) => record(item.id, event)}
+                              class="hit-area relative flex h-7 min-w-[100px] cursor-pointer items-center justify-end gap-1 rounded-md [--hit-width:100%] focus-visible:outline-2 focus-visible:outline-ring"
+                            >
+                              <Show
+                                when={isRecording()}
+                                fallback={
+                                  <Show
+                                    when={binding()}
+                                    fallback={
+                                      <span class="text-[11px] text-muted-foreground italic">
+                                        Unassigned
+                                      </span>
+                                    }
+                                  >
+                                    <KbdGroup>
+                                      <For each={binding().split(" ")}>
+                                        {(token) => (
+                                          <Kbd class="transition-colors group-hover:bg-accent group-hover:text-accent-foreground">
+                                            {token}
+                                          </Kbd>
+                                        )}
+                                      </For>
+                                    </KbdGroup>
                                   </Show>
+                                }
+                              >
+                                <span class="flex items-center gap-2 rounded bg-accent/50 px-2 py-1 text-[11px] ring-1 ring-accent">
+                                  <span class="font-medium motion-safe:animate-pulse">
+                                    Recording...
+                                  </span>
+                                  <span class="text-muted-foreground">
+                                    (Esc to cancel)
+                                  </span>
+                                </span>
+                              </Show>
+                            </button>
+                            <Show when={!isRecording()}>
+                              <div class="flex items-center gap-1">
+                                <Show when={modified()}>
                                   <Button
                                     type="button"
                                     variant="ghost"
                                     size="icon"
-                                    class="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-destructive"
+                                    class="text-muted-foreground hover:text-foreground"
                                     disabled={saving()}
-                                    onClick={() =>
-                                      void save({
+                                    onClick={() => {
+                                      const next = {
                                         ...settings.prefs.shortcuts,
-                                        [item.id]: [],
-                                      })
-                                    }
-                                    aria-label={`Clear shortcut for ${item.label}`}
-                                    title="Clear shortcut"
+                                      };
+                                      delete next[item.id];
+                                      void save(next);
+                                    }}
+                                    aria-label={`Reset shortcut for ${item.label}`}
+                                    title="Reset to default"
                                   >
                                     <Icon
-                                      icon={Delete02Icon}
+                                      icon={ArrowTurnBackwardIcon}
                                       size={12}
                                       class="size-3"
                                     />
                                   </Button>
-                                </div>
-                              </Show>
-                            </div>
+                                </Show>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  class="text-muted-foreground opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:text-destructive pointer-coarse:opacity-100"
+                                  disabled={saving()}
+                                  onClick={() =>
+                                    void save({
+                                      ...settings.prefs.shortcuts,
+                                      [item.id]: [],
+                                    })
+                                  }
+                                  aria-label={`Clear shortcut for ${item.label}`}
+                                  title="Clear shortcut"
+                                >
+                                  <Icon
+                                    icon={Delete02Icon}
+                                    size={12}
+                                    class="size-3"
+                                  />
+                                </Button>
+                              </div>
+                            </Show>
                           </div>
-                        );
-                      }}
-                    </For>
-                  </div>
-                </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </SettingGroup>
               </Show>
             );
           }}
@@ -290,8 +285,9 @@ export function ShortcutsSection() {
       <Show when={resetOpen()}>
         <AlertDialog
           title="Reset all shortcuts?"
+          titleClass="text-sm"
           returnFocus={resetTrigger}
-          description="This will revert all your custom keyboard shortcuts to their factory defaults. This action cannot be undone."
+          description="Every shortcut you changed goes back to its default. This cannot be undone."
           onDismiss={() => setResetOpen(false)}
         >
           <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

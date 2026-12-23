@@ -13,7 +13,13 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import { SectionHeader, SettingRow } from "./form";
+import {
+  OnOff,
+  SectionHeader,
+  SettingGroup,
+  SettingRow,
+  SettingsError,
+} from "./form";
 
 const McpManager = lazy(() => import("./mcp/McpManager"));
 type Target = {
@@ -50,6 +56,10 @@ export function AgentOrchestrationSection() {
     if (!hasFullAccess() || space.env?.kind !== "local") return undefined;
     return space.root ?? undefined;
   };
+  const note = () =>
+    target() && !target()?.orchestrationManage
+      ? "This device needs permission to manage orchestration in this workspace."
+      : "You do not need this to begin: choose Agents in the workspace.";
   let generation = 0;
   async function refresh() {
     const current = ++generation;
@@ -108,72 +118,70 @@ export function AgentOrchestrationSection() {
     <div class="flex flex-col gap-5">
       <SectionHeader
         title="Agent Orchestration"
-        description="Coordinate CLI workers in the selected workspace. Each workspace starts with orchestration off."
+        description="Let one agent give work to others. Off in every new workspace."
       />
-      <label class="flex flex-col gap-1.5 text-xs">
-        Workspace
-        <select
-          class="h-7 rounded-md border border-border bg-background px-2"
-          value={selected() ?? ""}
-          disabled={saving() || !snapshot()?.spaces.length}
-          onChange={(event) => {
-            select(event.currentTarget.value);
-            setError("");
-          }}
-        >
-          <option value="" disabled>
-            Select a workspace
-          </option>
-          <For each={snapshot()?.spaces ?? []}>
-            {(space) => <option value={space.id}>{space.name}</option>}
-          </For>
-        </select>
-      </label>
-      <Show
-        when={target()}
-        fallback={
-          <p role="status" class="text-xs">
-            Select an available workspace.
-          </p>
-        }
-      >
-        <SettingRow
-          label="Agent Orchestration"
-          description="Turning this off cancels pending delegation. Running terminals stay open for manual use."
-        >
-          <Switch
-            aria-label={`Agent Orchestration for ${target()?.name}`}
-            checked={target()?.orchestration?.enabled === true}
-            disabled={
-              saving() ||
-              !snapshot()?.stamp ||
-              !target()?.orchestrationManage ||
-              !target()?.orchestration
-            }
-            onCheckedChange={(value) => void toggle(value)}
-          />
+      <SettingGroup title="Workspace" note={note()}>
+        <SettingRow label="Workspace">
+          <select
+            aria-label="Workspace"
+            class="h-7 max-w-full min-w-44 rounded-md border border-transparent bg-input/50 px-2 text-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 pointer-coarse:text-base"
+            value={selected() ?? ""}
+            disabled={saving() || !snapshot()?.spaces.length}
+            onChange={(event) => {
+              select(event.currentTarget.value);
+              setError("");
+            }}
+          >
+            <option value="" disabled>
+              Select a workspace
+            </option>
+            <For each={snapshot()?.spaces ?? []}>
+              {(space) => <option value={space.id}>{space.name}</option>}
+            </For>
+          </select>
         </SettingRow>
-        <Show when={!target()?.orchestrationManage}>
-          <p class="text-xs text-muted-foreground">
-            This device needs permission to manage orchestration in this
-            workspace.
-          </p>
+        <Show
+          when={target()}
+          fallback={
+            <p
+              role="status"
+              class="px-3 py-2 text-[11px] text-muted-foreground"
+            >
+              Select an available workspace.
+            </p>
+          }
+        >
+          <SettingRow
+            label="Agent Orchestration"
+            description="Turning it off cancels waiting work. Running terminals stay open."
+          >
+            <Show
+              when={target()?.orchestrationManage}
+              fallback={
+                <OnOff on={target()?.orchestration?.enabled === true} />
+              }
+            >
+              <Switch
+                aria-label={`Agent Orchestration for ${target()?.name}`}
+                checked={target()?.orchestration?.enabled === true}
+                disabled={
+                  saving() || !snapshot()?.stamp || !target()?.orchestration
+                }
+                onCheckedChange={(value) => void toggle(value)}
+              />
+            </Show>
+          </SettingRow>
         </Show>
-        <p class="text-xs text-muted-foreground">
-          You do not need this to begin: choose Agents in the workspace.
-        </p>
-      </Show>
+      </SettingGroup>
+      <SettingsError message={error()} />
       <Show when={mcpRoot()} keyed>
         {(root) => (
-          <Loading>
-            <McpManager root={root} />
-          </Loading>
+          <SettingGroup title="Advanced">
+            <Loading>
+              <McpManager root={root} />
+            </Loading>
+          </SettingGroup>
         )}
-      </Show>
-      <Show when={error()}>
-        <p role="alert" class="select-text text-xs text-destructive">
-          {error()}
-        </p>
       </Show>
     </div>
   );

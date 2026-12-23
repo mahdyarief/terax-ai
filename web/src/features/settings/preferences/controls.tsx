@@ -1,9 +1,14 @@
 import type { SettingsPatch_Deserialize } from "@/core/commands";
+import { cn } from "@/core/utils";
+import { Input } from "@/ui/input";
 import { Select, type SelectOption } from "@/ui/select";
 import { Switch } from "@/ui/switch";
-import { cn } from "@/core/utils";
 import { createEffect, createSignal } from "solid-js";
 import { SettingRow, useSettings } from "../form";
+
+/** Right-aligned digits without the browser's step buttons. */
+export const NUMBER_INPUT =
+  "text-right tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
 
 type ToggleField = {
   [K in keyof SettingsPatch_Deserialize]-?: NonNullable<
@@ -104,7 +109,7 @@ export function PreferenceInput(props: {
   );
 
   return (
-    <input
+    <Input
       ref={input}
       aria-label={props.label}
       type={props.type ?? "text"}
@@ -112,10 +117,7 @@ export function PreferenceInput(props: {
       max={props.max}
       step={props.step}
       placeholder={props.placeholder}
-      class={cn(
-        "h-7 rounded-md border border-border bg-background px-2.5 text-xs pointer-coarse:text-base outline-none focus:border-foreground/40",
-        props.class,
-      )}
+      class={props.class}
       onKeyDown={(event) => {
         if (event.key === "Enter") event.currentTarget.blur();
       }}

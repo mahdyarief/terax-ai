@@ -8,10 +8,10 @@ import {
 import { dyPrefs, setDyPref } from "@/core/dyPrefs";
 import { IS_MAC } from "@/core/platform";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
-import { cn } from "@/core/utils";
 import type { OsNotificationResult } from "@/features/agents";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
+import { Input } from "@/ui/input";
 import { Switch } from "@/ui/switch";
 import {
   ComputerIcon,
@@ -20,8 +20,16 @@ import {
 } from "@hugeicons/core-free-icons";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { createSignal, For, lazy, onSettled, Show } from "solid-js";
-import { SectionHeader, SettingGroup, SettingRow, useSettings } from "./form";
 import {
+  OnOff,
+  SectionHeader,
+  SettingGroup,
+  SettingRow,
+  SLIDERS,
+  useSettings,
+} from "./form";
+import {
+  NUMBER_INPUT,
   PreferenceInput,
   PreferenceSelect,
   ToggleRow,
@@ -145,40 +153,33 @@ export function GeneralSection() {
   };
 
   return (
-    <div class="flex flex-col gap-6">
+    <div class="flex flex-col gap-5">
       <SectionHeader
         title="General"
-        description="Mode, terminal, and startup."
+        description="Appearance, terminal, notifications and startup."
       />
       <SettingGroup title="Appearance">
-        <div class="grid grid-cols-3 gap-2">
-          <For each={APPEARANCE}>
-            {([mode, label, icon]) => (
-              <button
-                type="button"
-                aria-pressed={prefs().theme === mode ? "true" : "false"}
-                onClick={() => void update({ theme: mode }).catch(() => {})}
-                class={cn(
-                  "group flex h-20 flex-col items-center justify-center gap-1.5 rounded-lg border bg-card transition-all",
-                  prefs().theme === mode
-                    ? "border-foreground/60 ring-1 ring-foreground/20"
-                    : "border-border/60 hover:border-border",
-                )}
-              >
-                <Icon icon={icon} size={18} strokeWidth={1.5} />
-                <span class="text-[11.5px]">{label}</span>
-              </button>
-            )}
-          </For>
-        </div>
-        <p class="text-[11px] text-muted-foreground">
-          For theme, background and customization, see the{" "}
-          <strong class="font-medium text-foreground">Themes</strong> tab.
-        </p>
-      </SettingGroup>
-
-      <SettingGroup title="Zoom">
-        <div class="flex flex-col gap-3 rounded-lg border border-border/60 p-3 [&_input]:-my-1">
+        <SettingRow
+          label="Mode"
+          description="Themes and backgrounds are in the Themes tab."
+        >
+          <div class="hit-dense flex h-7 items-center rounded-md bg-muted/60 p-0.5">
+            <For each={APPEARANCE}>
+              {([mode, label, icon]) => (
+                <button
+                  type="button"
+                  aria-pressed={prefs().theme === mode ? "true" : "false"}
+                  onClick={() => void update({ theme: mode }).catch(() => {})}
+                  class="hit-area relative flex h-6 items-center gap-1.5 rounded-[5px] px-2.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm dark:aria-pressed:bg-input"
+                >
+                  <Icon icon={icon} size={13} strokeWidth={1.75} />
+                  {label}
+                </button>
+              )}
+            </For>
+          </div>
+        </SettingRow>
+        <div class={SLIDERS}>
           <Slider
             label="UI zoom level"
             min={0.5}
@@ -197,28 +198,30 @@ export function GeneralSection() {
       <SettingGroup title="Explorer">
         <ToggleRow
           label="Show hidden files"
-          description="Include dot-prefixed files and folders (.env, .gitignore, .config) in the file explorer and search."
+          description="Files and folders that start with a dot, in the explorer and in search."
           field="showHidden"
         />
         <ToggleRow
           label="Git decorations"
-          description="Tint changed files and dim gitignored entries in the file explorer."
+          description="Tint changed files and dim ignored ones in the explorer."
           field="explorerGitDecorations"
         />
         <SettingRow
           label="Git branch in the status bar"
-          description="Show the repository's branch, commits to push and pull, and changed files. Click it to switch or create a branch. Keeps git status up to date while it is shown."
+          description="Branch, commits to push or pull, and changed files. Click it to switch branch."
         >
           <Switch
+            aria-label="Git branch in the status bar"
             checked={dyPrefs().statusBarGitBranch}
             onCheckedChange={(v) => setDyPref("statusBarGitBranch", v)}
           />
         </SettingRow>
         <SettingRow
           label="Resource usage in the status bar"
-          description="Show CPU and memory of the machine Terax runs on. Hover it for Terax's own memory and the load average. In a browser on /app it shows the host, not the browser's machine."
+          description="CPU and memory of the machine Terax runs on, also when you use a browser."
         >
           <Switch
+            aria-label="Resource usage in the status bar"
             checked={dyPrefs().statusBarResourceUsage}
             onCheckedChange={(v) => setDyPref("statusBarResourceUsage", v)}
           />
@@ -228,9 +231,9 @@ export function GeneralSection() {
       <SettingGroup title="Live Server">
         <SettingRow
           label="Base port"
-          description="A served folder takes this port, or the next free one after it. A folder already served keeps its port."
+          description="A served folder takes this port or the next free one."
         >
-          <input
+          <Input
             type="number"
             min={1024}
             max={65535}
@@ -249,7 +252,7 @@ export function GeneralSection() {
             onKeyDown={(e) => {
               if (e.key === "Enter") e.currentTarget.blur();
             }}
-            class="h-7 w-24 rounded-md border border-border bg-background px-2.5 text-right text-xs pointer-coarse:text-base tabular-nums outline-none focus:border-foreground/40 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            class={`w-24 ${NUMBER_INPUT}`}
           />
         </SettingRow>
       </SettingGroup>
@@ -257,7 +260,7 @@ export function GeneralSection() {
       <SettingGroup title="Terminal">
         <SettingRow
           label="Terminal renderer"
-          description="Automatic and WebGPU try WebGPU first, then WebGL. If WebGL2 is unavailable, Terax uses Canvas 2D. Compatibility mode supports up to 12 visible panes per window. Applies to new terminals."
+          description="Tries WebGPU, WebGL, then Canvas 2D. For new terminals."
         >
           <PreferenceSelect
             label="Terminal renderer"
@@ -273,17 +276,17 @@ export function GeneralSection() {
         </SettingRow>
         <ToggleRow
           label="Smart Ctrl+C copy"
-          description="Copy the selection with Ctrl+C when text is selected; with no selection Ctrl+C sends SIGINT as usual."
+          description="Copies while text is selected; otherwise Ctrl+C stops the program."
           field="smartCopyPaste"
         />
         <ToggleRow
           label="Screen reader support"
-          description="Expose terminal output as accessible text. Page Up and Page Down browse history when the output region is focused."
+          description="Terminal output as text. Page Up and Page Down browse its history."
           field="terminalScreenReader"
         />
         <ToggleRow
           label="Cursor blinking"
-          description="Blink the terminal cursor. Off by default for lower idle CPU, matching VS Code and the macOS terminal."
+          description="Off uses less CPU when idle."
           field="terminalCursorBlink"
         />
         <SettingRow
@@ -303,9 +306,7 @@ export function GeneralSection() {
         </SettingRow>
         <SettingRow
           label="Font family"
-          description={
-            'Terminal font (e.g. "CaskaydiaCove Nerd Font Mono"). Icons render without a Nerd Font; leave blank to use an installed one when found.'
-          }
+          description="Leave blank to use an installed Nerd Font when there is one."
         >
           <PreferenceInput
             label="Font family"
@@ -320,7 +321,7 @@ export function GeneralSection() {
         </SettingRow>
         <SettingRow
           label="Font weight"
-          description="Thickness of terminal characters"
+          description="Thickness of terminal characters."
         >
           <PreferenceSelect
             label="Font weight"
@@ -341,8 +342,8 @@ export function GeneralSection() {
               ?.integrated === false
               ? "Command blocks and directory tracking are unavailable for this shell."
               : wslDistros().length > 0
-                ? "Shell for the integrated terminal. WSL spaces use the distro login shell. Existing tabs keep their shell."
-                : "Shell for new terminal tabs. Existing tabs keep their shell."
+                ? "For new tabs. WSL spaces use the login shell of the distro."
+                : "For new tabs. Existing tabs keep their shell."
           }
         >
           <PreferenceSelect
@@ -363,7 +364,7 @@ export function GeneralSection() {
         >
           <SettingRow
             label="Workspace environment"
-            description="Where new spaces run, including terminal sessions: Windows or a WSL distro. Existing spaces keep theirs; switch any from the status bar."
+            description="Where new spaces run. Existing spaces keep theirs."
           >
             <PreferenceSelect
               label="Workspace environment"
@@ -378,7 +379,7 @@ export function GeneralSection() {
         </Show>
         <SettingRow
           label="Letter spacing"
-          description="Extra horizontal space between characters (px). Use negative values to tighten Nerd Fonts."
+          description="Extra space between characters. Negative values tighten Nerd Fonts."
         >
           <PreferenceSelect
             label="Letter spacing"
@@ -402,7 +403,7 @@ export function GeneralSection() {
         </SettingRow>
         <SettingRow
           label="Scrollback"
-          description="Lines of history kept per terminal. Higher uses more RAM (~3 KB / line)."
+          description="Lines of history per terminal. About 3 KB of memory per line."
         >
           <PreferenceSelect
             label="Scrollback"
@@ -418,7 +419,7 @@ export function GeneralSection() {
         <Show when={IS_MAC}>
           <SettingRow
             label="Option as Alt"
-            description="Send Option as Alt (Meta) so readline and editor shortcuts like Option+B and Option+F work. Off types the characters Option produces. Keys are matched by their position on a US keyboard, so layouts that type other letters on those keys are not followed."
+            description="Send Option as Alt (Meta). Keys follow their place on a US keyboard."
           >
             <PreferenceSelect
               label="Option as Alt"
@@ -438,7 +439,7 @@ export function GeneralSection() {
         </Show>
         <SettingRow
           label="Scroll speed"
-          description="Lines per wheel or trackpad movement, for history and for programs that read the mouse wheel."
+          description="Lines per movement of the wheel or trackpad."
         >
           <PreferenceSelect
             label="Scroll speed"
@@ -453,14 +454,14 @@ export function GeneralSection() {
         </SettingRow>
         <ToggleRow
           label="Confirm before killing a running process"
-          description="Ask before closing a terminal tab or quitting while a command is still running. Unsaved editor changes are always confirmed."
+          description="Ask before a tab closes or Terax quits while a command still runs."
           field="confirmCloseRunningTerminal"
         />
         <BackgroundTerminalsRow Switch={Switch} />
         <ResumeAgents />
         <ToggleRow
           label="Paste into the terminal without a prompt"
-          description="In a browser on /app, Ctrl+V and Cmd+V use the browser's own paste, so the text lands in the terminal at once. Off, Terax reads the clipboard itself, which asks for permission, or over plain HTTP opens a box to paste into."
+          description="In a browser, Ctrl+V and Cmd+V paste at once. Off, Terax asks for the clipboard."
           field="terminalPasteWithoutPrompt"
         />
       </SettingGroup>
@@ -468,13 +469,12 @@ export function GeneralSection() {
       <SettingGroup title="Agents">
         <SettingRow
           label="Coding agent notifications"
-          description="Alert when a coding agent needs your input or finishes. Native notification when Terax is unfocused, in-app otherwise."
+          description="When one needs you or finishes; in-app while Terax is in use."
         >
           <div class="flex items-center gap-2">
             <Button
               type="button"
               variant="outline"
-              size="xs"
               disabled={!prefs().agentNotifications || notificationPending()}
               title={notificationTestInfo[notificationTest()][1]}
               onClick={() => void testNotification()}
@@ -494,7 +494,7 @@ export function GeneralSection() {
         </SettingRow>
         <ToggleRow
           label="Notification sound"
-          description="Play a sound with agent notifications and in-app alerts."
+          description="Play a sound with agent notifications."
           field="agentNotificationSound"
           disabled={!prefs().agentNotifications}
         />
@@ -509,28 +509,29 @@ export function GeneralSection() {
               : "Open Terax automatically when you sign in."
           }
         >
-          <Switch
-            aria-label="Launch at login"
-            checked={prefs().autostart}
-            disabled={remote || autostartBusy()}
-            onCheckedChange={(autostart) => {
-              if (remote) return;
-              autostartChanged = true;
-              setAutostartBusy(true);
-              settings.submit(async () => {
-                try {
-                  await (autostart ? enable() : disable());
-                  await settings.update({ autostart }, undefined, null);
-                } finally {
-                  setAutostartBusy(false);
-                }
-              });
-            }}
-          />
+          <Show when={!remote} fallback={<OnOff on={prefs().autostart} />}>
+            <Switch
+              aria-label="Launch at login"
+              checked={prefs().autostart}
+              disabled={autostartBusy()}
+              onCheckedChange={(autostart) => {
+                autostartChanged = true;
+                setAutostartBusy(true);
+                settings.submit(async () => {
+                  try {
+                    await (autostart ? enable() : disable());
+                    await settings.update({ autostart }, undefined, null);
+                  } finally {
+                    setAutostartBusy(false);
+                  }
+                });
+              }}
+            />
+          </Show>
         </SettingRow>
         <ToggleRow
           label="Restore window position & size"
-          description="Reopen the main window where you left it. Applies on next launch."
+          description="Reopen the main window where you left it. Applies on the next launch."
           field="restoreWindowState"
         />
       </SettingGroup>
