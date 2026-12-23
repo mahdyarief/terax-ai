@@ -42,22 +42,24 @@ export function EndedTerminal(props: {
       <span role="status" class="min-w-0 flex-1 basis-48 break-words">
         {endedText(props.end)}
       </span>
-      <Show when={props.onOpenTask && props.end}>
-        {(end) => (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => props.onOpenTask?.(end().runId)}
-          >
-            Open task
+      <div class="flex shrink-0 gap-2">
+        <Show when={props.onOpenTask && props.end}>
+          {(end) => (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => props.onOpenTask?.(end().runId)}
+            >
+              Open task
+            </Button>
+          )}
+        </Show>
+        <Show when={props.onClose}>
+          <Button size="sm" variant="outline" onClick={() => props.onClose?.()}>
+            Close tab
           </Button>
-        )}
-      </Show>
-      <Show when={props.onClose}>
-        <Button size="sm" variant="outline" onClick={() => props.onClose?.()}>
-          Close tab
-        </Button>
-      </Show>
+        </Show>
+      </div>
     </div>
   );
 }
