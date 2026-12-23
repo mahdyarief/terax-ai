@@ -1,13 +1,18 @@
 import { commands, type UpdaterStatus_Serialize } from "@/core/commands";
+import { setRemoteContext } from "@/core/remoteWorkspace";
+import { toast } from "@/ui/toast";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import { version as pageVersion } from "../../../../../package.json";
 import { AboutSection } from "../AboutSection";
 import { SettingsProvider } from "../form";
 
 const state = vi.hoisted(() => ({
   status: (): UpdaterStatus_Serialize => ({ kind: "idle" }),
   openUrl: vi.fn(async () => {}),
+  getVersion: vi.fn(async () => "0.9.0"),
+  getName: vi.fn(async () => "Terax"),
   platform: vi.fn(() => "macos"),
 }));
 vi.mock("@/core/state", () => ({
@@ -24,8 +29,8 @@ vi.mock("@/core/commands", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/app", () => ({
-  getVersion: async () => "0.9.0",
-  getName: async () => "Terax",
+  getVersion: state.getVersion,
+  getName: state.getName,
 }));
 vi.mock("@tauri-apps/plugin-os", () => ({
   platform: state.platform,
@@ -82,4 +87,28 @@ it("keeps the version and leaves the platform line empty when the OS plugin fail
   await waitFor(() => expect(view.getAllByText("v0.9.0")).toHaveLength(2));
   expect(view.queryByText(/macOS/)).toBeNull();
   expect(view.queryByRole("alert")).toBeNull();
+});
+
+it("shows the page's version in a browser without asking the host", () => {
+  state.getVersion.mockClear();
+  state.getName.mockClear();
+  const error = vi.spyOn(toast, "error");
+  setRemoteContext({
+    session: { id: "s", label: "remote-s" },
+    grant: { input: true, tabs: true, app: true },
+    documentNonce: "0".repeat(32),
+  });
+  try {
+    const view = render(() => (
+      <SettingsProvider>
+        <AboutSection />
+      </SettingsProvider>
+    ));
+    expect(view.getAllByText(`v${pageVersion}`)).toHaveLength(2);
+    expect(state.getVersion).not.toHaveBeenCalled();
+    expect(state.getName).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  } finally {
+    setRemoteContext(null);
+  }
 });

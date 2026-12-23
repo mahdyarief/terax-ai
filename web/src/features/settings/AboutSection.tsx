@@ -1,4 +1,5 @@
 import { commands, type UpdaterSnapshot_Serialize } from "@/core/commands";
+import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
@@ -7,6 +8,7 @@ import { getName, getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { arch, platform } from "@tauri-apps/plugin-os";
 import { createSignal, type Element, onSettled, Show } from "solid-js";
+import { version as pageVersion } from "../../../../package.json";
 import { CARD, ROW, SectionHeader, SettingGroup, useSettings } from "./form";
 
 const REPO_URL = "https://github.com/crynta/terax-ai";
@@ -22,7 +24,10 @@ const PLATFORM_LABEL: Record<string, string> = {
 };
 
 export function AboutSection() {
-  const [version, setVersion] = createSignal("");
+  // The host refuses these calls from a browser, but it serves a page built
+  // with it, so the page knows the version.
+  const browser = isRemoteWorkspace();
+  const [version, setVersion] = createSignal(browser ? pageVersion : "");
   const [name, setName] = createSignal("Terax");
   const [build, setBuild] = createSignal("");
   const topic = useTopic("updater") as { value?: UpdaterSnapshot_Serialize };
@@ -68,6 +73,7 @@ export function AboutSection() {
       return commands.updaterCheckNow();
     });
   onSettled(() => {
+    if (browser) return;
     form.submit(async () => {
       const [version, name] = await Promise.all([getVersion(), getName()]);
       setVersion(version);
