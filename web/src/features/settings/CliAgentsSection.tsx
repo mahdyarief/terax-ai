@@ -23,7 +23,11 @@ import {
   validateAgentLabel,
   validateAgentLaunchCommand,
 } from "@/features/agents";
-import { AUTO_BRIEF, namesFreebuff } from "@/features/agents/lib/profiles";
+import {
+  AUTO_BRIEF,
+  namesFreebuff,
+  startsFreebuff,
+} from "@/features/agents/lib/profiles";
 import { AgentGlyph } from "@/features/tabs/tabPresentation";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
@@ -50,9 +54,8 @@ import {
 import { FieldLabel, SectionHeader } from "./form";
 
 const NO_INTEGRATION = "none";
-const FREEBUFF_ID = "freebuff";
 const FREEBUFF_NOTE =
-  "Freebuff does not allow input from other programs and may block your account, so you paste the task yourself.";
+  "You paste the task yourself: Freebuff takes no task from other programs and may block your account.";
 const AUTOMATIC_NOTE =
   "Do not use this for Freebuff, also not through another command: your account may be blocked.";
 
@@ -386,21 +389,12 @@ function AgentDialog(props: {
     return !flag || isAgentOption(flag);
   };
   const helpId = createUniqueId();
-  const isFreebuff = () =>
-    draft().id === FREEBUFF_ID ||
-    [draft().command, ...Object.values(draft().workspaceCommands)].some(
-      namesFreebuff,
-    );
+  const isFreebuff = () => startsFreebuff(draft());
   const briefChoice = (): BriefChoice => {
     const brief = draft().brief;
-    if (brief.kind === "manual" && brief.auto === true)
-      return isFreebuff() ? "manual" : "automatic";
+    if (brief.kind === "manual" && brief.auto === true) return "automatic";
     return brief.kind;
   };
-  const briefChoices = () =>
-    isFreebuff()
-      ? BRIEFS.filter((option) => option.value !== "automatic")
-      : BRIEFS;
   const changeBrief = (choice: BriefChoice) => {
     if (choice === "automatic") setDraft({ ...draft(), brief: AUTO_BRIEF });
     else if (choice === "manual") setDraft({ ...draft(), brief: MANUAL_BRIEF });
@@ -415,8 +409,7 @@ function AgentDialog(props: {
   const canSave = () =>
     label().ok &&
     command().ok &&
-    briefOk() &&
-    modelOk() &&
+    (isFreebuff() || (briefOk() && modelOk())) &&
     workspaceCommands().every(([, c]) => c.ok);
   // A built-in agent keeps its own icon and hooks.
   const fixed = () => draft().builtin;
@@ -442,13 +435,12 @@ function AgentDialog(props: {
             ...draft(),
             label: l.label,
             command: c.command,
-            brief:
-              briefFlag() === null
-                ? briefChoice() === "manual"
-                  ? MANUAL_BRIEF
-                  : draft().brief
+            brief: isFreebuff()
+              ? MANUAL_BRIEF
+              : briefFlag() === null
+                ? draft().brief
                 : { kind: "flag", flag: briefFlag()?.trim() ?? "" },
-            modelFlag: draft().modelFlag?.trim() || null,
+            modelFlag: isFreebuff() ? null : draft().modelFlag?.trim() || null,
             workspaceCommands: Object.fromEntries(
               workspaceCommands().flatMap(([key, v]) =>
                 v.ok ? [[key, v.command]] : [],
@@ -521,85 +513,101 @@ function AgentDialog(props: {
             passwords or keys in them.
           </span>
         </div>
-        <div class="flex flex-col gap-1">
-          <FieldLabel>How the task is given</FieldLabel>
-          <div class="flex flex-wrap items-center gap-1.5">
-            <Select<BriefChoice>
-              label="How the task is given"
-              describedBy={helpId}
-              value={briefChoice()}
-              options={briefChoices()}
-              onChange={changeBrief}
-              class="w-48 max-w-full"
-              itemClass="text-[12px]"
-            />
-            <Show when={briefFlag() !== null}>
-              <Input
-                value={briefFlag() ?? ""}
-                onInput={(e) =>
-                  setDraft({
-                    ...draft(),
-                    brief: { kind: "flag", flag: e.currentTarget.value },
-                  })
-                }
-                placeholder="--prompt"
-                spellcheck={false}
-                autocapitalize="off"
-                autocorrect="off"
-                aria-label="Task option"
-                aria-invalid={briefOk() ? undefined : "true"}
-                class="min-w-32 flex-1 font-mono"
+        <Show
+          when={!isFreebuff()}
+          fallback={
+            <div class="flex flex-col gap-1">
+              <FieldLabel>How the task is given</FieldLabel>
+              <p class="break-words text-[10.5px] text-muted-foreground">
+                {FREEBUFF_NOTE}
+              </p>
+            </div>
+          }
+        >
+          <div class="flex flex-col gap-1">
+            <FieldLabel>How the task is given</FieldLabel>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Select<BriefChoice>
+                label="How the task is given"
+                describedBy={helpId}
+                value={briefChoice()}
+                options={BRIEFS}
+                onChange={changeBrief}
+                class="w-48 max-w-full"
+                itemClass="text-[12px]"
               />
+              <Show when={briefFlag() !== null}>
+                <Input
+                  value={briefFlag() ?? ""}
+                  onInput={(e) =>
+                    setDraft({
+                      ...draft(),
+                      brief: { kind: "flag", flag: e.currentTarget.value },
+                    })
+                  }
+                  placeholder="--prompt"
+                  spellcheck={false}
+                  autocapitalize="off"
+                  autocorrect="off"
+                  aria-label="Task option"
+                  aria-invalid={briefOk() ? undefined : "true"}
+                  class="min-w-32 flex-1 font-mono"
+                />
+              </Show>
+            </div>
+            <p
+              id={helpId}
+              class="break-words text-[10.5px] text-muted-foreground"
+            >
+              {BRIEF_HELP[briefChoice()]}
+            </p>
+            <Show when={!briefOk()}>
+              <span class="break-words text-[10.5px] text-destructive">
+                Enter one option, such as --prompt.
+              </span>
+            </Show>
+            <Show
+              when={Object.values(draft().workspaceCommands).some(
+                namesFreebuff,
+              )}
+            >
+              <p class="break-words text-[10.5px] text-muted-foreground">
+                Where a workspace command starts Freebuff: {FREEBUFF_NOTE}
+              </p>
+            </Show>
+            <Show when={!draft().builtin && briefChoice() === "automatic"}>
+              <p class="break-words text-[10.5px] text-amber-600 dark:text-amber-400">
+                {AUTOMATIC_NOTE}
+              </p>
             </Show>
           </div>
-          <p
-            id={helpId}
-            class="break-words text-[10.5px] text-muted-foreground"
-          >
-            {BRIEF_HELP[briefChoice()]}
-          </p>
-          <Show when={!briefOk()}>
-            <span class="break-words text-[10.5px] text-destructive">
-              Enter one option, such as --prompt.
+          <div class="flex flex-col gap-1">
+            <FieldLabel>Model option</FieldLabel>
+            <Input
+              value={draft().modelFlag ?? ""}
+              onInput={(e) =>
+                setDraft({ ...draft(), modelFlag: e.currentTarget.value })
+              }
+              placeholder="None"
+              spellcheck={false}
+              autocapitalize="off"
+              autocorrect="off"
+              aria-label="Model option"
+              aria-invalid={modelOk() ? undefined : "true"}
+              class="font-mono"
+            />
+            <span
+              class={[
+                "text-[10.5px]",
+                modelOk() ? "text-muted-foreground" : "text-destructive",
+              ]}
+            >
+              {modelOk()
+                ? "The option that takes a model name, such as --model. Leave empty if the agent has none."
+                : "Enter one option, such as --model."}
             </span>
-          </Show>
-          <Show when={isFreebuff()}>
-            <p class="break-words text-[10.5px] text-muted-foreground">
-              {FREEBUFF_NOTE}
-            </p>
-          </Show>
-          <Show when={!draft().builtin && briefChoice() === "automatic"}>
-            <p class="break-words text-[10.5px] text-amber-600 dark:text-amber-400">
-              {AUTOMATIC_NOTE}
-            </p>
-          </Show>
-        </div>
-        <div class="flex flex-col gap-1">
-          <FieldLabel>Model option</FieldLabel>
-          <Input
-            value={draft().modelFlag ?? ""}
-            onInput={(e) =>
-              setDraft({ ...draft(), modelFlag: e.currentTarget.value })
-            }
-            placeholder="None"
-            spellcheck={false}
-            autocapitalize="off"
-            autocorrect="off"
-            aria-label="Model option"
-            aria-invalid={modelOk() ? undefined : "true"}
-            class="font-mono"
-          />
-          <span
-            class={[
-              "text-[10.5px]",
-              modelOk() ? "text-muted-foreground" : "text-destructive",
-            ]}
-          >
-            {modelOk()
-              ? "The option that takes a model name, such as --model. Leave empty if the agent has none."
-              : "Enter one option, such as --model."}
-          </span>
-        </div>
+          </div>
+        </Show>
         <WorkspaceCommandsField
           value={draft().workspaceCommands}
           fallback={draft().command}
