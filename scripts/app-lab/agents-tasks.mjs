@@ -4,11 +4,12 @@
 // 1440 wide and one 390 with touch, on the same Space.
 //
 //   node scripts/app-lab/agents-tasks.mjs --binary PATH [--web DIR] [--cli PATH]
-//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor]
+//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names]
 //
 // --case freebuff runs only the Freebuff worker: the person copies and pastes.
 // --case monitor watches a Freebuff worker and one typed by hand: running,
 // quiet and ended, without a byte from Terax.
+// --case names starts a custom agent by its short name; nobody sees its id.
 //
 // The host runs as a headless test service on its own free port with a
 // temporary HOME and XDG folders; ports 7681 and 8681 are never used and no
@@ -34,6 +35,7 @@ const BASE_ID = "app.crynta.terax.dy.solid2";
 // gets over plain HTTP: a page without navigator.clipboard.
 const PLAIN_HOST = "terax.test";
 const PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const CUSTOM_ID = "custom-5a3i2f3v2v0p";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function fail(message) {
@@ -205,6 +207,16 @@ class Run {
     fs.writeFileSync(cliWrapper, `#!/bin/sh\nexec ${JSON.stringify(this.options.cli)} "$@"\n`);
     fs.chmodSync(cliWrapper, 0o755);
     fs.writeFileSync(path.join(this.home, ".bash_profile"), `export PATH="${fakebin}:/usr/bin:/bin"\n`);
+    if (this.options.case === "names") {
+      const command = path.join(fakebin, "commandcode");
+      fs.copyFileSync(path.join(FAKES, "claude"), command);
+      fs.chmodSync(command, 0o755);
+      const data = path.join(this.root, "xdg/data/app.crynta.terax");
+      fs.mkdirSync(data, { recursive: true });
+      fs.writeFileSync(path.join(data, "terax-settings.json"), JSON.stringify({ cliAgents: { stored: { custom: [
+        { id: CUSTOM_ID, label: "Command Code", command, brief: { kind: "argument" } },
+      ] } } }));
+    }
     const switches = path.join(this.home, "reach-fake");
     fs.mkdirSync(switches, { recursive: true });
     fs.writeFileSync(path.join(switches, "scenario"), `${this.options.case}\n`);
@@ -1149,6 +1161,69 @@ async function monitorFlow(run) {
   check("no page errors", run.pageErrors.length === 0, run.pageErrors.slice(0, 2).join(" | "));
 }
 
+async function namesFlow(run) {
+  const { wide, narrow } = run;
+  const pages = [["wide", wide], ["narrow", narrow]];
+  const noId = async (when) => {
+    for (const [name, page] of pages) {
+      const found = await page.evaluate(() => [...document.querySelectorAll("*")].flatMap((e) =>
+        [e.getAttribute("aria-label"), e.getAttribute("title"), ...(e.matches("script, style") ? [] :
+          [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data))])
+        .filter((text) => text?.includes("custom-")));
+      check(`${when}: no id in ${name}`, found.length === 0, found.slice(0, 2).join(" | "));
+    }
+  };
+  const panel = await run.openPanel(wide);
+  const agents = await panel.getByLabel("Coordinator agent").locator("option").allInnerTexts();
+  check("the coordinator list has the label", agents.includes("Command Code"), agents.join(", "));
+  await panel.getByLabel("Coordinator agent").selectOption("codex");
+  await noId("before the start");
+  await run.shot("names-1-start");
+  await panel.getByRole("button", { name: "Start", exact: true }).click();
+  const asked = await run.waitEvent("the worker was proposed", (e) => e.event === "proposed" && e.label === "names", 40_000);
+  check("the start text has the short name", asked.names.at(-1) === "command-code", asked.names.join(", "));
+  check("an unknown name is answered with the names", /unknown_agent/.test(asked.wrong) && asked.wrong.includes(asked.names.join(", ")), asked.wrong);
+  check("the short name is accepted", asked.ok, asked.reason ?? "");
+  await run.openPanel(narrow);
+  for (const [name, page] of pages) {
+    const bar = page.getByRole("region", { name: "Approval", exact: true });
+    await run.wait(`${name}: the bar shows the label`, 10_000, async () => (await bar.innerText()).includes("Command Code"));
+    check(`${name}: the bar shows the label`, true);
+  }
+  await noId("while it asks");
+  await run.shot("names-2-approval");
+  const approval = await run.approveIn(wide);
+  if (approval.error) fail(`approval refused: ${approval.error}`);
+  await run.waitEvent("the custom agent started and reported", (e) => e.event === "reported" && e.role === "worker", 30_000);
+  run.open("look");
+  const seen = await run.waitEvent("the coordinator looked", (e) => e.event === "look" && e.label === "names");
+  check("agent_list and agent_status have the short name", seen.agents?.[0]?.provider === "command-code" && seen.status?.provider === "command-code", JSON.stringify(seen.status));
+  check("nothing the coordinator read has an id", !JSON.stringify([asked, seen]).includes("custom-"));
+  for (const [name, page] of pages) {
+    await run.wait(`${name}: the task shows the label`, 10_000, async () => (await run.panel(page).innerText()).includes("Command Code"));
+    check(`${name}: the task shows the label`, true);
+  }
+  await noId("while it runs");
+  await run.shot("names-3-running");
+  for (const [name, page] of pages) {
+    const list = page.getByRole("region", { name: "Workspace agents", exact: true });
+    const view = page.locator("button[aria-label=Agents][aria-pressed]").filter({ visible: true });
+    if (!(await view.count())) await page.getByRole("button", { name: "Toggle sidebar", exact: true }).first().click();
+    await view.first().click();
+    const row = list.locator('button[data-child="true"]');
+    await run.wait(`${name}: the sidebar row shows the label`, 10_000, async () => {
+      const text = await row.innerText();
+      if (text.includes("Command Code")) return true;
+      throw new Error(text);
+    });
+    const text = (await list.innerText()).replace(/\s+/g, " ");
+    check(`${name}: the sidebar shows the label and no unknown state`, !/unknown|→/.test(text), text);
+  }
+  await noId("in the sidebar");
+  await run.shot("names-4-sidebar");
+  check("no page errors", run.pageErrors.length === 0, run.pageErrors.slice(0, 2).join(" | "));
+}
+
 const options = parseArgs(process.argv.slice(2));
 const run = new Run(options);
 console.log(`agents-tasks: binary ${options.binary}`);
@@ -1160,7 +1235,7 @@ try {
   await run.startApp();
   if (options.case === "freebuff") run.base = run.base.replace("127.0.0.1", PLAIN_HOST);
   await run.openWindows();
-  await ({ freebuff: freebuffFlow, monitor: monitorFlow }[options.case] ?? flow)(run);
+  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow }[options.case] ?? flow)(run);
   console.log("ALL PASS");
 } catch (error) {
   console.log(`FAIL case tasks: ${error.message}`);

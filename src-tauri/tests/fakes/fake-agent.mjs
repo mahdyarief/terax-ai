@@ -716,6 +716,29 @@ async function monitorCoordinator(session) {
   await sleep(300_000);
 }
 
+// Calls a custom agent by the name in the start text, and once by a wrong one.
+async function namesCoordinator(session) {
+  const call = async (name, args) => {
+    const response = await session.callTool(name, args, 15_000);
+    return { ok: response.ok, text: safe(response.text).slice(0, 2000), json: response.json };
+  };
+  const names = (/Agents turned on: (.+)\./.exec(brief)?.[1] ?? "").split(", ");
+  const spawn = (provider, requestId) => call("agent_spawn", {
+    name: "helper", provider, title: "Fix the icon", brief: "Change the icon.", requestId,
+  });
+  const wrong = await spawn("no-such-agent", "na-wrong");
+  const asked = await spawn(names.at(-1), "na-spawn");
+  event("proposed", { role, label: "names", names, wrong: wrong.text, ok: asked.ok, reason: asked.ok ? null : asked.text });
+  await gate("look", 120_000);
+  event("look", {
+    role, label: "names",
+    agents: (await call("agent_list", {})).json,
+    status: (await call("agent_status", { name: "helper" })).json,
+    tasks: (await call("task_list", {})).json,
+  });
+  await sleep(300_000);
+}
+
 async function tasksWorker(session) {
   checkToolPolicy(session.tools, ["task_report", "task_inbox"]);
   if (NAME === "claude") checkClaudeAllowed(p.allowedTools, ["task_report", "task_inbox"]);
@@ -774,6 +797,7 @@ async function runMcp() {
   event("mcp-tools", { role, tools: toolNames });
   if (scenario() === "freebuff" && role === "coordinator") await freebuffCoordinator(session);
   if (scenario() === "monitor" && role === "coordinator") await monitorCoordinator(session);
+  if (scenario() === "names" && role === "coordinator") await namesCoordinator(session);
   if (scenario() === "tasks") {
     if (role === "coordinator") await tasksCoordinator(session);
     else await tasksWorker(session);
@@ -893,6 +917,7 @@ async function runCliAgent() {
   const message = `done: ${reportHead()}`.slice(0, 2000);
   runCli(`${program} task report --message ${shq(message)} --state progress`, "task report");
   event("reported", { role, task: reportHead(), via: "cli" });
+  if (scenario() === "names") await sleep(300_000);
   await sleep(2500);
   process.exit(0);
 }
