@@ -894,7 +894,7 @@ fn wait_loop(
             EXIT_USAGE,
         ));
     }
-    let baseline = match params.get("since") {
+    let mut baseline = match params.get("since") {
         None => None,
         Some(Value::String(since)) => Some(Snapshot::parse(since)),
         Some(_) => {
@@ -906,37 +906,63 @@ fn wait_loop(
         }
     };
     let fresh = baseline.is_none();
-    let mut baseline = baseline;
     let total = seconds * 1000;
     let mut elapsed = 0;
     loop {
         let state = fetch()?;
         let current = Snapshot::of(&state.agents, &state.tasks);
         let cursor = current.encode();
-        match &baseline {
-            Some(base) if *base != current => {
-                let answer = if fresh {
-                    json!({
+        if fresh {
+            if baseline.is_none() && settled_agent(&state.agents) {
+                return Ok(WaitOutcome::Done(json!({
+                    "changed":true,
+                    "cursor":cursor,
+                    "agents":state.agents,
+                    "tasks":state.tasks,
+                })));
+            }
+            match &baseline {
+                Some(base) if *base != current => {
+                    return Ok(WaitOutcome::Done(json!({
                         "changed":true,
                         "cursor":cursor,
                         "agents":state.agents,
                         "tasks":state.tasks,
-                    })
-                } else {
-                    json!({
-                        "changed":true,
-                        "cursor":cursor,
-                        "agents":base.changed_agents(&state.agents),
-                        "tasks":base.changed_tasks(&state.tasks),
-                    })
-                };
-                return Ok(WaitOutcome::Done(answer));
+                    })));
+                }
+                Some(_) => {}
+                None => baseline = Some(current),
             }
-            Some(_) => {}
-            None => baseline = Some(current),
+        } else if let Some(base) = &baseline {
+            if *base != current {
+                let agents = base.changed_agents(&state.agents);
+                let run_ids: Vec<String> = agents
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|run| run["runId"].as_str().map(str::to_owned))
+                    .collect();
+                let tasks = base.changed_tasks(&state.tasks, &run_ids);
+                return Ok(WaitOutcome::Done(json!({
+                    "changed":true,
+                    "cursor":cursor,
+                    "agents":agents,
+                    "tasks":tasks,
+                })));
+            }
         }
         if elapsed >= total {
-            return Ok(WaitOutcome::Done(json!({"changed":false,"cursor":cursor})));
+            let answer = if fresh {
+                json!({
+                    "changed":false,
+                    "cursor":cursor,
+                    "agents":state.agents,
+                    "tasks":state.tasks,
+                })
+            } else {
+                json!({"changed":false,"cursor":cursor})
+            };
+            return Ok(WaitOutcome::Done(answer));
         }
         let step = (total - elapsed).min(2000);
         if let Some(stop) = sleep_ms(step) {
@@ -944,6 +970,17 @@ fn wait_loop(
         }
         elapsed += step;
     }
+}
+
+fn settled_agent(agents: &Value) -> bool {
+    agents.as_array().into_iter().flatten().any(|run| {
+        run.get("complete").and_then(Value::as_bool) == Some(true)
+            || run.get("report").is_some_and(|report| !report.is_null())
+            || matches!(
+                run["status"].as_str(),
+                Some("reported" | "question" | "failed" | "complete" | "done" | "ended" | "stopped")
+            )
+    })
 }
 
 /// What a wait compares: the six fields of every listed run and
@@ -1004,25 +1041,45 @@ impl Snapshot {
     }
 
     fn changed_agents(&self, agents: &Value) -> Value {
-        Value::Array(
-            agents
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|run| !self.agents.contains(&run_tuple(run)))
-                .cloned()
-                .collect(),
-        )
+        let current: Vec<&Value> = agents.as_array().into_iter().flatten().collect();
+        let mut result: Vec<Value> = current
+            .iter()
+            .filter(|run| !self.agents.contains(&run_tuple(run)))
+            .map(|run| (*run).clone())
+            .collect();
+        for tuple in &self.agents {
+            let Some(run_id) = tuple[0].as_str() else { continue };
+            if !current
+                .iter()
+                .any(|run| run["runId"].as_str() == Some(run_id))
+            {
+                result.push(json!({
+                    "runId":tuple[0],
+                    "name":tuple[1],
+                    "status":"gone",
+                }));
+            }
+        }
+        Value::Array(result)
     }
 
-    fn changed_tasks(&self, tasks: &Value) -> Value {
+    fn changed_tasks(&self, tasks: &Value, run_ids: &[String]) -> Value {
         Value::Array(
             tasks
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|task| task["personRevision"].as_u64().unwrap_or(0) > 0)
-                .filter(|task| !self.tasks.contains(&json!([task["id"], task["personRevision"]])))
+                .filter(|task| {
+                    let person_changed = task["personRevision"].as_u64().unwrap_or(0) > 0
+                        && !self.tasks.contains(&json!([task["id"], task["personRevision"]]));
+                    let shares_run = task["runs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .any(|run| run_ids.iter().any(|id| id == run));
+                    person_changed || shares_run
+                })
                 .cloned()
                 .collect(),
         )
@@ -1183,7 +1240,11 @@ mod wait_tests {
             .unwrap(),
         );
         assert_eq!(result["changed"], true);
-        assert_eq!(result["agents"], json!([]));
+        assert_eq!(
+            result["agents"],
+            json!([{"runId":"r","name":"w","status":"gone"}]),
+            "a run that left the list is named as gone"
+        );
         assert_ne!(result["cursor"], json!(since));
 
         let calls = Cell::new(0);
@@ -1218,7 +1279,11 @@ mod wait_tests {
             wait_loop(
                 &json!({"seconds": 1}),
                 || {
-                    let value = if std::mem::replace(&mut first, false) { run("a") } else { run("b") };
+                    let value = if std::mem::replace(&mut first, false) {
+                        json!([{"runId":"r","name":"w","revision":1,"report":null,"complete":false,"status":"running"}])
+                    } else {
+                        run("b")
+                    };
                     Ok(state(value, json!([])))
                 },
                 |_| None,
@@ -1227,6 +1292,121 @@ mod wait_tests {
         );
         assert_eq!(result["changed"], true);
         assert_eq!(result["agents"][0]["report"], "b");
+    }
+
+    #[test]
+    fn a_first_wait_without_a_cursor_returns_at_once_for_settled_workers_and_always_lists_current_items() {
+        let task_now = task("in_progress", 2, 0);
+        for agents in [
+            json!([{"runId":"r","name":"w","revision":1,"report":"done","complete":false,"status":"reported"}]),
+            json!([{"runId":"r","name":"w","revision":1,"report":null,"complete":true,"status":"complete"}]),
+            json!([{"runId":"r","name":"w","revision":1,"report":null,"complete":false,"status":"ended"}]),
+        ] {
+            let sleeps = Cell::new(0);
+            let result = done(
+                wait_loop(
+                    &json!({"seconds": 50}),
+                    || Ok(state(agents.clone(), task_now.clone())),
+                    |_| {
+                        sleeps.set(sleeps.get() + 1);
+                        None
+                    },
+                )
+                .unwrap(),
+            );
+            assert_eq!(result["changed"], true, "{agents}");
+            assert_eq!(result["agents"], agents);
+            assert_eq!(result["tasks"][0]["id"], 3);
+            assert_eq!(sleeps.get(), 0, "a settled worker answers at the first look");
+        }
+
+        let calls = Cell::new(0);
+        let running = json!([{"runId":"r","name":"w","revision":1,"report":null,"complete":false,"status":"running"}]);
+        let result = done(
+            wait_loop(
+                &json!({"seconds": 1}),
+                || {
+                    calls.set(calls.get() + 1);
+                    Ok(state(running.clone(), task_now.clone()))
+                },
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], false);
+        assert_eq!(result["agents"], running, "a first wait with no cursor never hides current runs");
+        assert_eq!(result["tasks"][0]["id"], 3, "nor current tasks");
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn a_worker_report_returns_its_task_with_the_current_revision() {
+        let agents_before = json!([
+            {"runId":"r1","name":"backend","revision":1,"report":null,"complete":false,"status":"running"},
+            {"runId":"r2","name":"frontend","revision":1,"report":null,"complete":false,"status":"running"}
+        ]);
+        let tasks_before = json!([
+            {"id":3,"title":"Backend","status":"in_progress","revision":2,"personRevision":0,"runs":["r1"]},
+            {"id":4,"title":"Frontend","status":"in_progress","revision":1,"personRevision":0,"runs":["r2"]}
+        ]);
+        let since = cursor_of(&agents_before, &tasks_before);
+        assert_eq!(since, cursor_of(&agents_before, &json!([])));
+        let agents_after = json!([
+            {"runId":"r1","name":"backend","revision":2,"report":"finished","complete":false,"status":"reported"},
+            {"runId":"r2","name":"frontend","revision":1,"report":null,"complete":false,"status":"running"}
+        ]);
+        let tasks_after = json!([
+            {"id":3,"title":"Backend","status":"waiting","revision":3,"personRevision":0,"runs":["r1"]},
+            {"id":4,"title":"Frontend","status":"in_progress","revision":1,"personRevision":0,"runs":["r2"]}
+        ]);
+        let result = done(
+            wait_loop(
+                &json!({"since": since, "seconds": 1}),
+                || Ok(state(agents_after.clone(), tasks_after.clone())),
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["agents"].as_array().unwrap().len(), 1);
+        assert_eq!(result["agents"][0]["runId"], "r1");
+        let tasks = result["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 1, "the report's task comes along: {tasks:?}");
+        assert_eq!(tasks[0]["id"], 3);
+        assert_eq!(tasks[0]["revision"], 3);
+        assert_eq!(tasks[0]["status"], "waiting");
+        assert!(!result["cursor"].as_str().unwrap().contains("[3,"), "the cursor stays as it is");
+    }
+
+    #[test]
+    fn a_run_that_left_the_list_is_returned_as_gone_from_the_cursor() {
+        let agents_before = json!([
+            {"runId":"r1","name":"backend","revision":1,"report":null,"complete":false,"status":"running"},
+            {"runId":"r2","name":"frontend","revision":1,"report":null,"complete":false,"status":"running"}
+        ]);
+        let since = cursor_of(&agents_before, &json!([]));
+        let agents_after = json!([
+            {"runId":"r2","name":"frontend","revision":1,"report":null,"complete":false,"status":"running"}
+        ]);
+        let tasks_after = json!([
+            {"id":3,"title":"Backend","status":"waiting","revision":4,"personRevision":0,"runs":["r1","old-run"]}
+        ]);
+        let result = done(
+            wait_loop(
+                &json!({"since": since, "seconds": 1}),
+                || Ok(state(agents_after.clone(), tasks_after.clone())),
+                |_| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(result["changed"], true);
+        assert_eq!(
+            result["agents"],
+            json!([{"runId":"r1","name":"backend","status":"gone"}])
+        );
+        let tasks = result["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 1, "the gone run's task is returned with its revision: {tasks:?}");
+        assert_eq!(tasks[0]["revision"], 4);
     }
 
     #[test]
@@ -1377,8 +1557,8 @@ mod wait_tests {
     fn a_first_wait_without_a_cursor_gives_all_current_items_on_a_change() {
         let before = state(
             json!([
-                {"runId":"a","name":"a","revision":1,"report":"working","complete":false,"status":"running"},
-                {"runId":"b","name":"b","revision":1,"report":"working","complete":false,"status":"running"}
+                {"runId":"a","name":"a","revision":1,"report":null,"complete":false,"status":"running"},
+                {"runId":"b","name":"b","revision":1,"report":null,"complete":false,"status":"running"}
             ]),
             task("in_progress", 2, 0),
         );

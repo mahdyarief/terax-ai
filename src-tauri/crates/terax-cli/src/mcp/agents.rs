@@ -87,7 +87,7 @@ fn annotations(op: &str) -> Option<Value> {
 pub(super) fn wait_tool() -> Value {
     json!({
         "name": "agent_wait",
-        "description": "Wait until a worker's or task's status changes, or up to 50 seconds. Polls agent_list and, when offered, task_list. With changed false the answer is {changed, cursor} only; with changed true it carries only the agents and tasks changed since the cursor, or all current ones when no cursor was given; pass cursor as since next time. Stops at once when the call is cancelled or the client closes the pipe.",
+        "description": "Wait until a worker's or task's status changes, or up to 50 seconds. Polls agent_list and, when offered, task_list. With changed false the answer is {changed, cursor} only, except that without a cursor it always carries all current agents and tasks and answers at once with changed true when a worker already reported, is complete or ended. With changed true and a cursor it carries only the agents and tasks changed since the cursor, the tasks of returned runs with their current revision, and a departed run as {runId, name, status: gone}; pass cursor as since next time. Stops at once when the call is cancelled or the client closes the pipe.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -439,7 +439,9 @@ mod tests {
         let wait = wait_tool()["description"].as_str().unwrap().to_string();
         assert!(wait.contains("{changed, cursor}"), "{wait}");
         assert!(wait.contains("changed since the cursor"), "{wait}");
-        assert!(wait.contains("no cursor"), "{wait}");
+        assert!(wait.contains("without a cursor"), "{wait}");
+        assert!(wait.contains("{runId, name, status: gone}"), "{wait}");
+        assert!(wait.contains("current revision"), "{wait}");
         let update = tool("task_update").unwrap()["description"]
             .as_str()
             .unwrap()

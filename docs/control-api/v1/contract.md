@@ -76,13 +76,17 @@ fields and answers `{tasks: [{id, title, status, stored, note, setBy,
 revision, personRevision, runs, reason, createdAt, updatedAt}]}`: open tasks and
 the 10 newest closed ones, with `reason` (`approval`, `question`, `stop` or
 `brief`) only while a shown `needs_you` is derived. `agent_wait` polls
-`agent_list` and `task_list` once per round; with `changed` false it returns
-`{changed, cursor}` only, and with `changed` true it returns only the agents and
-tasks changed since `since`, or all current ones when called without `since`.
-Its cursor holds the runs and `[id, personRevision]` for tasks with
-`personRevision` above 0, so a person's change wakes it and the coordinator's
-own does not; a cursor from before tasks is still accepted. A host without
-`task_list` answers `unsupported`, which counts as no tasks.
+`agent_list` and `task_list` once per round. With `changed` false it returns
+`{changed, cursor}` only, except that without `since` it always returns all
+current agents and tasks and answers at once with `changed` true when a worker
+already reported, is complete or ended. With `changed` true and `since` it
+returns only the agents and tasks changed since `since`, the tasks whose `runs`
+contain a returned run with their current revision, and a run that left the
+list as `{runId, name, status: "gone"}` taken from the cursor. Its cursor holds
+the runs and `[id, personRevision]` for tasks with `personRevision` above 0, so
+a person's change wakes it and the coordinator's own does not; a cursor from
+before tasks is still accepted. A host without `task_list` answers
+`unsupported`, which counts as no tasks.
 
 ## Limits
 

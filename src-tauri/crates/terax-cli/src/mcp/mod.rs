@@ -1218,7 +1218,10 @@ mod tests {
         let result: Value =
             serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(result["changed"], false);
-        assert!(result.get("tasks").is_none(), "an untouched task is not sent when nothing changed");
+        assert_eq!(
+            result["tasks"], first,
+            "a first wait without a cursor always lists current tasks"
+        );
         let cursor = result["cursor"].as_str().unwrap().to_string();
         assert_eq!(cursor, "[]", "a task a person never touched stays out of the cursor");
         drop(input);
