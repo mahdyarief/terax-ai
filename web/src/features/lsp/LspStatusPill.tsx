@@ -12,6 +12,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { LspPreset } from "@/core/lspPresets";
 import { serverForLanguage } from "@/core/lspPresets";
+import { Button } from "@/ui/button";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   createEffect,
@@ -26,9 +27,7 @@ import { useLspRuntime } from "./editorLsp";
 import catalogue from "virtual:terax-editor-language-catalog";
 
 const PILL_CLASS =
-  "terax-pill-in ml-1.5 flex h-6 shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-full border border-border/50 bg-accent/50 px-2 text-[10.5px] font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
-const ACTION_CLASS =
-  "flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground";
+  "terax-pill-in ml-1.5 flex h-6 shrink-0 cursor-pointer [&_button]:cursor-pointer items-center gap-1 rounded-md border border-border/50 bg-accent/50 px-2 text-[10.5px] font-medium text-muted-foreground transition-colors duration-200 hover:bg-accent hover:text-foreground";
 
 function languageId(path: string | null) {
   if (!path) return null;
@@ -61,7 +60,7 @@ function DismissButton(props: { preset: LspPreset }) {
   return (
     <button
       type="button"
-      class="rounded-full p-0.5 hover:bg-foreground/10"
+      class="rounded-md p-0.5 hover:bg-foreground/10"
       onClick={() => activate(props.preset, "dismissed")}
       title="Dismiss (you can re-enable from Settings)"
       aria-label="Dismiss language server hint"
@@ -140,7 +139,7 @@ function InstallPill(props: {
                 </span>
                 <button
                   type="button"
-                  class="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  class="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                   onClick={() => copy(install().command)}
                   title="Copy command"
                   aria-label="Copy command"
@@ -170,14 +169,9 @@ function InstallPill(props: {
                 </button>
               )}
             </Show>
-            <button
-              type="button"
-              class="rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
-              onClick={recheck}
-              disabled={checking()}
-            >
+            <Button type="button" onClick={recheck} disabled={checking()}>
               {checking() ? "Checking..." : "Check again"}
-            </button>
+            </Button>
           </div>
         </>
       )}
@@ -253,9 +247,9 @@ function ServerPill(props: {
             </Show>
           </p>
           <div class="flex items-center gap-1.5">
-            <button
+            <Button
               type="button"
-              class={ACTION_CLASS}
+              variant="outline"
               onClick={() => {
                 close();
                 props.restart();
@@ -263,14 +257,14 @@ function ServerPill(props: {
             >
               <Icon icon={RefreshIcon} size={11} strokeWidth={1.9} />
               Restart
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              class={ACTION_CLASS}
+              variant="outline"
               onClick={() => activate(props.preset, "dismissed")}
             >
               Disable
-            </button>
+            </Button>
           </div>
         </>
       )}

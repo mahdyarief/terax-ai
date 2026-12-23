@@ -2786,7 +2786,7 @@ export function App(props: {
                   type="button"
                   aria-expanded={panelKind() === "usage" ? "true" : "false"}
                   onClick={toggleUsagePanel}
-                  class="inline-flex h-5 shrink-0 items-center border border-koma-border bg-koma-bg px-1.5 text-[11px] text-koma-fg hover:bg-koma-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-koma-accent"
+                  class="inline-flex h-5 shrink-0 items-center rounded-md border border-koma-border bg-koma-bg px-1.5 text-[11px] text-koma-fg hover:bg-koma-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-koma-accent"
                 >
                   Usage
                 </button>
@@ -3020,7 +3020,7 @@ export function App(props: {
                 anchor={launch.anchor}
                 label="Launch agents"
                 offset={6}
-                class="w-[340px] max-w-[calc(100vw-16px)] gap-0 overflow-hidden rounded-2xl p-1.5"
+                class="w-[340px] max-w-[calc(100vw-16px)] gap-0 overflow-hidden rounded-lg p-1.5"
                 onClose={closeLauncher}
               >
                 {content()}

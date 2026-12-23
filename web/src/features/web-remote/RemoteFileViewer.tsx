@@ -169,7 +169,7 @@ export function RemoteFileViewer(props: {
             type="button"
             aria-label="Close file viewer"
             onClick={() => props.onClose()}
-            class="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+            class="shrink-0 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             Close
           </button>

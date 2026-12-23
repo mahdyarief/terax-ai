@@ -1135,7 +1135,7 @@ export function RemoteTerminal(props: {
             type="button"
             aria-label="Jump to bottom"
             title="Jump to bottom"
-            class="hit-area absolute bottom-3 right-4 z-10 flex size-7 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-sm hover:bg-accent"
+            class="hit-area absolute bottom-3 right-4 z-10 flex size-7 items-center justify-center rounded-md border border-border bg-card/90 text-foreground shadow-sm hover:bg-accent"
             onClick={() => {
               if (viewport) viewport.scrollTop = viewport.scrollHeight;
               scrollPending = 0;
@@ -1154,7 +1154,7 @@ export function RemoteTerminal(props: {
         <Show
           when={status() === "loading" ? slowOpening() : status() !== "live"}
         >
-          <span class="rounded-full bg-black/70 px-2 py-1 text-xs text-white">
+          <span class="rounded-md bg-black/70 px-2 py-1 text-xs text-white">
             {status() === "loading"
               ? "Opening terminal…"
               : status() === "reconnecting"
@@ -1212,7 +1212,7 @@ export function RemoteTerminal(props: {
           <button
             type="button"
             onClick={() => setZoom((v) => clampZoom(v - 0.1))}
-            class="rounded px-2 py-1 hover:bg-accent"
+            class="rounded-md px-2 py-1 hover:bg-accent"
             aria-label="Zoom out"
             data-remote-touch-target=""
           >
@@ -1221,7 +1221,7 @@ export function RemoteTerminal(props: {
           <button
             type="button"
             onClick={() => setZoom(1)}
-            class="rounded px-2 py-1 tabular-nums hover:bg-accent"
+            class="rounded-md px-2 py-1 tabular-nums hover:bg-accent"
             data-remote-touch-target=""
           >
             {Math.round(zoom() * 100)}%
@@ -1229,7 +1229,7 @@ export function RemoteTerminal(props: {
           <button
             type="button"
             onClick={() => setZoom((v) => clampZoom(v + 0.1))}
-            class="rounded px-2 py-1 hover:bg-accent"
+            class="rounded-md px-2 py-1 hover:bg-accent"
             aria-label="Zoom in"
             data-remote-touch-target=""
           >

@@ -58,10 +58,10 @@ export function TypingBar(props: {
 
   const keyClass = (on: boolean) =>
     props.keysOnly
-      ? `h-9 min-w-10 shrink-0 rounded px-2 font-mono text-xs ${on ? "bg-primary text-primary-foreground" : "bg-background hover:bg-accent"}`
+      ? `h-9 min-w-10 shrink-0 rounded-md px-2 font-mono text-xs ${on ? "bg-primary text-primary-foreground" : "bg-background hover:bg-accent"}`
       : on
-        ? "h-9 min-w-0 rounded bg-primary px-1.5 text-xs text-primary-foreground"
-        : "h-9 min-w-0 rounded bg-muted px-1.5 text-xs text-foreground hover:bg-accent";
+        ? "h-9 min-w-0 rounded-md bg-primary px-1.5 text-xs text-primary-foreground"
+        : "h-9 min-w-0 rounded-md bg-muted px-1.5 text-xs text-foreground hover:bg-accent";
 
   return (
     <div
@@ -166,7 +166,7 @@ export function TypingBar(props: {
           type="button"
           onMouseDown={(event) => event.preventDefault()}
           onClick={submit}
-          class="h-9 shrink-0 rounded bg-primary px-3 text-xs text-primary-foreground"
+          class="h-9 shrink-0 rounded-md bg-primary px-3 text-xs text-primary-foreground"
         >
           Send
         </button>

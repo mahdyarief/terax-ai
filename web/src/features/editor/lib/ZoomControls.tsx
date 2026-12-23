@@ -1,5 +1,5 @@
 export function ZoomControls(props: { zoom: any }) {
-  const button = "rounded px-2 py-0.5 transition-colors";
+  const button = "rounded-md px-2 py-0.5 transition-colors";
   const idle = "text-muted-foreground hover:text-foreground";
   return (
     <div class="flex shrink-0 items-center gap-0.5">

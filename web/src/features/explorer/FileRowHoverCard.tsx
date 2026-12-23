@@ -210,7 +210,7 @@ export function FileRowHoverCard(props: FileRowHoverCardProps) {
               <button
                 type="button"
                 onClick={() => props.onOpenFile(props.path)}
-                class="ml-auto shrink-0 rounded-sm border border-border px-2 py-0.5 text-[11px] text-popover-foreground hover:bg-accent"
+                class="ml-auto shrink-0 rounded-md border border-border px-2 py-0.5 text-[11px] text-popover-foreground hover:bg-accent"
               >
                 Open
               </button>

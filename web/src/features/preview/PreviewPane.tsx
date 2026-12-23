@@ -102,7 +102,7 @@ export function PreviewPane(props: {
           <button
             type="button"
             onClick={() => void openUrl(props.url).catch(console.error)}
-            class="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-medium hover:bg-sky-500/15"
+            class="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-medium hover:bg-sky-500/15"
           >
             <Icon icon={LinkSquare02Icon} size={10} strokeWidth={1.75} />
             Open in browser
@@ -112,7 +112,7 @@ export function PreviewPane(props: {
             aria-label="Dismiss cookie sign-in notice"
             title="Dismiss"
             onClick={() => setDismissedCookieOrigin(cookieOrigin())}
-            class="flex size-5 shrink-0 items-center justify-center rounded text-sky-700/70 hover:bg-sky-500/15 hover:text-sky-800 dark:text-sky-300/70 dark:hover:text-sky-200"
+            class="flex size-5 shrink-0 items-center justify-center rounded-md text-sky-700/70 hover:bg-sky-500/15 hover:text-sky-800 dark:text-sky-300/70 dark:hover:text-sky-200"
           >
             <Icon icon={Cancel01Icon} size={10} strokeWidth={2} />
           </button>
@@ -155,7 +155,7 @@ export function PreviewPane(props: {
 function SuspendedState({ onReload }: { onReload: () => void }) {
   return (
     <div class="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center">
-      <div class="flex size-10 items-center justify-center rounded-2xl border border-border/60 bg-card text-muted-foreground">
+      <div class="flex size-10 items-center justify-center rounded-lg border border-border/60 bg-card text-muted-foreground">
         <Icon icon={Globe02Icon} size={18} strokeWidth={1.5} />
       </div>
       <div class="space-y-1">
@@ -180,7 +180,7 @@ function SuspendedState({ onReload }: { onReload: () => void }) {
 function EmptyState() {
   return (
     <div class="flex h-full w-full flex-col items-center justify-center gap-4 px-6 text-center">
-      <div class="flex size-12 items-center justify-center rounded-2xl border border-border/60 bg-card text-muted-foreground">
+      <div class="flex size-12 items-center justify-center rounded-lg border border-border/60 bg-card text-muted-foreground">
         <Icon icon={Globe02Icon} size={20} strokeWidth={1.5} />
       </div>
       <div class="space-y-1.5">

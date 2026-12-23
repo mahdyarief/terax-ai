@@ -373,7 +373,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
               <button
                 type="button"
                 onClick={showOutline}
-                class="rounded border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                class="rounded-md border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
                 title="Show outline"
               >
                 Outline
@@ -383,7 +383,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
               <button
                 type="button"
                 onClick={() => props.onSetView?.("split", sourceLineAtTop())}
-                class="rounded border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                class="rounded-md border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
                 title="Edit with the preview alongside"
               >
                 Split
@@ -391,7 +391,7 @@ export function MarkdownPreviewPane(props: MarkdownPreviewProps) {
               <button
                 type="button"
                 onClick={() => props.onSetView?.("raw", sourceLineAtTop())}
-                class="rounded border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                class="rounded-md border border-border bg-popover/90 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
                 title="Switch to raw markdown"
               >
                 Raw

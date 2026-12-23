@@ -156,7 +156,7 @@ export function PreviewAddressBar(props: {
           <button
             type="button"
             onClick={() => setNotice(null)}
-            class="ml-auto rounded px-1 text-[10px] opacity-80 hover:bg-accent hover:opacity-100"
+            class="ml-auto rounded-md px-1 text-[10px] opacity-80 hover:bg-accent hover:opacity-100"
           >
             Dismiss
           </button>

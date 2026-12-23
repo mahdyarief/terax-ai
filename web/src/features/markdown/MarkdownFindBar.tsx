@@ -105,9 +105,9 @@ export function MarkdownFindBar(props: {
       <span aria-live="polite" class="min-w-[3.25rem] text-center tabular-nums text-muted-foreground">
         {query() ? `${total() === 0 ? 0 : current() + 1}/${total()}` : ""}
       </span>
-      <button type="button" onClick={() => step(-1)} disabled={total() === 0} title="Previous match (Shift+Enter)" aria-label="Previous match" class="rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40">↑</button>
-      <button type="button" onClick={() => step(1)} disabled={total() === 0} title="Next match (Enter)" aria-label="Next match" class="rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40">↓</button>
-      <button type="button" onClick={props.onClose} title="Close (Esc)" aria-label="Close find" class="rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground">✕</button>
+      <button type="button" onClick={() => step(-1)} disabled={total() === 0} title="Previous match (Shift+Enter)" aria-label="Previous match" class="rounded-md px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40">↑</button>
+      <button type="button" onClick={() => step(1)} disabled={total() === 0} title="Next match (Enter)" aria-label="Next match" class="rounded-md px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40">↓</button>
+      <button type="button" onClick={props.onClose} title="Close (Esc)" aria-label="Close find" class="rounded-md px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground">✕</button>
     </search>
   );
 }

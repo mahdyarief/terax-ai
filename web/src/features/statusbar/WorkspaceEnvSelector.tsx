@@ -53,7 +53,7 @@ export function WorkspaceEnvSelector(props: {
           aria-haspopup="menu"
           aria-expanded={trigger.open() ? "true" : "false"}
           aria-controls={trigger.open() ? trigger.id : undefined}
-          class="flex h-6 shrink-0 items-center gap-1 rounded-sm px-1.5 text-[11px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:bg-accent aria-expanded:bg-accent aria-expanded:text-foreground"
+          class="flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:bg-accent aria-expanded:bg-accent aria-expanded:text-foreground"
           id={trigger.triggerId}
           onKeyDown={trigger.onKeyDown}
           onClick={trigger.toggle}

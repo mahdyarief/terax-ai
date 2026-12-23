@@ -46,7 +46,7 @@ function DepthMenu(props: {
         aria-haspopup="menu"
         aria-expanded={open() ? "true" : "false"}
         title="Outline options"
-        class="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
+        class="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
       >
         {formatDepthLabel(props.maxHeadingLevel)}
         <Icon icon={ArrowDown01Icon} size={10} strokeWidth={2.5} />
@@ -67,7 +67,7 @@ function DepthMenu(props: {
                   setOpen(false);
                 }}
                 class={[
-                  "flex w-full items-center rounded px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground",
+                  "flex w-full items-center rounded-md px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground",
                   level === props.maxHeadingLevel ? "font-medium text-foreground" : "text-muted-foreground",
                 ].join(" ")}
               >
@@ -84,7 +84,7 @@ function DepthMenu(props: {
               props.onCollapseAll();
               setOpen(false);
             }}
-            class="w-full rounded px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground disabled:opacity-40"
+            class="w-full rounded-md px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground disabled:opacity-40"
           >
             Collapse all
           </button>
@@ -96,7 +96,7 @@ function DepthMenu(props: {
               props.onExpandAll();
               setOpen(false);
             }}
-            class="w-full rounded px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground disabled:opacity-40"
+            class="w-full rounded-md px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground disabled:opacity-40"
           >
             Expand all
           </button>
@@ -108,7 +108,7 @@ function DepthMenu(props: {
               props.onHide();
               setOpen(false);
             }}
-            class="w-full rounded px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground"
+            class="w-full rounded-md px-2 py-1 text-left text-[12px] hover:bg-accent hover:text-accent-foreground"
           >
             Hide outline
           </button>
@@ -168,7 +168,7 @@ export function OnThisPage(props: {
               type="button"
               onClick={() => props.onHide?.()}
               title="Hide outline"
-              class="rounded p-0.5 text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
+              class="rounded-md p-0.5 text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
             >
               <Icon icon={Cancel01Icon} size={11} strokeWidth={2.5} />
             </button>
@@ -209,7 +209,7 @@ export function OnThisPage(props: {
                       type="button"
                       tabindex={-1}
                       onClick={() => toggleCollapsed(row.key)}
-                      class="me-1 flex w-4 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
+                      class="me-1 flex w-4 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 hover:bg-accent hover:text-accent-foreground"
                     >
                       <Icon
                         icon={ArrowDown01Icon}
@@ -230,7 +230,7 @@ export function OnThisPage(props: {
                     aria-expanded={row.hasChildren ? (!row.isCollapsed ? "true" : "false") : undefined}
                     aria-current={active() ? "location" : undefined}
                     class={[
-                      "min-w-0 flex-1 truncate rounded px-1 py-1 text-left text-[13px] leading-5 outline-none transition-colors",
+                      "min-w-0 flex-1 truncate rounded-md px-1 py-1 text-left text-[13px] leading-5 outline-none transition-colors",
                       "focus-visible:ring-1 focus-visible:ring-ring",
                       active()
                         ? "bg-primary/10 font-medium text-primary"

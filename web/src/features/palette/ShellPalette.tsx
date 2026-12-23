@@ -664,7 +664,7 @@ export function ShellPalette(props: Props) {
       onKeyDown={keyDown}
       class="w-[min(680px,calc(100vw-32px))] overflow-hidden p-0"
     >
-      <div class="flex flex-col overflow-hidden rounded-4xl p-1">
+      <div class="flex flex-col overflow-hidden rounded-lg p-1">
         <div class="p-1 pb-0">
           <div class="relative flex h-7 w-full items-center rounded-md border border-transparent bg-input/50 pl-3">
             <Icon
@@ -753,8 +753,8 @@ export function ShellPalette(props: Props) {
                         row().select?.(event.metaKey || event.ctrlKey)
                       }
                       class={[
-                        "group/command-item relative flex w-full cursor-default items-center rounded-3xl px-3 text-left text-[12.5px] font-medium outline-hidden select-none aria-selected:bg-muted aria-selected:text-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
-                        row().file ? "h-9 gap-2.5" : "gap-2 py-2",
+                        "group/command-item relative flex w-full cursor-default h-7 items-center rounded-md px-2.5 text-left text-xs pointer-coarse:h-9 font-medium outline-hidden select-none aria-selected:bg-muted aria-selected:text-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+                        row().file ? "gap-2.5" : "gap-2",
                       ]}
                     >
                       {row().content()}

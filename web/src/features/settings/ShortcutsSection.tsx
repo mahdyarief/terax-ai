@@ -290,7 +290,7 @@ export function ShortcutsSection() {
           description="Every shortcut you changed goes back to its default. This cannot be undone."
           onDismiss={() => setResetOpen(false)}
         >
-          <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <div class="flex justify-end gap-2">
             <Button
               type="button"
               variant="outline"

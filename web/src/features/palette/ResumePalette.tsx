@@ -282,7 +282,7 @@ export default function ResumePalette(props: Props) {
       onKeyDown={keyDown}
       class="w-[min(680px,calc(100vw-32px))] overflow-hidden p-0"
     >
-      <div class="flex flex-col overflow-hidden rounded-4xl p-1">
+      <div class="flex flex-col overflow-hidden rounded-lg p-1">
         <div class="p-1 pb-0">
           <div class="relative flex h-7 w-full items-center rounded-md border border-transparent bg-input/50 pl-3">
             <Icon
@@ -316,7 +316,7 @@ export default function ResumePalette(props: Props) {
         <Show when={actionError()}>
           <div
             role="alert"
-            class="mx-2 mt-2 flex items-center gap-2 rounded-3xl bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive"
+            class="mx-2 mt-2 flex items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-[12.5px] text-destructive"
           >
             <Icon icon={AlertCircleIcon} size={16} strokeWidth={1.75} />
             {actionError()}
@@ -368,7 +368,7 @@ export default function ResumePalette(props: Props) {
                         if (!inFlight) setSelected(row().key);
                       }}
                       onClick={() => activate(row())}
-                      class="group/resume-item relative flex w-full cursor-default items-center gap-2 rounded-3xl px-3 py-2 text-left text-[12.5px] font-medium outline-hidden select-none aria-selected:bg-muted aria-selected:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                      class="group/resume-item relative flex w-full cursor-default items-center h-7 gap-2 rounded-md px-2.5 text-left text-xs pointer-coarse:h-9 font-medium outline-hidden select-none aria-selected:bg-muted aria-selected:text-foreground disabled:pointer-events-none disabled:opacity-50"
                     >
                       <RowContent row={row} />
                     </button>
@@ -417,7 +417,7 @@ function RowContent(props: { row: () => ResumeRow }) {
 
 function KindBadge(props: { kind: string }) {
   return (
-    <span class="w-16 shrink-0 rounded-full bg-muted px-2 py-0.5 text-center text-[10.5px] font-medium text-muted-foreground group-aria-selected/resume-item:bg-background">
+    <span class="w-16 shrink-0 rounded-md bg-muted px-2 py-0.5 text-center text-[10.5px] font-medium text-muted-foreground group-aria-selected/resume-item:bg-background">
       {props.kind}
     </span>
   );

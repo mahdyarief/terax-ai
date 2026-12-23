@@ -322,7 +322,6 @@ export function TabBar(props: {
       },
       actions,
       class: "[--menu-content-min-width:8rem] p-1",
-      itemClass: "gap-2 rounded-xl px-2.5 py-1.5 text-[13px]",
     });
   }
 
@@ -342,8 +341,7 @@ export function TabBar(props: {
       },
       actions,
       class:
-        "[--menu-content-max-height:18.75rem] w-48 overflow-y-auto rounded-xl border border-border/40 bg-popover p-1 shadow-lg",
-      itemClass: "gap-2 rounded-lg px-2.5 py-1.5 text-xs",
+        "[--menu-content-max-height:18.75rem] w-48 overflow-y-auto rounded-lg border border-border/40 bg-popover p-1 shadow-lg",
     });
   }
 
@@ -619,7 +617,7 @@ export function TabBar(props: {
                                   : undefined
                               }
                               data-tab-language={tab().id}
-                              class="ms-2 flex shrink-0 items-center rounded-sm hover:bg-koma-hover"
+                              class="ms-2 flex shrink-0 items-center rounded-md hover:bg-koma-hover"
                               onClick={(event) => {
                                 openEditorLanguages(event.currentTarget, () =>
                                   editorLanguages(tab()),
@@ -751,7 +749,7 @@ export function TabBar(props: {
                               type="button"
                               tabindex={-1}
                               aria-label="Close tab"
-                              class="mr-1 rounded p-0.5 opacity-0 transition-opacity hover:bg-koma-hover hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60"
+                              class="mr-1 rounded-md p-0.5 opacity-0 transition-opacity hover:bg-koma-hover hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60"
                               onClick={() => closeTab(tab().id)}
                             >
                               <Icon
@@ -798,7 +796,7 @@ export function TabBar(props: {
           aria-label="New tab"
           aria-haspopup="menu"
           disabled={props.spaceId === null}
-          class="ml-1 flex size-6 shrink-0 items-center justify-center rounded-none text-koma-dim transition-colors hover:bg-koma-hover hover:text-koma-fg"
+          class="ml-1 flex size-6 shrink-0 items-center justify-center rounded-md text-koma-dim transition-colors hover:bg-koma-hover hover:text-koma-fg"
           aria-expanded={newTabMenuOpen() ? "true" : "false"}
           aria-controls={newTabMenuOpen() ? menuId : undefined}
           onClick={(event) => openNewTabMenu(event.currentTarget)}

@@ -16,7 +16,7 @@ export default function DiagramEditor(props: {
     props.raw ? null : parseDiagram(props.source),
   );
   const action =
-    "h-7 shrink-0 rounded px-2 hover:bg-koma-hover focus-visible:ring-1 focus-visible:ring-koma-accent";
+    "h-7 shrink-0 rounded-md px-2 hover:bg-koma-hover focus-visible:ring-1 focus-visible:ring-koma-accent";
   return (
     <>
       <div

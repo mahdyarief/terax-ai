@@ -207,7 +207,7 @@ export function TerminalPane(props: TerminalPaneProps) {
           type="button"
           aria-label="Jump to bottom"
           title="Jump to bottom"
-          class="absolute right-[18px] bottom-3 z-10 flex size-7 items-center justify-center rounded-full border border-border bg-background/90 text-foreground shadow-md backdrop-blur-sm hover:bg-accent focus-visible:outline-2"
+          class="absolute right-[18px] bottom-3 z-10 flex size-7 items-center justify-center rounded-md border border-border bg-background/90 text-foreground shadow-md backdrop-blur-sm hover:bg-accent focus-visible:outline-2"
           onClick={() => session.jumpToBottom()}
         >
           <Icon icon={ArrowDown01Icon} size={14} strokeWidth={2} />
@@ -245,7 +245,7 @@ export function TerminalPane(props: TerminalPaneProps) {
               </p>
               <button
                 type="button"
-                class="rounded-md border px-3 py-1.5 hover:bg-accent focus-visible:outline-2"
+                class="rounded-md border h-7 px-2.5 text-xs hover:bg-accent focus-visible:outline-2"
                 onClick={session.focus}
               >
                 Focus terminal input
@@ -254,7 +254,7 @@ export function TerminalPane(props: TerminalPaneProps) {
             <Show when={!rendererFallback()}>
               <button
                 type="button"
-                class="rounded-md border px-3 py-1.5 hover:bg-accent focus-visible:outline-2"
+                class="rounded-md border h-7 px-2.5 text-xs hover:bg-accent focus-visible:outline-2"
                 onClick={session.retry}
               >
                 {error().kind === "renderer" ? "Retry display" : "Retry"}

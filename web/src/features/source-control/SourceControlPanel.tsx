@@ -502,7 +502,7 @@ function RepositoryPanel(props: {
   );
   const branchLabel =
     "text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85";
-  const branchItem = "cursor-pointer gap-2 text-[12px]";
+  const branchItem = "cursor-pointer";
 
   const status = createMemo<Feedback | undefined>(() => {
     const local = feedback();
@@ -919,7 +919,7 @@ function RepositoryPanel(props: {
             when={files().length}
             fallback={
               <div class="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-4 text-center">
-                <div class="flex size-8 items-center justify-center rounded-full border border-border/55 text-muted-foreground">
+                <div class="flex size-8 items-center justify-center rounded-lg border border-border/55 text-muted-foreground">
                   <Icon
                     icon={CheckmarkCircle01Icon}
                     size={16}

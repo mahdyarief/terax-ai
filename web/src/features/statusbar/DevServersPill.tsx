@@ -111,7 +111,7 @@ export function DevServersPill(props: {
             title={title()}
             onClick={toggle}
             onKeyDown={onKeyDown}
-            class="terax-pill-in flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-1.5 text-[11px] text-muted-foreground tabular-nums outline-none hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground"
+            class="terax-pill-in flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground tabular-nums outline-none hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground"
           >
             <span class="size-1.5 shrink-0 rounded-full bg-emerald-500" />
             <span>:{entries()[0]?.port}</span>

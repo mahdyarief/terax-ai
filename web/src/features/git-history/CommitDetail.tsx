@@ -73,7 +73,7 @@ export function CommitDetail(props: {
       padding={16}
       point={{ x: props.x, y: props.y }}
       onClose={props.onClose}
-      class="max-h-[min(60vh,var(--kb-popper-content-available-height))] w-[420px] max-w-[calc(100vw-2rem)] gap-0 overflow-hidden rounded-xl p-0 shadow-xl"
+      class="max-h-[min(60vh,var(--kb-popper-content-available-height))] w-[420px] max-w-[calc(100vw-2rem)] gap-0 overflow-hidden rounded-lg p-0 shadow-xl"
     >
       <div class="shrink-0 border-b border-border/45 p-3">
         <div class="flex items-start gap-2">

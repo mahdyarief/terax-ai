@@ -302,7 +302,7 @@ function LeafPrompt(props: PromptProps) {
       fallback={
         <button
           type="button"
-          class="text-sm text-muted-foreground hover:text-foreground"
+          class="text-xs text-muted-foreground hover:text-foreground"
           onClick={() => {
             if (isRemoteWorkspace()) {
               void import("@/web/terminal/remoteFileDrop").then((mod) =>

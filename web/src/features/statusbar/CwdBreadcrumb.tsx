@@ -76,7 +76,7 @@ export function CwdBreadcrumb(props: {
                     id={trigger.triggerId}
                     onKeyDown={trigger.onKeyDown}
                     onClick={trigger.toggle}
-                    class="flex items-center rounded-sm px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                    class="flex items-center rounded-md px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
                     <Icon
                       icon={MoreHorizontalIcon}
@@ -197,7 +197,7 @@ function CurrentDirectory(props: {
           id={trigger.triggerId}
           onKeyDown={trigger.onKeyDown}
           onClick={trigger.toggle}
-          class="flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 text-foreground hover:bg-accent"
+          class="flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 text-foreground hover:bg-accent"
         >
           <SegmentLabel segment={props.segment} />
           <Icon

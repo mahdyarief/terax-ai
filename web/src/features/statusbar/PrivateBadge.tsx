@@ -13,7 +13,7 @@ export default function PrivateBadge() {
         <Trigger
           as="span"
           tabindex={0}
-          class="flex shrink-0 cursor-default items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-400"
+          class="flex shrink-0 cursor-default items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-400"
         >
           <Icon icon={IncognitoIcon} size={11} strokeWidth={2} />
           <span>Private terminal</span>

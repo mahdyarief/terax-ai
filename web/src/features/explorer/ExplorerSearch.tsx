@@ -143,7 +143,7 @@ export function ExplorerSearch(props: {
               props.setQuery("");
               input.focus();
             }}
-            class="absolute top-1/2 right-3.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            class="absolute top-1/2 right-3.5 -translate-y-1/2 rounded-md p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             aria-label="Clear search"
           >
             <Icon icon={Cancel01Icon} size={11} strokeWidth={2} />

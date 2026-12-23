@@ -54,7 +54,7 @@ export default function RailSettings(props: {
               </label>
               <button
                 type="button"
-                class="hit-area relative size-7 hover:bg-koma-hover disabled:opacity-25"
+                class="hit-area relative size-7 rounded-md hover:bg-koma-hover disabled:opacity-25"
                 aria-label={`Move ${label} up`}
                 disabled={index() <= 0}
                 onClick={() => move(id, -1)}
@@ -63,7 +63,7 @@ export default function RailSettings(props: {
               </button>
               <button
                 type="button"
-                class="hit-area relative size-7 hover:bg-koma-hover disabled:opacity-25"
+                class="hit-area relative size-7 rounded-md hover:bg-koma-hover disabled:opacity-25"
                 aria-label={`Move ${label} down`}
                 disabled={index() < 0 || index() === order().length - 1}
                 onClick={() => move(id, 1)}

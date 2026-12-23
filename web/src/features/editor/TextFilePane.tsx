@@ -520,7 +520,7 @@ export function TextFilePane(props: TextFileProps) {
                 aria-label={label}
                 title={hint}
                 aria-pressed={mermaidMode() === mode ? "true" : "false"}
-                class="flex h-7 min-w-7 items-center justify-center gap-1.5 rounded px-1.5 text-koma-dim hover:bg-koma-hover hover:text-koma-fg focus-visible:outline-koma-accent aria-pressed:bg-koma-active aria-pressed:text-koma-accent"
+                class="flex h-7 min-w-7 items-center justify-center gap-1.5 rounded-md px-1.5 text-koma-dim hover:bg-koma-hover hover:text-koma-fg focus-visible:outline-koma-accent aria-pressed:bg-koma-active aria-pressed:text-koma-accent"
                 onClick={() => selectMermaidMode(mode)}
               >
                 <Icon icon={icon} size={15} strokeWidth={1.7} aria-hidden="true" />

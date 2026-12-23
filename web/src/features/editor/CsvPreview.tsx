@@ -44,7 +44,7 @@ export function CsvPreview(props: Props) {
             <button
               type="button"
               onClick={() => open()()}
-              class="rounded border border-border px-2 py-1 text-foreground hover:bg-accent"
+              class="rounded-md border border-border px-2 py-1 text-foreground hover:bg-accent"
             >
               {props.editLabel ?? "Edit as text"}
             </button>

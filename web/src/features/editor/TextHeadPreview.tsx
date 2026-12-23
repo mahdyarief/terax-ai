@@ -126,7 +126,7 @@ export function TextHeadPreview(props: Props) {
             type="button"
             onClick={() => open()()}
             title="Loads the whole file; syntax features stay off"
-            class="rounded border border-border bg-background px-2 py-0.5 text-foreground hover:bg-accent"
+            class="rounded-md border border-border bg-background px-2 py-0.5 text-foreground hover:bg-accent"
           >
             Open anyway
           </button>

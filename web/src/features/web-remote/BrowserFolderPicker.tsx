@@ -143,7 +143,7 @@ function Picker(props: { spaceId: string; start?: string }) {
                       load(parent);
                     }
                   }}
-                  class="flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left hover:bg-accent"
+                  class="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-accent"
                 >
                   <Icon icon={ArrowUp01Icon} size={14} strokeWidth={1.75} />
                   <span class="truncate">..</span>
@@ -163,7 +163,7 @@ function Picker(props: { spaceId: string; start?: string }) {
                         setPath(dir.path);
                         load(dir.path);
                       }}
-                      class="flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left hover:bg-accent"
+                      class="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-accent"
                     >
                       <Icon icon={Folder01Icon} size={14} strokeWidth={1.75} />
                       <span class="truncate">{dir.name}</span>
@@ -175,7 +175,7 @@ function Picker(props: { spaceId: string; start?: string }) {
           )}
         </Show>
       </div>
-      <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+      <div class="flex justify-end gap-2">
         <Button variant="outline" onClick={dismiss}>
           Cancel
         </Button>

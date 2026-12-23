@@ -121,7 +121,7 @@ export default function MermaidBuilder(props: {
     return () => host.removeEventListener("keydown", key, true);
   });
   const action =
-    "relative flex h-7 w-7 shrink-0 items-center justify-center rounded text-koma-dim hover:bg-koma-hover hover:text-koma-fg focus-visible:outline-koma-accent aria-pressed:bg-koma-active aria-pressed:text-koma-accent disabled:opacity-50";
+    "relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-koma-dim hover:bg-koma-hover hover:text-koma-fg focus-visible:outline-koma-accent aria-pressed:bg-koma-active aria-pressed:text-koma-accent disabled:opacity-50";
   const Toolbar = () => (
     <div
       role="toolbar"

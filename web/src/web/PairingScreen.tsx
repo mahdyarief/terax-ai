@@ -120,7 +120,7 @@ export function PairingScreen(props: {
             maxlength={CODE_LENGTH}
             placeholder="ABC234"
             aria-invalid={message()?.kind === "failed" ? "true" : undefined}
-            class="h-11 rounded border border-border bg-background px-3 font-mono text-base tracking-widest outline-none focus:border-primary"
+            class="h-7 rounded-md border border-border bg-background px-2.5 font-mono text-base tracking-widest outline-none focus:border-primary"
           />
         </label>
         <label class="flex flex-col gap-1 text-res-xs text-muted-foreground">
@@ -128,7 +128,7 @@ export function PairingScreen(props: {
           <input
             value={deviceName()}
             onInput={(event) => { setDeviceName(event.currentTarget.value); }}
-            class="h-11 rounded border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+            class="h-7 rounded-md border border-border bg-background px-2.5 text-xs pointer-coarse:text-base outline-none focus:border-primary"
           />
         </label>
         <Show when={message()}>
@@ -146,7 +146,7 @@ export function PairingScreen(props: {
         <button
           type="submit"
           disabled={busy() || !isCompletePairingCode(code())}
-          class="h-11 rounded bg-primary text-sm font-medium text-primary-foreground disabled:opacity-50"
+          class="hit-area relative h-7 self-center rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
         >
           {busy() ? "Connecting…" : "Connect"}
         </button>

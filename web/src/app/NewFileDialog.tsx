@@ -92,7 +92,7 @@ export function NewFileDialog(props: {
             {error()}
           </div>
         </Show>
-        <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        <div class="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={props.dismiss}>
             Cancel
           </Button>

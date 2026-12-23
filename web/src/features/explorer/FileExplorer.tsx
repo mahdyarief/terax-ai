@@ -1633,7 +1633,7 @@ function Explorer(props: ExplorerProps) {
       </VirtualList>
       <MenuPopup
         anchor={contextOpen() ? context()?.anchor : undefined}
-        class="[--menu-content-min-width:11rem] rounded-2xl p-1"
+        class="[--menu-content-min-width:11rem] p-1"
         onClose={() => setContextOpen(false)}
         onExit={() => setContext(undefined)}
       >
@@ -1643,7 +1643,6 @@ function Explorer(props: ExplorerProps) {
               const menu = context();
               return menu ? menuActions(menu) : [];
             }}
-            itemClass="rounded-xl px-2.5 py-1.5 text-xs gap-2"
           />
         )}
       </MenuPopup>

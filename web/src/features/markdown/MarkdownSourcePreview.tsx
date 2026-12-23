@@ -203,7 +203,7 @@ export function LiveMarkdownPreview(props: LiveMarkdownPreviewProps) {
                 {(h) => (
                   <button
                     type="button"
-                    class="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                    class="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
                     style={{ "margin-left": `${(h.level - 1) * 8}px` }}
                     onClick={() => {
                       if (h.line !== null) {

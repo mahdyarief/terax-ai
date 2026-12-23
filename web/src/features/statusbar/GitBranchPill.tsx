@@ -9,7 +9,7 @@ import { gitBranchTitle, gitBranchView, newBranchName, switchableBranches } from
 import { Add01Icon, ArrowDown01Icon, ArrowUp01Icon, GitBranchIcon, SourceCodeIcon } from "@hugeicons/core-free-icons";
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 
-const row = "gap-2 rounded-3xl text-xs focus:bg-muted focus:text-foreground";
+const row = "focus:bg-muted focus:text-foreground";
 
 /**
  * The repository's branch in the status bar. Clicking it switches to another
@@ -100,7 +100,7 @@ export function GitBranchPill(props: {
           }
         >
         <DropdownMenu
-          class="w-72 rounded-2xl p-1" side="top"
+          class="w-72 p-1" side="top"
           align="start"
           onOpen={openBranches}
           trigger={({ id, triggerId, open, toggle, onKeyDown }) => (

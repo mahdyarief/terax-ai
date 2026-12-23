@@ -32,7 +32,7 @@ export function SshStatusPill(props: { status?: SshStatus | null; onError?(e: un
             <span class={s().state === "error" || s().state === "disconnected" ? "text-destructive" : ""}>{s().state}</span>
           </button>
           <Show when={open()}>
-            <div role="dialog" aria-label="SSH status" class="absolute bottom-full right-0 z-40 mb-1 w-72 rounded-xl border border-border bg-popover p-3 text-[11px] shadow-md">
+            <div role="dialog" aria-label="SSH status" class="absolute bottom-full right-0 z-40 mb-1 w-72 rounded-lg border border-border bg-popover p-3 text-[11px] shadow-md">
               <div>{s().host} — {s().state}</div>
               <Show when={err()} fallback={<div class="text-muted-foreground">No error.</div>}>
                 {(e) => (

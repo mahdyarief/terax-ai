@@ -96,7 +96,7 @@ function ConnectSshDialog() {
       onDismiss={close}
       class="top-1/3 translate-y-0 overflow-hidden p-0"
     >
-      <div class="flex flex-col overflow-hidden rounded-4xl p-1">
+      <div class="flex flex-col overflow-hidden rounded-lg p-1">
         <CommandInput
           autofocus
           value={query()}
@@ -231,7 +231,7 @@ function FolderPicker(props: { host: string }) {
     <button
       type="button"
       onClick={onClick}
-      class="flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left hover:bg-accent"
+      class="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-accent"
     >
       <Icon icon={icon} size={14} strokeWidth={1.75} />
       <span class="truncate">{label}</span>
@@ -300,7 +300,7 @@ function FolderPicker(props: { host: string }) {
           </div>
         );
       })()}
-      <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+      <div class="flex justify-end gap-2">
         <Button variant="outline" onClick={close}>
           Cancel
         </Button>
@@ -346,7 +346,7 @@ function LogDialog(props: { host: string }) {
       <pre class="max-h-[50vh] select-text overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 font-mono text-[11px] leading-relaxed">
         {text()}
       </pre>
-      <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+      <div class="flex justify-end gap-2">
         <CopyButton
           label="Copy log"
           size="default"
@@ -416,7 +416,7 @@ function AskpassDialog(props: { question: AskpassQuestion }) {
           }}
         />
       </Show>
-      <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+      <div class="flex justify-end gap-2">
         {kind === "secret" ? (
           <>
             <Button variant="ghost" onClick={cancel}>

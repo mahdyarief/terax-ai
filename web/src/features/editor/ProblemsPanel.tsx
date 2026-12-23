@@ -50,7 +50,7 @@ export function ProblemsPanel(props: { onOpenAt: (path: string, line: number) =>
                   <button
                     type="button"
                     onClick={() => props.onOpenAt(group.path, item.line)}
-                    class="flex w-full items-start gap-1.5 rounded px-2 py-1 text-left text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.05] focus-visible:bg-foreground/[0.06] focus-visible:ring-1 focus-visible:ring-primary/40"
+                    class="flex w-full items-start gap-1.5 rounded-md px-2 py-1 text-left text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.05] focus-visible:bg-foreground/[0.06] focus-visible:ring-1 focus-visible:ring-primary/40"
                   >
                     <Icon
                       icon={item.severity === "error" ? CancelCircleIcon : Alert02Icon}

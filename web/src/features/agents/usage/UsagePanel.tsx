@@ -49,7 +49,7 @@ type Action = "read" | "refresh" | "enable" | "disable" | "clear";
 type Range = "day" | "week" | "month" | "custom";
 
 const button =
-  "inline-flex h-7 shrink-0 items-center justify-center border border-koma-border bg-koma-bg px-2 text-xs text-koma-fg transition-colors hover:bg-koma-hover disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-koma-accent";
+  "inline-flex h-7 shrink-0 items-center justify-center rounded-md border border-koma-border bg-koma-bg px-2 text-xs text-koma-fg transition-colors hover:bg-koma-hover disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline focus-visible:outline-1 focus-visible:outline-koma-accent";
 const field =
   "min-w-0 border border-koma-border bg-koma-bg px-1.5 py-1 text-xs text-koma-fg";
 

@@ -128,7 +128,7 @@ export default function DiagramPanel(props: {
           type="button"
           aria-label="New diagram"
           title="New diagram"
-          class="size-7 rounded text-lg hover:bg-koma-hover"
+          class="size-7 rounded-md text-lg hover:bg-koma-hover"
           disabled={!props.root || busy()}
           onClick={() => {
             setCreating(!creating());
@@ -141,7 +141,7 @@ export default function DiagramPanel(props: {
           type="button"
           aria-label="Refresh diagrams"
           title="Refresh diagrams"
-          class="size-7 rounded text-base hover:bg-koma-hover"
+          class="size-7 rounded-md text-base hover:bg-koma-hover"
           disabled={busy()}
           onClick={() => void refresh(props.root, props.workspace)}
         >
@@ -167,7 +167,7 @@ export default function DiagramPanel(props: {
             />
             <button
               type="submit"
-              class="rounded bg-koma-accent px-2 text-koma-bg"
+              class="h-7 rounded-md bg-koma-accent px-2.5 text-xs text-koma-bg"
               disabled={busy()}
             >
               Create

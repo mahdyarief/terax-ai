@@ -201,7 +201,7 @@ export function HtmlPreview(props: Props) {
                   <button
                     type="button"
                     onClick={allowScripts}
-                    class="shrink-0 rounded border border-border bg-background px-2 py-0.5 text-foreground hover:bg-accent"
+                    class="shrink-0 rounded-md border border-border bg-background px-2 py-0.5 text-foreground hover:bg-accent"
                   >
                     Run scripts for this folder
                   </button>
@@ -210,7 +210,7 @@ export function HtmlPreview(props: Props) {
                       type="button"
                       onClick={serveLive}
                       title="Serve the folder at http://localhost and open the page in a preview tab"
-                      class="shrink-0 rounded border border-border bg-background px-2 py-0.5 text-foreground hover:bg-accent"
+                      class="shrink-0 rounded-md border border-border bg-background px-2 py-0.5 text-foreground hover:bg-accent"
                     >
                       Open with Live Server
                     </button>

@@ -1,3 +1,4 @@
+import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { Wifi01Icon, WifiOff01Icon } from "@hugeicons/core-free-icons";
 import { createSignal, onCleanup, Show } from "solid-js";
@@ -110,7 +111,7 @@ export function RemoteAccessPill(props: {
         aria-expanded={open() ? "true" : "false"}
         aria-label={running() ? "Remote access on" : "Remote access off"}
         onClick={togglePopover}
-        class={`flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+        class={`flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium ${
           running()
             ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
             : "text-muted-foreground hover:bg-accent"
@@ -121,7 +122,7 @@ export function RemoteAccessPill(props: {
         {running() && (info()?.viewers ?? 0) > 0 ? ` · ${info()?.viewers}` : ""}
       </button>
       <Show when={open()}>
-        <div role="dialog" aria-label="Remote access" class="absolute right-0 bottom-full z-50 mb-2 max-h-[70vh] w-80 max-w-[calc(100vw-16px)] overflow-y-auto rounded-md border border-border bg-card p-3 shadow-md">
+        <div role="dialog" aria-label="Remote access" class="absolute right-0 bottom-full z-50 mb-2 max-h-[70vh] w-80 max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-border bg-card p-3 shadow-md">
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-medium">Remote access</span>
             <input
@@ -145,22 +146,23 @@ export function RemoteAccessPill(props: {
                 {(info()?.urls ?? []).map((url) => (
                   <li class="flex items-center gap-2">
                     <code class="min-w-0 flex-1 truncate text-xs">{url}</code>
-                    <button type="button" aria-label={`Copy ${url}`} onClick={() => void copyUrl(url)} class="shrink-0 rounded border border-border px-2 py-1 text-[11px] hover:bg-accent">
+                    <Button type="button" variant="outline" aria-label={`Copy ${url}`} onClick={() => void copyUrl(url)}>
                       Copy
-                    </button>
+                    </Button>
                   </li>
                 ))}
               </ul>
-              <button
+              <Button
                 type="button"
+                variant="outline"
                 onClick={() => void startPairing()}
-                class="self-start rounded border border-border px-2 py-1 text-[11px] hover:bg-accent"
+                class="self-start"
               >
                 Pair a device
-              </button>
+              </Button>
               <Show when={pairing()}>
                 {(p) => (
-                  <div class="rounded border border-border/60 bg-muted/30 p-2 text-xs">
+                  <div class="rounded-md border border-border/60 bg-muted/30 p-2 text-xs">
                     <div>Code: <code class="font-medium">{p().info.code}</code></div>
                     <div class="mt-1 break-all text-muted-foreground">{p().info.url}</div>
                     <div class="mt-1 text-muted-foreground">Expires in {pairing()!.info.expiresInSec}s</div>

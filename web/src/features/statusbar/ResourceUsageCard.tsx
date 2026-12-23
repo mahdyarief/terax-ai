@@ -78,7 +78,7 @@ function Meter(props: {
 
 function Stat(props: { label: string; value: string; hint: string }) {
   return (
-    <div class="flex flex-col gap-0.5 rounded-lg bg-muted/60 px-2.5 py-2">
+    <div class="flex flex-col gap-0.5 rounded-md bg-muted/60 px-2.5 py-2">
       <span class="text-[10px] uppercase tracking-wide text-muted-foreground">
         {props.label}
       </span>
@@ -170,7 +170,7 @@ export function StorageSection(props: {
         }
       >
         {(folder) => (
-          <div class="flex items-start gap-2 rounded-lg bg-muted/60 px-2.5 py-2">
+          <div class="flex items-start gap-2 rounded-md bg-muted/60 px-2.5 py-2">
             <Icon
               icon={Folder01Icon}
               size={13}
@@ -337,7 +337,7 @@ export function ResourceUsageView(props: {
         aria-label="Host resources"
         aria-expanded={props.open ? "true" : "false"}
         aria-haspopup="dialog"
-        class="flex shrink-0 cursor-default items-center gap-2 tabular-nums text-muted-foreground"
+        class="flex shrink-0 cursor-default items-center gap-2 rounded-md tabular-nums text-muted-foreground"
         onMouseEnter={() => {
           cancelClose();
           if (!coarse()) setOpen(true);
@@ -396,7 +396,7 @@ export function ResourceUsageView(props: {
             ref={content}
             role="dialog"
             aria-label="Resource usage"
-            class="fixed z-50 w-72 max-w-[calc(100vw-16px)] rounded-xl border border-border bg-popover p-0 text-xs text-popover-foreground shadow-lg"
+            class="fixed z-50 w-72 max-w-[calc(100vw-16px)] rounded-lg border border-border bg-popover p-0 text-xs text-popover-foreground shadow-lg"
             style={{
               top: `${anchor().top}px`,
               right: `${anchor().right}px`,

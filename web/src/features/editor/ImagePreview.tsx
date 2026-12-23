@@ -65,7 +65,7 @@ export function ImagePreview(props: Props) {
             type="button"
             onClick={() => setGrid((v) => !v)}
             aria-pressed={grid() ? "true" : "false"}
-            class={`rounded px-2 py-0.5 ${grid() ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+            class={`rounded-md px-2 py-0.5 ${grid() ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"}`}
             title="Show a grid behind transparent areas"
           >
             Grid

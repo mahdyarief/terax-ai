@@ -192,7 +192,7 @@ export default function ImportGraphPanel(props: ImportGraphPanelProps) {
         <button
           type="button"
           title="Export Mermaid without overwriting"
-          class="rounded px-2 py-0.5 hover:bg-koma-hover disabled:opacity-50"
+          class="rounded-md px-2 py-0.5 hover:bg-koma-hover disabled:opacity-50"
           disabled={!graph() || !props.root || exporting()}
           onClick={() => void exportMmd()}
         >
@@ -202,7 +202,7 @@ export default function ImportGraphPanel(props: ImportGraphPanelProps) {
           type="button"
           aria-label="Refresh import graph"
           title="Refresh import graph"
-          class="size-7 rounded text-base hover:bg-koma-hover"
+          class="size-7 rounded-md text-base hover:bg-koma-hover"
           disabled={busy()}
           onClick={() => void load(props.root)}
         >
