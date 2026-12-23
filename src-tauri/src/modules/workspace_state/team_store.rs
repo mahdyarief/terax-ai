@@ -59,6 +59,9 @@ pub(super) fn set_approval(path: &Path, approval: super::worker_roles::Approval)
     let mut team = load(path)?;
     team.approval = Some(approval);
     let bytes = serde_json::to_vec(&team).map_err(|_| "Invalid team")?;
+    if bytes.len() > 65536 {
+        return Err("Team settings are too large".into());
+    }
     crate::modules::fs::file::write_atomic(path, &bytes)
         .map_err(|_| "Cannot save team settings")?;
     Ok(team)
@@ -115,6 +118,36 @@ mod tests {
             assert_eq!(load(&path).unwrap().approval, Some(Approval::Always));
         }
         assert_eq!(load(&path).unwrap().revision, 3);
+    }
+
+    #[test]
+    fn set_approval_refuses_a_file_over_the_size_limit_and_leaves_it_readable() {
+        use super::super::worker_roles::{Approval, Skill};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.json");
+        let mut team = Team {
+            mcp: true,
+            skills: (0..4)
+                .map(|i| Skill { id: format!("s{i}"), text: String::new() })
+                .collect(),
+            ..Team::default()
+        };
+        let base = serde_json::to_vec(&team).unwrap().len();
+        let mut remaining = 65536usize.saturating_sub(base);
+        for skill in &mut team.skills {
+            let take = remaining.min(16384);
+            skill.text = "x".repeat(take);
+            remaining -= take;
+        }
+        assert_eq!(remaining, 0);
+        let bytes = serde_json::to_vec(&team).unwrap();
+        assert_eq!(bytes.len(), 65536);
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(load(&path).is_ok(), "the old file stays readable");
+        let error = set_approval(&path, Approval::Always).unwrap_err();
+        assert_eq!(error, "Team settings are too large");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "the old file is left");
+        assert!(load(&path).is_ok());
     }
 
     #[test]

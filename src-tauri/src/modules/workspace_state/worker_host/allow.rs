@@ -55,7 +55,8 @@ impl CallerProof {
 #[derive(Clone)]
 pub(super) struct Allowance {
     pub(super) id: u64,
-    /// Provider and fingerprint of its resolved command, args, env and adapter.
+    /// Provider and encoded (provider key, model) fingerprint of each allowed
+    /// proposal's command.
     pub(super) providers: Vec<(String, String)>,
     pub(super) team_revision: u32,
     pub(super) root: String,
@@ -67,6 +68,23 @@ pub(super) struct Allowance {
     pub(super) caller: CallerProof,
     pub(super) session: String,
     pub(super) rights: Permissions,
+}
+
+const MODEL_SEP: char = '\u{1}';
+
+fn encode_allowed(key: &str, model: Option<&str>) -> String {
+    format!("{key}{MODEL_SEP}{}", model.unwrap_or_default())
+}
+
+fn decode_key(value: &str) -> &str {
+    value.split_once(MODEL_SEP).map_or(value, |(key, _)| key)
+}
+
+pub(super) fn decode_model(value: &str) -> Option<&str> {
+    match value.split_once(MODEL_SEP) {
+        Some((_, model)) if !model.is_empty() => Some(model),
+        _ => None,
+    }
 }
 
 impl Allowance {
@@ -123,7 +141,7 @@ impl Allowance {
         }
         for (provider, known) in &self.providers {
             match provider_key(settings, provider) {
-                Ok(key) if key == *known => {}
+                Ok(key) if key == decode_key(known) => {}
                 _ => return Err("provider_command".into()),
             }
         }
@@ -146,9 +164,16 @@ impl Allowance {
         }
         Ok(())
     }
-    pub(super) fn admits(&self, provider: &str) -> Result<(), &'static str> {
+    pub(super) fn admits(&self, provider: &str, model: Option<&str>) -> Result<(), &'static str> {
         if !self.providers.iter().any(|(p, _)| p == provider) {
             return Err("provider");
+        }
+        if !self
+            .providers
+            .iter()
+            .any(|(p, known)| p == provider && decode_model(known) == model)
+        {
+            return Err("model");
         }
         if self.used >= self.total {
             return Err("total");
@@ -158,6 +183,16 @@ impl Allowance {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+pub(super) fn allows_model_entry(
+    settings: &Settings,
+    provider: &str,
+    model: Option<&str>,
+) -> Result<(String, String), String> {
+    let key = provider_key(settings, provider)?;
+    Ok((provider.to_owned(), encode_allowed(&key, model)))
 }
 
 /// Checks the commands the person saw against the resolved ones now. Any
@@ -178,8 +213,13 @@ pub(super) fn allow_providers(
             return Err("stale_context".into());
         }
         let key = provider_key(settings, &member.provider)?;
-        if !providers.iter().any(|(p, _)| p == &member.provider) {
-            providers.push((member.provider.clone(), key));
+        if !providers.iter().any(|(p, known)| {
+            p == &member.provider && decode_model(known) == member.model.as_deref()
+        }) {
+            providers.push((
+                member.provider.clone(),
+                encode_allowed(&key, member.model.as_deref()),
+            ));
         }
     }
     Ok(providers)
@@ -198,7 +238,8 @@ pub(super) fn may_set_approval(manage: bool, permissions: Permissions) -> bool {
 }
 
 /// A worker this coordinator started itself (host authority), still healthy
-/// and not taken over. A worker a person started or took over is not ours.
+/// and never taken over by a person. A worker a person started or took over
+/// is not ours, also after it was returned.
 pub(super) fn own_worker(
     run: &Live,
     pty: u32,
@@ -211,6 +252,7 @@ pub(super) fn own_worker(
         && run.epoch == epoch
         && run.owner_session == host_session
         && !run.manual
+        && !run.taken_over
         && !run.hidden
 }
 
@@ -226,25 +268,42 @@ pub(super) fn auto_stop(
     approval == Approval::Always && own_worker(run, pty, space, epoch, host_session)
 }
 
-/// The 3-worker limit of a Space and activation, counted from live runs.
+/// The 3-worker limit of a Space and activation, counted from live runs. A
+/// finished or taken-over worker that is still open holds its slot until it
+/// exits or is stopped.
 pub(super) fn at_capacity(live: &HashMap<String, Live>, space: &str, epoch: u64) -> bool {
     let running = live
         .values()
-        .filter(|r| {
-            r.space == space
-                && r.epoch == epoch
-                && !r.hidden
-                && !r.manual
-                && !r.complete
-        })
+        .filter(|r| r.space == space && r.epoch == epoch)
         .count();
     running >= crate::modules::agent_tasks::MAX_ACTIVE_WORKERS_PER_SPACE
 }
 
-pub(super) fn limit_reached() -> Value {
+/// Whether a finished worker of this coordinator holds a slot, so that waiting
+/// alone can never free one.
+pub(super) fn finished_own(
+    live: &HashMap<String, Live>,
+    pty: u32,
+    space: &str,
+    epoch: u64,
+    host_session: &str,
+) -> bool {
+    live.values().any(|run| {
+        own_worker(run, pty, space, epoch, host_session)
+            && (run.report.is_some() || run.complete)
+    })
+}
+
+pub(super) fn limit_reached(finished_own: bool) -> Value {
+    let advice = if finished_own {
+        "Three workers are already open, and at least one has finished. \
+         Run `terax agent stop --tab <name>` to end a finished worker, then try again."
+    } else {
+        "Three workers are already running. Run `terax agent wait` and try again."
+    };
     json!({
         "status": "limit_reached",
-        "advice": "Three workers are already running. Run `terax agent wait` and try again.",
+        "advice": advice,
     })
 }
 

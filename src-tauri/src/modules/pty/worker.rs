@@ -149,31 +149,53 @@ pub(crate) fn spawn_worker(
         }
     }
     drop(pending);
-    if let Ok((_, ended)) = &spawned {
-        notify_on_exit(app.clone(), ended.clone());
-    }
     spawned
 }
 
-/// Wakes the workers topic once a worker's process is really gone, so an
-/// ended coordinator offers Resume without a reload.
-fn notify_on_exit(app: AppHandle, ended: Ended) {
+/// After a stop, the process may ignore the hangup for a while. Wait for its
+/// end on a short-lived thread and wake the topic once; a worker that ends on
+/// its own already wakes the topic through its waiter's reap.
+const STOP_END_LIMIT: Duration = Duration::from_secs(5);
+
+fn watch_ended(ended: Ended, wake: impl FnOnce() + Send + 'static) {
+    watch_ended_limited(ended, STOP_END_LIMIT, wake);
+}
+
+fn watch_ended_limited(
+    ended: Ended,
+    limit: Duration,
+    wake: impl FnOnce() + Send + 'static,
+) {
+    if ended.now() {
+        wake();
+        return;
+    }
     let _ = std::thread::Builder::new()
-        .name("terax-worker-exit".into())
+        .name("terax-worker-wait".into())
         .spawn(move || {
-            while !ended.now() {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            if let Some(state) = app.try_state::<PtyState>() {
-                state.notify_invalidated();
-            }
+            let _ = ended.wait(limit);
+            wake();
         });
 }
 
-pub(crate) fn stop(state: &PtyState, id: u32) -> Result<(), String> {
+pub(crate) fn stop(app: &AppHandle, state: &PtyState, id: u32) -> Result<(), String> {
+    let wake_app = app.clone();
+    stop_with(state, id, move || {
+        if let Some(state) = wake_app.try_state::<PtyState>() {
+            state.notify_invalidated();
+        }
+    })
+}
+
+fn stop_with(
+    state: &PtyState,
+    id: u32,
+    wake: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
     let session = state.take(id).ok_or("worker exited")?;
+    let ended = Ended { exited: session.exited.clone(), pid: session.shell_pid };
     super::reap(id, session, "worker-stop");
-    state.notify_invalidated();
+    watch_ended(ended, wake);
     Ok(())
 }
 
@@ -356,6 +378,120 @@ mod tests {
         assert!(command_for(&agent, Path::new("relative/root"), None, None).is_err());
         let missing = root.join("terax-koma-ui-worker-root-does-not-exist");
         assert!(command_for(&agent, &missing, None, None).is_err());
+    }
+
+    #[test]
+    fn watch_ended_wakes_once_at_the_end_or_at_the_limit() {
+        use std::sync::atomic::AtomicUsize;
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let exited = Arc::new(AtomicBool::new(false));
+        let ended = Ended { exited: exited.clone(), pid: i32::MAX as u32 };
+        let count = wakes.clone();
+        watch_ended(ended, move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(wakes.load(Ordering::SeqCst), 0, "a running worker waits");
+        exited.store(true, Ordering::Release);
+        for _ in 0..100 {
+            if wakes.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "one wake when the process ended");
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "never twice");
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        let never = Ended { exited: Arc::new(AtomicBool::new(false)), pid: i32::MAX as u32 };
+        watch_ended_limited(never, Duration::from_millis(30), move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "one wake when the limit is over");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_threads() -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .map(|tasks| {
+                tasks
+                    .flatten()
+                    .filter(|task| {
+                        std::fs::read_to_string(task.path().join("comm"))
+                            .map(|name| name.trim() == "terax-worker-wait")
+                            .unwrap_or(false)
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_running_worker_has_no_watcher_and_stop_wakes_the_topic_when_it_ends_late() {
+        use crate::modules::pty::agent_detect::AgentLink;
+        use crate::modules::pty::hub::Hub;
+        use crate::modules::pty::session::{spawn_with, Host};
+        use crate::modules::pty::PresentationClass;
+        use portable_pty::{CommandBuilder, PtySize};
+        use std::sync::atomic::AtomicUsize;
+
+        let hub = Hub::new();
+        let host = Host {
+            id: 7,
+            owner: Arc::from("main"),
+            hub,
+            class: PresentationClass::Hidden,
+            signal: Arc::new(|_| {}),
+            agent_exited: Arc::new(|_| {}),
+            notify: Arc::new(|_| {}),
+            cwd: Arc::new(|_| false),
+            local_host: None,
+            pane_id: Some(1),
+            link: AgentLink::new(),
+            close_agent: None,
+            commit_open: None,
+            reap: Box::new(|| {}),
+            colors: None,
+            #[cfg(feature = "native-vt")]
+            native: None,
+        };
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", "trap '' HUP; sleep 0.4; exit 0"]);
+        let session = spawn_with(host, PtySize::default(), || Ok(command)).unwrap();
+        let before = wait_threads();
+        let state = Arc::new(PtyState::default());
+        state.sessions.write().unwrap().insert(7, session);
+        assert_eq!(
+            wait_threads(),
+            before,
+            "a running worker starts no exit watcher thread"
+        );
+        let mut invalidation = state.subscribe_invalidation();
+        let _ = *invalidation.borrow_and_update();
+        let wake_state = state.clone();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = wakes.clone();
+        stop_with(&state, 7, move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            wake_state.notify_invalidated();
+        })
+        .unwrap();
+        let base = *invalidation.borrow_and_update();
+        for _ in 0..400 {
+            if wakes.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "woken once after the process ends");
+        assert!(
+            *invalidation.borrow_and_update() != base,
+            "stop wakes the topic when the process ends late"
+        );
     }
 
     #[test]

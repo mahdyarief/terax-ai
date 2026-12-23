@@ -75,12 +75,21 @@ pub(super) struct Past {
     pub(super) role: Option<String>,
     /// Who approved the worker: host authority or a person.
     pub(super) owner_session: String,
+    /// A person took this worker over; it never counts as the coordinator's
+    /// own again, also after it was returned.
+    pub(super) taken_over: bool,
     /// Still running without a report: its process must not be ended.
     busy: bool,
     talk: Talk,
 }
 
 impl Past {
+    /// The coordinator's own worker for a stop or follow-up; a worker a person
+    /// started or took over never is, also after it was returned.
+    pub(super) fn own_for(&self, host_session: &str) -> bool {
+        self.owner_session == host_session && !self.taken_over
+    }
+
     /// None for a worker that a person controls or that left its Space.
     pub(super) fn of(run_id: &str, run: &Live) -> Option<Self> {
         (!run.manual && !run.hidden).then(|| Self {
@@ -94,6 +103,7 @@ impl Past {
             model: run.model.clone(),
             role: run.role.clone(),
             owner_session: run.owner_session.clone(),
+            taken_over: run.taken_over,
             busy: run.report.is_none() && !run.complete,
             talk: run.talk.clone(),
         })
