@@ -82,6 +82,7 @@ fn command_for(
 /// commits the staged model; a failed spawn leaves no session registered.
 pub(crate) fn spawn_worker(
     app: &AppHandle,
+    window: &str,
     tab_id: u32,
     pane_id: u32,
     root: &Path,
@@ -103,7 +104,7 @@ pub(crate) fn spawn_worker(
         .try_state::<PtyState>()
         .ok_or("PTY state is unavailable")?;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-    let owner: Arc<str> = Arc::from("main");
+    let owner: Arc<str> = Arc::from(window);
     let live_app = app.clone();
     let live_owner = owner.clone();
     state.begin_open(id, owner.clone(), || {
@@ -147,7 +148,25 @@ pub(crate) fn spawn_worker(
         }
     }
     drop(pending);
+    if let Ok((_, ended)) = &spawned {
+        notify_on_exit(app.clone(), ended.clone());
+    }
     spawned
+}
+
+/// Wakes the workers topic once a worker's process is really gone, so an
+/// ended coordinator offers Resume without a reload.
+fn notify_on_exit(app: AppHandle, ended: Ended) {
+    let _ = std::thread::Builder::new()
+        .name("terax-worker-exit".into())
+        .spawn(move || {
+            while !ended.now() {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if let Some(state) = app.try_state::<PtyState>() {
+                state.notify_invalidated();
+            }
+        });
 }
 
 pub(crate) fn stop(state: &PtyState, id: u32) -> Result<(), String> {

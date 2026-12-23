@@ -681,7 +681,7 @@ pub(crate) async fn dispatch(
     let req: Request = serde_json::from_value(input).map_err(|_| "invalid_request")?;
     fs::blocking(move || {
         // The first login capture can take seconds: do it before any lock.
-        if matches!(&req.action, Action::Reserve { .. } | Action::Approve { .. }) {
+        if captures_login_path(&req.action) {
             crate::modules::lsp::login_path();
         }
         let result = execute(&app, &caller, &req);
@@ -690,6 +690,13 @@ pub(crate) async fn dispatch(
         result
     })
     .await
+}
+
+fn captures_login_path(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Reserve { .. } | Action::Approve { .. } | Action::StartCoordinator { .. }
+    )
 }
 
 fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, String> {
@@ -953,8 +960,10 @@ fn execute_inner(
                     let registry = app.state::<workspace::WorkspaceRegistry>();
                     let ptys = app.state::<PtyState>();
                     let stream = app.state::<StateStream>();
-                    let spawn = |tab: u32, leaf: u32, root: &std::path::Path, launch: &crate::modules::agent_adapters::Launch| {
-                        crate::modules::pty::worker::spawn_worker(app, tab, leaf, root, launch)
+                    let spawn = |window: &str, tab: u32, leaf: u32, root: &std::path::Path, launch: &crate::modules::agent_adapters::Launch| {
+                        crate::modules::pty::worker::spawn_worker(
+                            app, window, tab, leaf, root, launch,
+                        )
                     };
                     let record_target = |target: &Target| ptys.record_workspace_target(target.clone());
                     let rollback = |pty: u32, target: Option<&Target>| {
@@ -1582,6 +1591,7 @@ fn execute_inner(
                             .map_err(failure)?;
                         let spawn = crate::modules::pty::worker::spawn_worker(
                             app,
+                            meta.terminal_window(),
                             staged.tab,
                             staged.leaf,
                             &staged.root,
@@ -2785,6 +2795,25 @@ pub(super) mod tests {
         // The file belongs to its report: the next report replaces both.
         workers.live.get_mut("r").unwrap().set_report("more", None);
         assert!(workers.snapshot(&host_view(&scope))["runs"][0].get("artifact").is_none());
+    }
+
+    #[test]
+    fn the_login_path_is_captured_before_the_lock_for_coordinator_starts() {
+        let parse = |action: Value| {
+            serde_json::from_value::<Request>(json!({
+                "spaceId":"s","activationEpoch":1,"bootId":"b","action":action
+            }))
+            .unwrap()
+            .action
+        };
+        for action in [
+            json!({"kind":"reserve","requestId":"r","members":[]}),
+            json!({"kind":"approve","requestId":"r","approvalId":"a","members":[]}),
+            json!({"kind":"startCoordinator","requestId":"r","provider":"claude","command":"claude","resume":false}),
+        ] {
+            assert!(captures_login_path(&parse(action.clone())), "{action}");
+        }
+        assert!(!captures_login_path(&parse(json!({"kind":"list"}))));
     }
 
     #[test]

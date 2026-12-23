@@ -351,6 +351,36 @@ mod tests {
     }
 
     #[test]
+    fn the_process_end_moves_the_revision() {
+        use crate::modules::pty::worker::Ended;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace.json");
+        let mut model = Workspace::new();
+        let a = space(&mut model, "A");
+        toggle(&mut model, &a, true);
+        let mut host = Workers::default();
+        let mut c = delegation::tests::coordinator(1, true, 2);
+        c.talk = crate::modules::workspace_state::worker_host::continuation::Talk::new(
+            "",
+            Ended::fake(false),
+        );
+        host.coordinators.insert(a.clone(), c);
+        let first = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        let mut c = delegation::tests::coordinator(1, true, 2);
+        c.talk = crate::modules::workspace_state::worker_host::continuation::Talk::new(
+            "",
+            Ended::fake(true),
+        );
+        host.coordinators.insert(a.clone(), c);
+        let second = sync_path(&mut host, &model, &a, &workspace).unwrap();
+        assert_eq!(
+            second["revision"].as_u64().unwrap(),
+            first["revision"].as_u64().unwrap() + 1,
+            "the ended process must move the topic revision"
+        );
+    }
+
+    #[test]
     fn approval_and_allowance_state_move_the_revision() {
         use super::super::super::worker_roles::{Approval, CoordinatorSettings, Team};
         use super::super::super::team_store;

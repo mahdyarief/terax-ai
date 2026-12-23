@@ -88,13 +88,20 @@ impl Coordinator {
     ) -> bool {
         self.eligible(meta, team, self.attached(app, model, meta))
     }
-    fn attached(&self, app: &AppHandle, model: &Workspace, meta: &SpaceMeta) -> bool {
+    pub(super) fn attached_to(
+        &self,
+        model: &Workspace,
+        meta: &SpaceMeta,
+        owner: Option<&str>,
+    ) -> bool {
         terminal_leaf(model, self.tab, self.pane)
             .is_some_and(|(t, m)| !t.private && m.id == meta.id && m.env.is_local())
-            && app
-                .state::<PtyState>()
-                .pane_target(self.pane, Some(self.pty))
-                .is_some_and(|t| t.owner.as_ref() == meta.terminal_window())
+            && owner == Some(meta.terminal_window())
+    }
+    fn attached(&self, app: &AppHandle, model: &Workspace, meta: &SpaceMeta) -> bool {
+        let target = app.state::<PtyState>().pane_target(self.pane, Some(self.pty));
+        let owner = target.as_ref().map(|t| t.owner.as_ref());
+        self.attached_to(model, meta, owner)
     }
     /// Follow the bound tab and drop what has expired.
     pub(super) fn refresh(&mut self, app: &AppHandle, model: &Workspace, view: &HostView) {
@@ -149,6 +156,7 @@ impl Coordinator {
             self.started_at,
             self.paste.is_some(),
             self.talk.has_session(),
+            self.talk.ended(),
             self.allow.as_ref().map(|a| a.listed()),
         )
     }

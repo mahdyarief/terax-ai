@@ -88,7 +88,11 @@ pub(super) fn prepare_launch(
     if agent.command != command {
         return Err("stale_context".into());
     }
-    let model = team.coordinator.as_ref().and_then(|c| c.model.as_deref());
+    let model = team
+        .coordinator
+        .as_ref()
+        .filter(|c| c.provider.is_none() || c.provider.as_deref() == Some(provider))
+        .and_then(|c| c.model.as_deref());
     if let Some(model) = model {
         team.check_model(provider, Some(model))?;
     }
@@ -119,7 +123,7 @@ pub(super) fn resume_id<'a>(
 }
 
 pub(super) type SpawnFn<'a> =
-    &'a dyn Fn(u32, u32, &Path, &Launch) -> Result<(u32, Ended), String>;
+    &'a dyn Fn(&str, u32, u32, &Path, &Launch) -> Result<(u32, Ended), String>;
 pub(super) type RecordFn<'a> = &'a dyn Fn(&Target) -> Result<(), String>;
 pub(super) type RollbackFn<'a> = &'a dyn Fn(u32, Option<&Target>);
 pub(super) type PresentFn<'a> = &'a dyn Fn(u32, u32) -> bool;
@@ -201,7 +205,8 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
             .get(ctx.space_id)
             .ok_or("stale_context")?;
         let present = (ctx.deps.pane_present)(old.pane, old.pty);
-        if !(old.talk.ended() || !present) {
+        let ended = resume_ended(old, present);
+        if !ended {
             return Err("stale_context".into());
         }
         let id = resume_id(old, &ctx.state.model, ctx.root, ctx.provider)
@@ -250,7 +255,8 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
     let tab_id = staged.tab;
     let leaf_id = staged.leaf;
     let root_path = staged.root.clone();
-    let (pty, ended) = (ctx.deps.spawn)(tab_id, leaf_id, &root_path, &launch)?;
+    let (pty, ended) =
+        (ctx.deps.spawn)(ctx.meta.terminal_window(), tab_id, leaf_id, &root_path, &launch)?;
     let target = match super::super::worker_tabs::bind(&mut staged, ctx.space_id, pty).and_then(
         |target| {
             (ctx.deps.record_target)(&target)?;
@@ -271,9 +277,18 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
         (ctx.deps.rollback)(pty, Some(&target));
         return Err(error);
     }
-    if team.coordinator.as_ref().and_then(|c| c.provider.as_deref()) != Some(ctx.provider) {
+    let saved_provider = team
+        .coordinator
+        .as_ref()
+        .and_then(|c| c.provider.as_deref())
+        .map(str::to_owned);
+    if saved_provider.as_deref() != Some(ctx.provider) {
         let mut updated = team.clone();
         let mut coordinator = updated.coordinator.clone().unwrap_or_default();
+        // The saved model belongs to the saved provider; drop it on a change.
+        if saved_provider.is_some() {
+            coordinator.model = None;
+        }
         coordinator.provider = Some(ctx.provider.to_owned());
         updated.coordinator = Some(coordinator);
         match team_store::save(ctx.team_path, updated) {
@@ -414,8 +429,18 @@ pub(super) struct StateCtx<'a> {
     pub pane_present: &'a dyn Fn(u32, u32) -> bool,
 }
 
-fn resumable(ctx: &StateCtx<'_>, running: bool) -> bool {
-    if running {
+/// A process Terax started ends only when its waiter reaped it; a hand-bound
+/// one has no waiter, so its terminal being gone is the end.
+fn resume_ended(c: &Coordinator, present: bool) -> bool {
+    if c.by_hand {
+        !present
+    } else {
+        c.talk.ended()
+    }
+}
+
+fn resumable(ctx: &StateCtx<'_>, ended: bool) -> bool {
+    if !ended {
         return false;
     }
     let c = ctx.coordinator;
@@ -434,7 +459,8 @@ fn resumable(ctx: &StateCtx<'_>, running: bool) -> bool {
 pub(super) fn state(ctx: &StateCtx<'_>) -> Value {
     let c = ctx.coordinator;
     let present = (ctx.pane_present)(c.pane, c.pty);
-    let running = !c.talk.ended() && present;
+    let ended = resume_ended(c, present);
+    let running = !ended;
     let tab_ok = terminal_leaf(ctx.model, c.tab, c.pane)
         .is_some_and(|(t, m)| !t.private && m.id == ctx.meta.id);
     let can_stop = !c.by_hand
@@ -443,10 +469,10 @@ pub(super) fn state(ctx: &StateCtx<'_>) -> Value {
         && ctx.permissions.allows(Permission::Stop)
         && tab_ok
         && present;
-    let can_resume = !running
+    let can_resume = ended
         && ctx.manage
         && ctx.permissions.allows(Permission::Approve)
-        && resumable(ctx, running);
+        && resumable(ctx, ended);
     let mut value = json!({
         "state": if running {"running"} else {"ended"},
         "tabId": c.tab,
@@ -732,6 +758,22 @@ mod tests {
         }
     }
 
+    impl Rig {
+        /// Makes provider claude a real path named claude, so resume argv works.
+        fn use_claude_program(&mut self) {
+            let program = self._dir.path().join(if cfg!(windows) { "claude.exe" } else { "claude" });
+            std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+            let command = format!("'{}'", program.display());
+            let mut settings = Settings::default();
+            let patch = json!({"cliAgents": {"stored": {"overrides": {
+                "claude": {"command": command}
+            }}}});
+            settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+            self.settings = settings;
+            self.command = command;
+        }
+    }
+
     fn ok_record(_: &Target) -> Result<(), String> {
         Ok(())
     }
@@ -740,8 +782,8 @@ mod tests {
         true
     }
 
-    fn fake_spawn(counter: Arc<AtomicUsize>) -> impl Fn(u32, u32, &Path, &Launch) -> Result<(u32, Ended), String> {
-        move |_, _, _, _| {
+    fn fake_spawn(counter: Arc<AtomicUsize>) -> impl Fn(&str, u32, u32, &Path, &Launch) -> Result<(u32, Ended), String> {
+        move |_, _, _, _, _| {
             let pty = 40 + counter.fetch_add(1, Ordering::SeqCst) as u32;
             Ok((pty, Ended::fake(false)))
         }
@@ -1001,7 +1043,7 @@ mod tests {
     #[test]
     fn a_failed_spawn_leaves_the_model_as_it_was() {
         let mut rig = rig();
-        let spawn = |_: u32, _: u32, _: &Path, _: &Launch| Err("spawn failed".to_string());
+        let spawn = |_: &str, _: u32, _: u32, _: &Path, _: &Launch| Err("spawn failed".to_string());
         let deps = Deps {
             spawn: &spawn,
             record_target: &ok_record,
@@ -1304,6 +1346,10 @@ mod tests {
                 })
             })
             .unwrap();
+        // A Terax-started coordinator ends when its old process really ended.
+        let root = rig.root.to_str().unwrap().to_owned();
+        rig.host.coordinators.get_mut(&rig.space).unwrap().talk =
+            continuation::Talk::new(&root, crate::modules::pty::worker::Ended::fake(true));
         let model = rig.model();
         let team = rig.team();
         let ended = state(&StateCtx {
@@ -1477,6 +1523,217 @@ mod tests {
         ended.live = true;
         assert!(ended.eligible(&rig.meta, &team, true));
       }
+
+    #[test]
+    fn a_start_in_a_space_with_its_own_window_is_live_and_refuses_a_second_start() {
+        let mut rig = rig();
+        let view = format!("space-{}", rig.space);
+        rig.meta.view = Some(view.clone());
+        rig.service
+            .with_session(|s| {
+                let space = s
+                    .model
+                    .spaces_mut()
+                    .iter_mut()
+                    .find(|sp| sp.meta.id == rig.space)
+                    .unwrap();
+                space.meta.view = Some(view.clone());
+                Ok(())
+            })
+            .unwrap();
+        let windows = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = {
+            let windows = windows.clone();
+            move |window: &str, _: u32, _: u32, _: &Path, _: &Launch| {
+                windows.lock().unwrap().push(window.to_owned());
+                Ok((40, Ended::fake(false)))
+            }
+        };
+        let deps = || Deps {
+            spawn: &record,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig.run("r1", "claude", &rig.command.clone(), false, deps()).unwrap();
+        let got = windows.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0], view);
+        drop(got);
+        let model = rig.model();
+        let coordinator = &rig.host.coordinators[&rig.space];
+        assert!(coordinator.attached_to(&model, &rig.meta, Some(&view)));
+        assert!(!coordinator.attached_to(&model, &rig.meta, Some("main")));
+        assert_eq!(
+            rig.run("r2", "claude", &rig.command.clone(), false, deps()).unwrap_err(),
+            "coordinator_running"
+        );
+        assert_eq!(windows.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn resume_waits_for_the_old_process_to_end() {
+        use crate::modules::pty::worker::Ended;
+        let mut rig = rig();
+        rig.use_claude_program();
+        let root = rig.root.to_str().unwrap().to_owned();
+        let mut old = coordinator("claude", &root, false, 9);
+        old.talk = continuation::Talk::new(&root, Ended::fake(false));
+        old.talk.seen("s-1");
+        rig.host.coordinators.insert(rig.space.clone(), old);
+        let model = rig.model();
+        let meta = rig.meta.clone();
+        let settings = rig.settings.clone();
+        let space = rig.space.clone();
+        let shown_root = root.clone();
+        let shown = move |host: &Workers, present: bool| {
+            let present = move |_: u32, _: u32| present;
+            state(&StateCtx {
+                coordinator: &host.coordinators[&space],
+                model: &model,
+                meta: &meta,
+                root: &shown_root,
+                settings: &settings,
+                manage: true,
+                permissions: full(),
+                pane_present: &present,
+            })
+        };
+        assert_eq!(shown(&rig.host, false)["state"], "running");
+        assert_eq!(shown(&rig.host, false)["canResume"], false);
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = || Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| false,
+            authorized: &all_authorized,
+        };
+        assert_eq!(
+            rig.run("resume", "claude", &rig.command.clone(), true, deps()).unwrap_err(),
+            "stale_context"
+        );
+        assert_eq!(spawned.load(Ordering::SeqCst), 0, "the old agent still runs");
+
+        rig.host.coordinators.get_mut(&rig.space).unwrap().talk = {
+            let mut talk = continuation::Talk::new(&root, Ended::fake(true));
+            talk.seen("s-1");
+            talk
+        };
+        assert_eq!(shown(&rig.host, false)["state"], "ended");
+        assert_eq!(shown(&rig.host, false)["canResume"], true);
+        rig.run("resume", "claude", &rig.command.clone(), true, deps()).unwrap();
+        assert_eq!(spawned.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_hand_bound_coordinator_resumes_after_its_terminal_is_gone() {
+        use crate::modules::pty::worker::Ended;
+        let mut rig = rig();
+        rig.use_claude_program();
+        let root = rig.root.to_str().unwrap().to_owned();
+        let mut old = coordinator("claude", &root, false, 9);
+        old.by_hand = true;
+        old.talk = continuation::Talk::new(&root, Ended::fake(false));
+        old.talk.seen("s-1");
+        rig.host.coordinators.insert(rig.space.clone(), old);
+        let model = rig.model();
+        let shown = state(&StateCtx {
+            coordinator: &rig.host.coordinators[&rig.space],
+            model: &model,
+            meta: &rig.meta,
+            root: &root,
+            settings: &rig.settings,
+            manage: true,
+            permissions: full(),
+            pane_present: &|_, _| false,
+        });
+        assert_eq!(shown["canResume"], true);
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawn = fake_spawn(spawned.clone());
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| false,
+            authorized: &all_authorized,
+        };
+        rig.run("resume", "claude", &rig.command.clone(), true, deps).unwrap();
+        assert_eq!(spawned.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn another_agent_starts_without_the_saved_model_and_same_agent_keeps_it() {
+        let mut rig = rig();
+        let launches = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = {
+            let launches = launches.clone();
+            move |_: &str, _: u32, _: u32, _: &Path, launch: &Launch| {
+                launches.lock().unwrap().push(launch.clone());
+                Ok((40, Ended::fake(false)))
+            }
+        };
+        let deps = || Deps {
+            spawn: &record,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        let mut team = rig.team();
+        team.coordinator = Some(CoordinatorSettings {
+            provider: Some("claude".into()),
+            model: Some("gpt-5".into()),
+            instructions: None,
+        });
+        team_store::save(&rig.team_path, team).unwrap();
+        rig.run("first", "claude", &rig.command.clone(), false, deps()).unwrap();
+        rig.host.coordinators.get_mut(&rig.space).unwrap().live = false;
+        rig.run("second", "codex", &rig.command.clone(), false, deps()).unwrap();
+        let launches = launches.lock().unwrap();
+        assert!(
+            !launches[1].argv.iter().any(|arg| arg == "gpt-5"),
+            "codex must not get claude's model: {:?}",
+            launches[1].argv
+        );
+        drop(launches);
+        let saved = rig.team().coordinator.unwrap();
+        assert_eq!(saved.provider.as_deref(), Some("codex"));
+        assert_eq!(saved.model, None, "the model belonged to claude");
+    }
+
+    #[test]
+    fn the_same_agent_keeps_its_saved_model() {
+        let mut rig = rig();
+        let launches = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = {
+            let launches = launches.clone();
+            move |_: &str, _: u32, _: u32, _: &Path, launch: &Launch| {
+                launches.lock().unwrap().push(launch.clone());
+                Ok((40, Ended::fake(false)))
+            }
+        };
+        let deps = || Deps {
+            spawn: &record,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        let mut team = rig.team();
+        team.coordinator = Some(CoordinatorSettings {
+            provider: Some("claude".into()),
+            model: Some("gpt-5".into()),
+            instructions: None,
+        });
+        team_store::save(&rig.team_path, team).unwrap();
+        rig.run("first", "claude", &rig.command.clone(), false, deps()).unwrap();
+        let launches = launches.lock().unwrap();
+        assert!(launches[0].argv.iter().any(|arg| arg == "gpt-5"));
+        assert_eq!(rig.team().coordinator.unwrap().model.as_deref(), Some("gpt-5"));
+    }
 
     #[test]
     fn resume_refuses_lost_or_foreign_sessions() {
