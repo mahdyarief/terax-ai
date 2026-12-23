@@ -2564,7 +2564,7 @@ export function App(props: {
     );
   };
   const shell = () => (
-    <div class="relative flex h-screen flex-col overflow-hidden bg-frame text-foreground">
+    <div class="relative flex h-dvh flex-col overflow-hidden bg-frame text-foreground">
       <Show when={!zen()}>
         <Header
           onToggleSidebar={() =>

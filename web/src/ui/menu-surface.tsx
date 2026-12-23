@@ -422,7 +422,7 @@ function MenuPanel(props: {
         style={{
           "min-width": `min(var(--menu-content-min-width, ${props.closeSubmenu ? (props.context ? 8 : 9) : 12}rem), calc(100vw - 8px))`,
           "max-height":
-            "min(var(--menu-available-height, calc(100vh - 8px)), var(--menu-content-max-height, 100vh))",
+            "min(var(--menu-available-height, calc(100dvh - 8px)), var(--menu-content-max-height, 100dvh))",
         }}
         data-menu-panel=""
         data-slot={
