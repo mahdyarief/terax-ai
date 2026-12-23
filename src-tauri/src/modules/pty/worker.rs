@@ -2,7 +2,8 @@
 //!
 //! The host has already validated the workspace root, profile, approval and
 //! reserved tab ids. This module only starts the agent process directly (no
-//! shell, no key injection, no hosted fallback, no automatic resume).
+//! shell, no hosted fallback, no automatic resume); an automatic brief is
+//! typed into the terminal later, not here.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -247,6 +248,7 @@ mod tests {
             argv: argv.iter().map(|a| a.to_string()).collect(),
             env: vec![],
             manual: false,
+            auto: false,
         }
     }
 

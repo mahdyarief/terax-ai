@@ -327,7 +327,7 @@ fn custom_agents_and_changes_round_trip_through_the_file() {
 
     let claude = settings.agent_launch("claude", "ssh:box").unwrap();
     assert_eq!(claude.command, "~/bin/claude");
-    assert_eq!((claude.brief, claude.model_flag), (AgentBrief::Manual, None));
+    assert_eq!((claude.brief, claude.model_flag), (AgentBrief::Manual { auto: false }, None));
     assert_eq!(settings.agent_launch("claude", "local").unwrap().command, "claude");
     let custom = settings.agent_launch("commandcode", "local").unwrap();
     assert_eq!(custom.model_flag.as_deref(), Some("--model"));
@@ -362,4 +362,102 @@ fn malformed_agents_are_refused_on_save_and_dropped_from_the_file() {
     assert_eq!(stored.custom.len(), 1);
     assert_eq!(stored.order, ["ok"]);
     assert_eq!(settings.cli_agents.builtins, builtin_agents());
+}
+
+#[test]
+fn automatic_manual_brief_round_trips_and_a_missing_auto_is_by_hand() {
+    let automatic: AgentBrief = serde_json::from_value(json!({"kind": "manual", "auto": true})).unwrap();
+    assert_eq!(automatic, AgentBrief::Manual { auto: true });
+    assert_eq!(to_value(&automatic).unwrap(), json!({"kind": "manual", "auto": true}));
+    let by_hand: AgentBrief = serde_json::from_value(json!({"kind": "manual"})).unwrap();
+    assert_eq!(by_hand, AgentBrief::Manual { auto: false });
+    assert_eq!(to_value(&by_hand).unwrap(), json!({"kind": "manual"}));
+
+    let stored = json!({
+        "overrides": {"claude": {"brief": {"kind": "manual", "auto": true}}},
+        "custom": [{"id": "mine", "label": "Mine", "command": "mine",
+            "brief": {"kind": "manual", "auto": true}}]
+    });
+    let mut settings = Settings::default();
+    save_agents(&mut settings, json!({"stored": stored})).unwrap();
+    let raw = object(to_value(&settings).unwrap());
+    assert_eq!(
+        raw["cliAgents"]["stored"]["overrides"]["claude"]["brief"],
+        json!({"kind": "manual", "auto": true})
+    );
+    assert_eq!(
+        raw["cliAgents"]["stored"]["custom"][0]["brief"],
+        json!({"kind": "manual", "auto": true})
+    );
+    assert_eq!(Settings::from_store(raw), settings);
+}
+
+#[test]
+fn freebuff_stays_by_hand_with_its_other_fields() {
+    let override_value = json!({
+        "label": "Freebuff", "command": "freebuff --x",
+        "brief": {"kind": "manual", "auto": true}
+    });
+    let mut settings = Settings::default();
+    save_agents(&mut settings, json!({"stored": {"overrides": {"freebuff": override_value}}}))
+        .unwrap();
+    let stored = to_value(&settings).unwrap()["cliAgents"]["stored"]["overrides"]["freebuff"]
+        .clone();
+    assert_eq!(
+        stored["brief"],
+        json!({"kind": "manual"}),
+        "freebuff is never automatic"
+    );
+    assert_eq!(stored["label"], json!("Freebuff"));
+    assert_eq!(stored["command"], json!("freebuff --x"));
+    let launch = settings.agent_launch("freebuff", "local").unwrap();
+    assert_eq!((launch.brief, launch.command), (AgentBrief::Manual { auto: false }, "freebuff --x".into()));
+
+    let loaded = Settings::from_store(object(json!({"cliAgents": {
+        "stored": {"overrides": {"freebuff": override_value}}
+    }})));
+    let stored = to_value(&loaded).unwrap()["cliAgents"]["stored"]["overrides"]["freebuff"].clone();
+    assert_eq!(stored["brief"], json!({"kind": "manual"}));
+    assert_eq!(stored["label"], json!("Freebuff"));
+    assert_eq!(stored["command"], json!("freebuff --x"));
+}
+
+#[test]
+fn pi_and_grok_take_the_brief_as_the_last_argument_but_stored_overrides_win() {
+    let builtins = builtin_agents();
+    for id in ["pi", "grok"] {
+        let agent = builtins.iter().find(|agent| agent.id == id).unwrap();
+        assert_eq!(agent.brief, AgentBrief::Argument, "{id}");
+        assert_eq!(agent.model_flag.as_deref(), Some("--model"), "{id}");
+    }
+
+    let mut settings = Settings::default();
+    save_agents(&mut settings, json!({"stored": {"overrides": {
+        "pi": {"command": "my-pi --fast", "brief": {"kind": "manual", "auto": true}}
+    }}}))
+    .unwrap();
+    let pi = settings.agent_launch("pi", "local").unwrap();
+    assert_eq!(pi.command, "my-pi --fast");
+    assert_eq!(pi.brief, AgentBrief::Manual { auto: true });
+    let grok = settings.agent_launch("grok", "local").unwrap();
+    assert_eq!((grok.command.as_str(), grok.brief), ("grok", AgentBrief::Argument));
+}
+
+#[test]
+fn custom_agents_without_a_brief_stay_by_hand() {
+    let mut settings = Settings::default();
+    save_agents(&mut settings, json!({"stored": {"custom": [
+        {"id": "mine", "label": "Mine", "command": "mine"},
+        {"id": "automatic", "label": "Automatic", "command": "auto",
+            "brief": {"kind": "manual", "auto": true}}
+    ]}}))
+    .unwrap();
+    assert_eq!(
+        settings.agent_launch("mine", "local").unwrap().brief,
+        AgentBrief::Manual { auto: false }
+    );
+    assert_eq!(
+        settings.agent_launch("automatic", "local").unwrap().brief,
+        AgentBrief::Manual { auto: true }
+    );
 }

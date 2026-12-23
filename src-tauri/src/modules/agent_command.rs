@@ -254,7 +254,7 @@ mod tests {
         assert_eq!(agent.brief, AgentBrief::Flag { flag: "--prompt-interactive".into() });
         assert_eq!(agent.model_flag.as_deref(), Some("--model"));
         let agent = resolve(&Settings::default(), "freebuff", "local").unwrap();
-        assert_eq!((agent.brief, agent.model_flag), (AgentBrief::Manual, None));
+        assert_eq!((agent.brief, agent.model_flag), (AgentBrief::Manual { auto: false }, None));
     }
 
     #[test]

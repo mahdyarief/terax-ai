@@ -21,8 +21,16 @@ pub enum AgentBrief {
     Argument,
     /// This flag, then the text.
     Flag { flag: String },
-    /// The person pastes it.
-    Manual,
+    /// The person pastes it; with `auto` Terax types it in instead.
+    Manual {
+        #[serde(default, skip_serializing_if = "is_false")]
+        #[specta(optional)]
+        auto: bool,
+    },
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -43,18 +51,20 @@ fn builtin(id: &str, command: &str, brief: AgentBrief, model_flag: Option<&str>)
     }
 }
 
-/// Options checked against each CLI's `--help`; unchecked ones stay manual.
+/// Options checked against each CLI's `--help` or its documentation (`pi` and
+/// `grok` use `--model` per docs.pi.dev and grok-build's cli.rs); unchecked
+/// ones stay manual.
 pub fn builtin_agents() -> Vec<BuiltinAgent> {
-    use AgentBrief::{Argument, Manual};
-    let flag = |flag: &str| AgentBrief::Flag { flag: flag.into() };
+    use AgentBrief::{Argument, Flag};
+    let flag = |flag: &str| Flag { flag: flag.into() };
     vec![
         builtin("claude", "claude", Argument, Some("--model")),
         builtin("codex", "codex", Argument, Some("--model")),
         builtin("antigravity", "agy", flag("--prompt-interactive"), Some("--model")),
-        builtin("pi", "pi", Manual, None),
+        builtin("pi", "pi", Argument, Some("--model")),
         builtin("opencode", "opencode", flag("--prompt"), None),
-        builtin("grok", "grok", Manual, None),
-        builtin("freebuff", "freebuff", Manual, None),
+        builtin("grok", "grok", Argument, Some("--model")),
+        builtin("freebuff", "freebuff", manual(), None),
     ]
 }
 
@@ -113,7 +123,7 @@ fn agent_icon() -> String {
     "agent".into()
 }
 fn manual() -> AgentBrief {
-    AgentBrief::Manual
+    AgentBrief::Manual { auto: false }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -230,6 +240,11 @@ impl StoredAgents {
         agent.command = agent.command.map(|c| valid_command(&c)).transpose()?;
         valid_options(agent.brief.as_ref(), agent.model_flag.iter().flatten().next())?;
         agent.workspace_commands = valid_workspaces(agent.workspace_commands)?;
+        if id == "freebuff" {
+            if let Some(AgentBrief::Manual { auto }) = agent.brief.as_mut() {
+                *auto = false;
+            }
+        }
         self.overrides.insert(id, agent);
         Ok(())
     }

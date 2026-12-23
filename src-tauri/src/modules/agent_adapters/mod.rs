@@ -3,7 +3,8 @@
 //! Pure argv construction: nothing here spawns a process and no step goes
 //! through a shell. Program, arguments and environment come only from the
 //! owner's settings; a request adds the model and the brief, each as its own
-//! argument. There is no terminal key injection.
+//! argument. An automatic brief is typed into the terminal later, never put
+//! in argv; this module itself only builds the launch.
 
 use std::fmt;
 use std::path::Path;
@@ -54,6 +55,8 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
     /// The person pastes the brief; it is not in `argv`.
     pub manual: bool,
+    /// Terax may type the brief into the terminal instead of the person pasting it.
+    pub auto: bool,
 }
 
 pub fn launch(
@@ -62,8 +65,10 @@ pub fn launch(
     brief: &str,
 ) -> Result<Launch, AdapterError> {
     check_model(&agent, model)?;
-    let manual = agent.brief == AgentBrief::Manual;
+    let manual = matches!(agent.brief, AgentBrief::Manual { .. });
     validate_brief(brief, manual)?;
+    let auto = matches!(agent.brief, AgentBrief::Manual { auto: true })
+        && !never_auto(&agent.program);
     let mut argv = vec![agent.program];
     argv.extend(agent.args);
     if let (Some(flag), Some(model)) = (agent.model_flag, model) {
@@ -72,14 +77,28 @@ pub fn launch(
     match agent.brief {
         AgentBrief::Argument => argv.push(brief.to_string()),
         AgentBrief::Flag { flag } => argv.extend([flag, brief.to_string()]),
-        AgentBrief::Manual => {}
+        AgentBrief::Manual { .. } => {}
     }
     Ok(Launch {
         command: agent.command,
         argv,
         env: agent.env,
         manual,
+        auto,
     })
+}
+
+/// Freebuff blocks input from other programs, and a shell would run the task
+/// as commands, so neither is ever typed into by Terax.
+fn never_auto(program: &str) -> bool {
+    const NEVER: [&str; 9] = [
+        "freebuff", "sh", "bash", "dash", "zsh", "fish", "pwsh", "powershell", "cmd",
+    ];
+    Path::new(program)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::to_lowercase)
+        .is_some_and(|stem| NEVER.contains(&stem.as_str()))
 }
 
 pub fn check_model(agent: &ResolvedAgent, model: Option<&str>) -> Result<(), AdapterError> {
@@ -195,9 +214,79 @@ mod tests {
 
     #[test]
     fn manual_brief_never_reaches_argv() {
-        let made = launch(agent(AgentBrief::Manual, None), None, "- a list").unwrap();
+        let made = launch(agent(AgentBrief::Manual { auto: false }, None), None, "- a list").unwrap();
         assert!(made.manual);
+        assert!(!made.auto);
         assert_eq!(made.argv, ["/opt/agent", "--auto", "two words"]);
+    }
+
+    #[test]
+    fn automatic_brief_changes_the_digest_but_never_reaches_argv() {
+        let automatic = launch(agent(AgentBrief::Manual { auto: true }, None), None, "do it").unwrap();
+        assert!(automatic.manual, "manual stays true for both");
+        assert!(automatic.auto);
+        assert_eq!(automatic.argv, ["/opt/agent", "--auto", "two words"]);
+        let by_hand = launch(agent(AgentBrief::Manual { auto: false }, None), None, "do it").unwrap();
+        assert!(by_hand.manual);
+        assert!(!by_hand.auto);
+        assert_ne!(
+            serde_json::to_value(&automatic).unwrap(),
+            serde_json::to_value(&by_hand).unwrap(),
+            "auto is part of the approval digest"
+        );
+    }
+
+    #[test]
+    fn a_shell_or_freebuff_is_never_automatic() {
+        for program in [
+            "freebuff", "/usr/bin/freebuff", "/opt/FreeBuff", "freebuff.exe", "sh", "/bin/sh",
+            "bash", "/bin/bash", "dash", "zsh", "fish", "pwsh", "powershell", "cmd", "cmd.exe",
+        ] {
+            let mut custom = agent(AgentBrief::Manual { auto: true }, None);
+            custom.program = program.into();
+            made_check(program, launch(custom, None, "do it").unwrap());
+        }
+        fn made_check(program: &str, made: Launch) {
+            assert!(made.manual, "{program}");
+            assert!(!made.auto, "{program}");
+            assert!(
+                !made.argv.iter().any(|arg| arg == "do it"),
+                "{program} must not get the brief"
+            );
+            assert_eq!(made.argv[0], program);
+        }
+        let mut normal = agent(AgentBrief::Manual { auto: true }, None);
+        normal.program = "/opt/agent".into();
+        assert!(launch(normal, None, "do it").unwrap().auto);
+    }
+
+    #[test]
+    fn pi_and_grok_get_the_text_as_the_last_argument() {
+        let resolve = |id: &str| {
+            crate::modules::agent_command::resolve(
+                &terax_state::settings::Settings::default(),
+                id,
+                "local",
+            )
+            .unwrap()
+        };
+        for id in ["pi", "grok"] {
+            let text = "@notes.md\nfirst line\nsecond line";
+            let made = launch(resolve(id), Some("model-x"), text).unwrap();
+            assert_eq!(made.argv.last().map(String::as_str), Some(text), "{id}");
+            assert_eq!(
+                &made.argv[made.argv.len() - 3..],
+                ["--model", "model-x", text],
+                "{id}"
+            );
+            assert!(!made.manual && !made.auto, "{id}");
+            // A leading dash is refused for every Argument agent, pi and grok included.
+            assert_eq!(
+                launch(resolve(id), None, "- dangerous"),
+                Err(AdapterError::InvalidBrief),
+                "{id}"
+            );
+        }
     }
 
     #[test]

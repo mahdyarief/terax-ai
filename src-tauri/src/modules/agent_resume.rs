@@ -214,7 +214,7 @@ mod tests {
             assert_eq!(continue_args(id, &agent(program, args), "s-1"), None, "{program} {args:?}");
         }
         assert_eq!(continue_args("claude", &agent("claude", &[]), "--last"), None);
-        let manual = ResolvedAgent { brief: AgentBrief::Manual, ..agent("claude", &[]) };
+        let manual = ResolvedAgent { brief: AgentBrief::Manual { auto: false }, ..agent("claude", &[]) };
         assert_eq!(continue_args("claude", &manual, "s-1"), None);
     }
 

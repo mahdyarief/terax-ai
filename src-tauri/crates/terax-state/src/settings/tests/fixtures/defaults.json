@@ -72,9 +72,9 @@
         "id": "pi",
         "command": "pi",
         "brief": {
-          "kind": "manual"
+          "kind": "argument"
         },
-        "modelFlag": null
+        "modelFlag": "--model"
       },
       {
         "id": "opencode",
@@ -89,9 +89,9 @@
         "id": "grok",
         "command": "grok",
         "brief": {
-          "kind": "manual"
+          "kind": "argument"
         },
-        "modelFlag": null
+        "modelFlag": "--model"
       },
       {
         "id": "freebuff",

@@ -367,13 +367,25 @@ export type Agent = Agent_Serialize | Agent_Deserialize;
 export type AgentAcknowledgement = { kind: "activity"; ptyIds: number[] } | { kind: "read-history" } | { kind: "clear-history" };
 
 /**  How an agent is given its first task. */
-export type AgentBrief =
+export type AgentBrief = AgentBrief_Serialize | AgentBrief_Deserialize;
+
+/**  How an agent is given its first task. */
+export type AgentBrief_Deserialize =
 /**  The last argument. */
 { kind: "argument" } |
 /**  This flag, then the text. */
 { kind: "flag"; flag: string } |
-/**  The person pastes it. */
-{ kind: "manual" };
+/**  The person pastes it; with `auto` Terax types it in instead. */
+{ kind: "manual"; auto?: boolean };
+
+/**  How an agent is given its first task. */
+export type AgentBrief_Serialize =
+/**  The last argument. */
+{ kind: "argument" } |
+/**  This flag, then the text. */
+{ kind: "flag"; flag: string } |
+/**  The person pastes it; with `auto` Terax types it in instead. */
+{ kind: "manual"; auto?: boolean };
 
 export type AgentEntity = AgentEntity_Serialize | AgentEntity_Deserialize;
 
@@ -444,7 +456,7 @@ export type AgentOverride_Deserialize = {
 	label?: string | null,
 	command?: string | null,
 	enabled?: boolean | null,
-	brief?: AgentBrief | null,
+	brief?: AgentBrief_Deserialize | null,
 	/**  Absent follows the built-in; null means the CLI has no model option. */
 	modelFlag?: string | null,
 	workspaceCommands?: { [key in string]: string },
@@ -455,7 +467,7 @@ export type AgentOverride_Serialize = {
 	label?: string,
 	command?: string,
 	enabled?: boolean,
-	brief?: AgentBrief,
+	brief?: AgentBrief_Serialize,
 	/**  Absent follows the built-in; null means the CLI has no model option. */
 	modelFlag?: string,
 	workspaceCommands?: { [key in string]: string },
@@ -678,14 +690,14 @@ export type BuiltinAgent = BuiltinAgent_Serialize | BuiltinAgent_Deserialize;
 export type BuiltinAgent_Deserialize = {
 	id: string,
 	command: string,
-	brief: AgentBrief,
+	brief: AgentBrief_Deserialize,
 	modelFlag?: string | null,
 };
 
 export type BuiltinAgent_Serialize = {
 	id: string,
 	command: string,
-	brief: AgentBrief,
+	brief: AgentBrief_Serialize,
 	modelFlag: string | null,
 };
 
@@ -982,7 +994,7 @@ export type CustomAgent_Deserialize = {
 	enabled?: boolean,
 	integration?: string | null,
 	icon?: string,
-	brief?: AgentBrief,
+	brief?: AgentBrief_Deserialize,
 	modelFlag?: string | null,
 	workspaceCommands?: { [key in string]: string },
 };
@@ -994,7 +1006,7 @@ export type CustomAgent_Serialize = {
 	enabled: boolean,
 	integration: string | null,
 	icon: string,
-	brief: AgentBrief,
+	brief: AgentBrief_Serialize,
 	modelFlag: string | null,
 	workspaceCommands?: { [key in string]: string },
 };

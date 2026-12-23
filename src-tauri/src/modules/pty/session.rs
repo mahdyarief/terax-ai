@@ -130,6 +130,9 @@ pub struct Session {
     /// Feeds the per-session writer thread, which keeps input ordered and off
     /// every async worker.
     input: mpsc::Sender<InputMessage>,
+    /// Set once a person types in this terminal; Terax's own queued paste and
+    /// Enter are cancelled by it before they are written.
+    touched: watch::Sender<bool>,
     pub master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     output: Arc<OutputQueue>,
     /// What the reader answers colour queries from.
@@ -395,6 +398,42 @@ impl Session {
             })
     }
 
+    #[cfg(feature = "native-vt")]
+    pub(super) fn native_mode(&self, mode: u16) -> Result<bool, String> {
+        let native = self
+            .native
+            .as_ref()
+            .ok_or("PTY uses the webview terminal")?;
+        native.run("mode", |model| {
+            model
+                .terminal
+                .mode(mode, false)
+                .map_err(NativeFailure::fault)
+        })
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub(super) fn typed(&self) -> bool {
+        *self.touched.borrow()
+    }
+
+    #[cfg(feature = "native-vt")]
+    pub(super) fn queue_native_blocking(
+        &self,
+        input: super::native_input::NativeInput,
+    ) -> Result<(), String> {
+        if self.typed() {
+            return Err("typed".into());
+        }
+        self.input
+            .blocking_send(InputMessage {
+                payload: InputPayload::Native(input),
+                cancel: Some(self.touched.subscribe()),
+                done: None,
+            })
+            .map_err(|_| "PTY input is closed".into())
+    }
+
     pub(super) async fn queue_write(
         &self,
         bytes: Vec<u8>,
@@ -408,6 +447,9 @@ impl Session {
         payload: InputPayload,
         mut cancel: Option<watch::Receiver<bool>>,
     ) -> Result<(), String> {
+        if cancel.is_none() && !is_focus_report(&payload) {
+            self.touched.send_replace(true);
+        }
         let reserve = self.input.reserve();
         let permit = if let Some(token) = &mut cancel {
             tokio::select! {
@@ -428,6 +470,18 @@ impl Session {
         result
             .await
             .map_err(|_| "PTY input is closed".to_string())?
+    }
+}
+
+fn is_focus_report(payload: &InputPayload) -> bool {
+    match payload {
+        InputPayload::Bytes(bytes) => {
+            bytes.as_slice() == b"\x1b[I" || bytes.as_slice() == b"\x1b[O"
+        }
+        #[cfg(feature = "native-vt")]
+        InputPayload::Native(super::native_input::NativeInput::Focus { .. }) => true,
+        #[cfg(feature = "native-vt")]
+        InputPayload::Native(_) => false,
     }
 }
 
@@ -929,6 +983,7 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
         })
     });
     let (input, mut input_rx) = mpsc::channel::<InputMessage>(INPUT_QUEUE);
+    let (touched, _) = watch::channel(false);
     let color_state = Arc::new(ColorState::new(colors));
 
     hub.submit(Command::Register {
@@ -965,6 +1020,7 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
         owner,
         killer,
         input: input.clone(),
+        touched,
         master: Arc::new(Mutex::new(Some(master))),
         output: output.clone(),
         colors: color_state.clone(),
