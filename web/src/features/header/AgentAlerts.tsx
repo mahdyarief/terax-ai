@@ -11,7 +11,14 @@ import {
 import { displayAgent } from "@/features/agents";
 import { createSignal, For, onSettled, Show } from "solid-js";
 
-const agents = ["claude", "codex", "gemini", "pi"] as const;
+const agents = [
+  "claude",
+  "codex",
+  "gemini",
+  "antigravity",
+  "pi",
+  "opencode",
+] as const;
 
 export function AgentAlerts() {
   const [open, setOpen] = createSignal(false);

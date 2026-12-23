@@ -53,7 +53,8 @@ fn no_command_embeds_a_path_or_interpolated_input() {
         for windows in [false, true] {
             for event in agent.events {
                 let group = hook_group(agent, event, windows);
-                let command = group["hooks"][0]["command"].as_str().unwrap();
+                let hook = if agent.style == Style::Antigravity { &group } else { &group["hooks"][0] };
+                let command = hook["command"].as_str().unwrap();
                 assert!(command.contains("TERAX_CLI"), "{command}");
                 assert!(
                     command
@@ -664,6 +665,48 @@ fn pi_plan_install_and_uninstall_round_trip_on_disk() {
     );
     apply_plan(&plan_at("pi", Action::Uninstall, &path, existing, false).unwrap()).unwrap();
     assert!(!path.exists());
+}
+
+#[test]
+fn the_opencode_plugin_installs_both_parts_and_leaves_foreign_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("terax-notifications").join(OPENCODE_TUI_FILE);
+    let server = path.with_file_name(OPENCODE_SERVER_FILE);
+    let plan = |action| {
+        plan_at("opencode", action, &path, read_existing(&path).unwrap(), false)
+    };
+    apply_plan(&plan(Action::Install).unwrap()).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), OPENCODE_TUI);
+    assert_eq!(std::fs::read_to_string(&server).unwrap(), OPENCODE_SERVER);
+    assert!(OPENCODE_TUI.contains(OPENCODE_FAMILY) && OPENCODE_SERVER.contains(OPENCODE_FAMILY));
+    assert!(!plan(Action::Install).unwrap().changed);
+    // A missing server part alone is repaired.
+    std::fs::remove_file(&server).unwrap();
+    apply_plan(&plan(Action::Install).unwrap()).unwrap();
+    assert!(server.exists());
+    apply_plan(&plan(Action::Uninstall).unwrap()).unwrap();
+    assert!(!path.exists() && !server.exists());
+    std::fs::write(&server, "export default mine;").unwrap();
+    assert!(plan(Action::Install).is_err());
+    assert!(!plan(Action::Uninstall).unwrap().changed);
+}
+
+#[test]
+fn antigravity_hooks_are_a_named_set_beside_the_owners_own() {
+    let spec = find("antigravity").unwrap();
+    let path = Path::new("/x/hooks.json");
+    let mine = r#"{"mine":{"Stop":[{"command":"./mine.sh"}]}}"#;
+    let after = json_after(spec, Some(mine), Action::Install, false, path).unwrap().unwrap();
+    let value: Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(value["mine"]["Stop"][0]["command"], "./mine.sh");
+    for event in ["SessionStart", "PreInvocation", "Stop"] {
+        let command = value["terax"][event][0]["command"].as_str().unwrap();
+        assert!(command.contains(&format!("hook antigravity {event}")), "{command}");
+    }
+    let again = json_after(spec, Some(&after), Action::Install, false, path).unwrap().unwrap();
+    assert_eq!(again, after);
+    let removed = json_after(spec, Some(&after), Action::Uninstall, false, path).unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&removed).unwrap(), serde_json::from_str::<Value>(mine).unwrap());
 }
 
 #[test]
