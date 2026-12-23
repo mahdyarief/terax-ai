@@ -77,6 +77,7 @@ fn timing() -> Timing {
         ready_reads: 3,
         ready_limit: Duration::from_millis(1000),
         proof_limit: Duration::from_millis(1000),
+        queue_limit: Duration::from_secs(5),
     }
 }
 
@@ -151,9 +152,11 @@ const TEXT: &str = "hello task";
 fn block_writer(session: &Arc<Session>) {
     let session = session.clone();
     std::thread::spawn(move || {
-        let _ = session.queue_native_blocking(NativeInput::Paste {
-            text: "a".repeat(1_000_000),
-        });
+        let _ = session.queue_native_blocking(
+            NativeInput::Paste { text: "a".repeat(1_000_000) },
+            || true,
+            Duration::from_secs(5),
+        );
     });
     thread::sleep(Duration::from_millis(60));
 }
@@ -428,6 +431,84 @@ fn still_false_in_the_middle_stops_with_no_enter() {
     wait_log(&spawned.log, "^[[201~");
     thread::sleep(Duration::from_millis(100));
     assert!(!log_text(&spawned.log).contains("^M"));
+    stop(&spawned);
+}
+
+#[test]
+fn a_task_shown_as_a_paste_label_does_not_hide_a_question() {
+    for (text, question) in [
+        ("fix the login page", "Login required, press Enter"),
+        ("fix trust checks", "Do you trust this folder?"),
+    ] {
+        let n = 6 + text.len() + 6;
+        let script = format!(
+            "stty raw -echo; printf '\\033[?2004h'; printf READY; \
+             dd bs=1 count={n} of=pf 2>/dev/null; \
+             printf '[Pasted text #1 +8 lines]\\n{question}'; \
+             cat -v pf | tee {{LOG}}; cat -v | tee -a {{LOG}}"
+        );
+        let spawned = spawn_script(&script, 60, 10);
+        wait_screen(&spawned.session, "READY");
+        let rx = run_brief(spawned.session.clone(), text, || true, timing());
+        assert_eq!(result(rx), TypeBrief::Pasted, "{text}");
+        wait_log(&spawned.log, "^[[201~");
+        thread::sleep(Duration::from_millis(100));
+        let log = log_text(&spawned.log);
+        assert!(log.contains("^[[200~"), "{log:?}");
+        assert!(!log.contains("^M"), "no Enter after the question: {log:?}");
+        stop(&spawned);
+    }
+}
+
+#[test]
+fn a_program_that_reads_nothing_ends_the_wait_and_no_enter_follows() {
+    let text: &'static str = Box::leak("a".repeat(16000).into_boxed_str());
+    let spawned = spawn_script(
+        "stty raw -echo; printf '\\033[?2004h'; printf READY; sleep 0.7; cat -v > {LOG}",
+        60,
+        10,
+    );
+    wait_screen(&spawned.session, "READY");
+    let timing = Timing {
+        queue_limit: Duration::from_millis(150),
+        ..timing()
+    };
+    let rx = run_brief(spawned.session.clone(), text, || true, timing);
+    let started = Instant::now();
+    assert_eq!(result(rx), TypeBrief::Pasted);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    thread::sleep(Duration::from_millis(900));
+    let log = log_text(&spawned.log);
+    assert!(log.contains("a"), "the paste arrived after the program read: {log:?}");
+    assert!(!log.contains("^M"), "no Enter after the wait gave up: {log:?}");
+    stop(&spawned);
+}
+
+#[test]
+fn still_false_during_a_blocked_write_stops_the_wait() {
+    let text: &'static str = Box::leak("a".repeat(16000).into_boxed_str());
+    let spawned = spawn_script(
+        "stty raw -echo; printf '\\033[?2004h'; printf READY; sleep 0.7; cat -v > {LOG}",
+        60,
+        10,
+    );
+    wait_screen(&spawned.session, "READY");
+    let still = Arc::new(AtomicBool::new(true));
+    let stop_flag = still.clone();
+    let rx = run_brief(
+        spawned.session.clone(),
+        text,
+        move || still.load(Ordering::SeqCst),
+        Timing {
+            queue_limit: Duration::from_secs(5),
+            ..timing()
+        },
+    );
+    thread::sleep(Duration::from_millis(180));
+    stop_flag.store(false, Ordering::SeqCst);
+    assert_eq!(result(rx), TypeBrief::Stopped);
+    thread::sleep(Duration::from_millis(900));
+    assert!(!log_text(&spawned.log).contains("^M"), "no Enter after the stop");
     stop(&spawned);
 }
 

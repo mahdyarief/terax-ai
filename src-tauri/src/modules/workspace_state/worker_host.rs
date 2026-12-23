@@ -369,7 +369,8 @@ fn coordinator_still(app: &AppHandle, space: &str, pty: u32) -> bool {
 }
 
 /// Types the brief on its own thread and publishes every result; never logs
-/// the text itself.
+/// the text itself. Returns whether the thread started; on failure the caller
+/// keeps the text and drops the typing mark without taking any lock again.
 fn type_brief_in_background(
     app: &AppHandle,
     label: &str,
@@ -378,7 +379,27 @@ fn type_brief_in_background(
     text: String,
     still: impl Fn(&AppHandle) -> bool + Send + 'static,
     store: impl FnOnce(&AppHandle, TypeBrief) + Send + 'static,
-) {
+) -> bool {
+    type_brief_with_spawn(app, label, space, pty, text, still, store, |work| {
+        std::thread::Builder::new()
+            .name("terax-type-brief".into())
+            .spawn(work)
+            .map(|_| ())
+    }, panel_topic::sync)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn type_brief_with_spawn<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    space: &str,
+    pty: u32,
+    text: String,
+    still: impl Fn(&AppHandle<R>) -> bool + Send + 'static,
+    store: impl FnOnce(&AppHandle<R>, TypeBrief) + Send + 'static,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    sync: impl FnOnce(&AppHandle<R>, Option<&str>) + Send + 'static,
+) -> bool {
     let thread_app = app.clone();
     let space = space.to_owned();
     let label = label.to_owned();
@@ -386,33 +407,25 @@ fn type_brief_in_background(
     let thread_label = label.clone();
     let thread_space = space.clone();
     let sync_space = space.clone();
-    let store = Arc::new(Mutex::new(Some(store)));
-    let thread_store = Arc::clone(&store);
-    let spawned = std::thread::Builder::new()
-        .name("terax-type-brief".into())
-        .spawn(move || {
-            let result = match thread_app.state::<PtyState>().session_handle(pty) {
-                Some(session) => session.type_brief(&text, || still(&thread_app)),
-                None => TypeBrief::Stopped,
-            };
-            log::info!(
-                "workers: typed brief target={thread_label} space={thread_space} pty={pty} result={result:?}"
-            );
-            if let Some(store) = thread_store.lock().unwrap().take() {
-                store(&thread_app, result);
-            }
-            panel_topic::sync(&thread_app, Some(&sync_space));
-        });
-    if spawned.is_err() {
+    let work = Box::new(move || {
+        let result = match thread_app.state::<PtyState>().session_handle(pty) {
+            Some(session) => session.type_brief(&text, || still(&thread_app)),
+            None => TypeBrief::Stopped,
+        };
+        log::info!(
+            "workers: typed brief target={thread_label} space={thread_space} pty={pty} result={result:?}"
+        );
+        store(&thread_app, result);
+        sync(&thread_app, Some(&sync_space));
+    });
+    if spawn(work).is_err() {
         log::warn!("workers: typing thread could not start target={label} space={space} pty={pty}");
-        if let Some(store) = store.lock().unwrap().take() {
-            store(app, TypeBrief::Stopped);
-        }
-        panel_topic::sync(app, Some(&space));
+        return false;
     }
+    true
 }
 
-fn type_worker_brief(app: &AppHandle, space: &str, run_id: &str, pty: u32, text: String) {
+fn type_worker_brief(app: &AppHandle, space: &str, run_id: &str, pty: u32, text: String) -> bool {
     let still_space = space.to_owned();
     let still_run = run_id.to_owned();
     let store_space = space.to_owned();
@@ -430,10 +443,10 @@ fn type_worker_brief(app: &AppHandle, space: &str, run_id: &str, pty: u32, text:
                 host.worker_typed(&store_space, &store_run, pty, result);
             };
         },
-    );
+    )
 }
 
-fn type_coordinator_brief(app: &AppHandle, space: &str, pty: u32, text: String) {
+fn type_coordinator_brief(app: &AppHandle, space: &str, pty: u32, text: String) -> bool {
     let still_space = space.to_owned();
     let store_space = space.to_owned();
     type_brief_in_background(
@@ -449,7 +462,7 @@ fn type_coordinator_brief(app: &AppHandle, space: &str, pty: u32, text: String) 
                 host.coordinator_typed(&store_space, pty, result);
             };
         },
-    );
+    )
 }
 
 impl Workers {
@@ -1432,7 +1445,7 @@ fn execute_inner(
                         command,
                         resume: *resume,
                         brief: &|pty, text| {
-                            type_coordinator_brief(app, &req.space_id, pty, text.to_owned());
+                            type_coordinator_brief(app, &req.space_id, pty, text.to_owned())
                         },
                         deps: coordinator::Deps {
                             spawn: &spawn,
@@ -2111,7 +2124,9 @@ fn execute_inner(
                     })();
                     attempt?;
                     if let Some((run_id, pty, text)) = typing {
-                        type_worker_brief(app, &req.space_id, &run_id, pty, text);
+                        if !type_worker_brief(app, &req.space_id, &run_id, pty, text) {
+                            host.worker_typed(&req.space_id, &run_id, pty, TypeBrief::Stopped);
+                        }
                     }
                     claimed = None;
                     super::usage::record_changes(closed);
@@ -3090,6 +3105,77 @@ pub(super) mod tests {
         let sent = row(&workers, assign);
         assert_eq!(sent["status"], "running");
         assert!(sent.get("brief").is_none() && sent.get("pasteState").is_none());
+    }
+
+    #[test]
+    fn a_refused_typing_thread_returns_under_held_lock_and_keeps_text() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let mut host = Workers::default();
+        let worker = Live {
+            pty: 3,
+            paste: Some("worker text".into()),
+            paste_state: Some("typing"),
+            ..live("space")
+        };
+        host.live.insert("r".into(), worker);
+        let mut c = delegation::tests::coordinator(1, true, 2);
+        c.paste = Some("coord text".into());
+        c.paste_state = Some("typing");
+        host.coordinators.insert("space".into(), c);
+
+        let app = mock_builder()
+            .manage(Mutex::new(host))
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let state = app.state::<Mutex<Workers>>();
+        let mut guard = state.lock().unwrap();
+        let store_ran = Arc::new(AtomicBool::new(false));
+        let flag = store_ran.clone();
+        let sync_flag = store_ran.clone();
+        let handle = app.handle().clone();
+        let lock_state = |app: &tauri::AppHandle<tauri::test::MockRuntime>| {
+            let state = app.state::<Mutex<Workers>>();
+            let held = state.lock();
+            held.is_ok()
+        };
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::spawn(move || {
+            let started = type_brief_with_spawn(
+                &handle,
+                "r",
+                "space",
+                3,
+                "worker text".into(),
+                |_| true,
+                move |app, _| {
+                    flag.store(true, Ordering::SeqCst);
+                    lock_state(app);
+                },
+                |_work| Err(std::io::Error::other("refused")),
+                move |app, _| {
+                    sync_flag.store(true, Ordering::SeqCst);
+                    lock_state(app);
+                },
+            );
+            let _ = tx.send(started);
+        });
+        assert!(
+            !rx.recv_timeout(Duration::from_secs(1))
+                .expect("returns while the workers lock is held"),
+            "the thread did not start"
+        );
+        spawned.join().unwrap();
+        assert!(!store_ran.load(Ordering::SeqCst), "no store while the lock is held");
+        guard.worker_typed("space", "r", 3, TypeBrief::Stopped);
+        guard.coordinator_typed("space", 2, TypeBrief::Stopped);
+        assert_eq!(guard.live["r"].paste.as_deref(), Some("worker text"));
+        assert!(guard.live["r"].paste_state.is_none());
+        assert_eq!(guard.coordinators["space"].paste.as_deref(), Some("coord text"));
+        assert!(guard.coordinators["space"].paste_state.is_none());
     }
 
     #[test]

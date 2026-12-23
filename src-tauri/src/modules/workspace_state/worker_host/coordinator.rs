@@ -155,8 +155,9 @@ pub(super) struct Start<'a, 'v> {
     pub provider: &'a str,
     pub command: &'a str,
     pub resume: bool,
-    /// Starts typing the start text when the agent is automatic.
-    pub brief: &'a dyn Fn(u32, &str),
+    /// Starts typing the start text when the agent is automatic. Returns
+    /// whether the typing thread started.
+    pub brief: &'a dyn Fn(u32, &str) -> bool,
     pub deps: Deps<'a>,
 }
 
@@ -334,8 +335,8 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
     ctx.host
         .coordinator_starts
         .insert(request_key, (payload, tab_id));
-    if launch.auto {
-        (ctx.brief)(pty, &text);
+    if launch.auto && !(ctx.brief)(pty, &text) {
+        ctx.host.coordinator_typed(ctx.space_id, pty, TypeBrief::Stopped);
     }
     usage::record_changes(closed);
     ctx.service.changed(ctx.state);
@@ -695,6 +696,7 @@ mod tests {
             let briefs = self.briefs.clone();
             let brief = move |pty: u32, text: &str| {
                 briefs.lock().unwrap().push((pty, text.to_owned()));
+                true
             };
             let host = &mut self.host;
             service.with_session(|state| {

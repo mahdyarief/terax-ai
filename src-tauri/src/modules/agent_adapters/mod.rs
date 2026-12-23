@@ -133,13 +133,24 @@ fn names_freebuff(value: &str) -> bool {
         .any(named)
 }
 
+fn words(value: &str) -> impl Iterator<Item = &str> {
+    value.split_whitespace().chain(std::iter::once(value))
+}
+
 fn never_auto(program: &str, args: &[String]) -> bool {
-    if is_shell(program) || (is_env(program) && args.iter().any(|arg| is_shell(arg))) {
+    if is_shell(program)
+        || (is_env(program) && args.iter().any(|arg| words(arg).any(is_shell)))
+    {
         return true;
     }
     std::iter::once(program)
         .chain(args.iter().map(String::as_str))
-        .any(names_freebuff)
+        .any(|value| {
+            words(value).any(names_freebuff)
+                || value
+                    .split_once('=')
+                    .is_some_and(|(_, after)| words(after).any(names_freebuff))
+        })
 }
 
 pub fn check_model(agent: &ResolvedAgent, model: Option<&str>) -> Result<(), AdapterError> {
@@ -299,6 +310,27 @@ mod tests {
         let mut normal = agent(AgentBrief::Manual { auto: true }, None);
         normal.program = "/opt/agent".into();
         assert!(launch(normal, None, "do it").unwrap().auto);
+    }
+
+    #[test]
+    fn split_env_and_package_options_are_never_automatic() {
+        let refused = [
+            ("env", vec!["-S", "bash -l"]),
+            ("env", vec!["-S", "freebuff"]),
+            ("npx", vec!["--package=freebuff", "x"]),
+        ];
+        for (program, args) in refused {
+            let mut custom = agent(AgentBrief::Manual { auto: true }, None);
+            custom.program = program.into();
+            custom.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let made = launch(custom, None, "do it").unwrap();
+            assert!(made.manual, "{program} {args:?}");
+            assert!(!made.auto, "{program} {args:?}");
+        }
+        let mut ordinary = agent(AgentBrief::Manual { auto: true }, None);
+        ordinary.program = "npx".into();
+        ordinary.args = vec!["some-agent".into(), "--model".into(), "x".into()];
+        assert!(launch(ordinary, None, "do it").unwrap().auto);
     }
 
     #[test]

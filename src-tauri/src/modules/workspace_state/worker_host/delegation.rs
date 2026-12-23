@@ -369,10 +369,13 @@ impl Coordinator {
     /// Remember a request once a worker of its claimed proposal has started.
     /// A closed, refused, expired or edited review matches nothing.
     pub(super) fn claimed_started(&mut self, member: &Member) -> bool {
-        let found = self.proposals.iter().find_map(|(id, p)| {
+        let found = self.proposals.iter_mut().find_map(|(id, p)| {
             let claimed = p.claimed_member.as_ref()?;
             let same = fingerprint(claimed).ok()? == fingerprint(member).ok()?;
-            same.then(|| (id.clone(), p.digest.clone()))
+            same.then(|| {
+                p.claimed_member = None;
+                (id.clone(), p.digest.clone())
+            })
         });
         match found {
             Some((id, digest)) => {
@@ -2330,6 +2333,50 @@ pub(super) mod tests {
             allow::limit_reached(false)["advice"],
             "Three workers are already running. Run `terax agent wait` and try again."
         );
+    }
+
+    #[test]
+    fn two_equal_claims_are_each_remembered_once() {
+        let settings = super::super::super::worker_request::tests::settings("--safe");
+        let team = role_less_team();
+        let mut c = bound(&model_on());
+        let first = json!({"name":"a","provider":"claude","brief":"b","requestId":"r1"});
+        let second = json!({"name":"a","provider":"claude","brief":"b","requestId":"r2"});
+        let id1 = c.propose(&first, &team, &settings).unwrap()["proposalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let id2 = c.propose(&second, &team, &settings).unwrap()["proposalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let claimed = c.claim(&[id1.clone(), id2.clone()], &team, clock()).unwrap();
+        assert!(c.claimed_started(&claimed[0]));
+        assert!(c.claimed_started(&claimed[1]));
+        c.cancel_proposals();
+        for args in [&first, &second] {
+            assert_eq!(c.propose(args, &team, &settings).unwrap()["status"], "claimed");
+        }
+
+        let third = json!({"name":"a","provider":"claude","brief":"b","requestId":"r3"});
+        let fourth = json!({"name":"a","provider":"claude","brief":"b","requestId":"r4"});
+        let id3 = c.propose(&third, &team, &settings).unwrap()["proposalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let id4 = c.propose(&fourth, &team, &settings).unwrap()["proposalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let claimed = c.claim(&[id3, id4], &team, clock()).unwrap();
+        assert!(c.claimed_started(&claimed[0]));
+        c.cancel_proposals();
+        let statuses = [
+            c.propose(&third, &team, &settings).unwrap()["status"].clone(),
+            c.propose(&fourth, &team, &settings).unwrap()["status"].clone(),
+        ];
+        assert!(statuses.contains(&json!("claimed")), "{statuses:?}");
+        assert!(statuses.contains(&json!("pending_review")), "{statuses:?}");
     }
 
     #[test]

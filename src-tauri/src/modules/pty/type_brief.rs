@@ -12,6 +12,7 @@ const POLL: Duration = Duration::from_millis(200);
 const READY_READS: u32 = 3;
 const READY_LIMIT: Duration = Duration::from_secs(30);
 const PROVE_LIMIT: Duration = Duration::from_secs(5);
+const QUEUE_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TypeBrief {
@@ -43,6 +44,7 @@ struct Timing {
     ready_reads: u32,
     ready_limit: Duration,
     proof_limit: Duration,
+    queue_limit: Duration,
 }
 
 #[cfg(feature = "native-vt")]
@@ -51,6 +53,7 @@ const TIMING: Timing = Timing {
     ready_reads: READY_READS,
     ready_limit: READY_LIMIT,
     proof_limit: PROVE_LIMIT,
+    queue_limit: QUEUE_LIMIT,
 };
 
 const PHRASES: [&str; 9] = [
@@ -65,13 +68,27 @@ pub(crate) fn asks(screen: &str) -> bool {
 }
 
 /// After the paste the screen also shows the task, so a phrase in it is not a
-/// question unless it appears more often than in the text and the screen before.
+/// question unless it appears more often than in the screen before. Only the
+/// longest end of the task that is on the screen is discounted once.
 pub(crate) fn asks_after(screen: &str, before: &str, text: &str) -> bool {
     let screen = cleaned(screen).to_lowercase();
-    let earlier = format!("{}{}", cleaned(before).to_lowercase(), cleaned(text).to_lowercase());
+    let before = cleaned(before).to_lowercase();
+    let text = cleaned(text).to_lowercase();
+    let shortest = text.chars().count().min(32);
+    let end = text
+        .char_indices()
+        .map(|(i, _)| &text[i..])
+        .take_while(|end| end.chars().count() >= shortest)
+        .find(|end| screen.contains(*end))
+        .unwrap_or("");
+    let rest = if end.is_empty() {
+        screen.clone()
+    } else {
+        screen.replacen(end, "\n", 1)
+    };
     PHRASES.iter().any(|phrase| {
         let phrase = cleaned(phrase);
-        count(&screen, &phrase) > count(&earlier, &phrase)
+        count(&rest, &phrase) > count(&before, &phrase)
     })
 }
 
@@ -169,15 +186,19 @@ impl Session {
         if asks(&before) {
             return TypeBrief::Question;
         }
-        if self
-            .queue_own_paste_blocking(text.to_owned())
-            .is_err()
-        {
-            return if self.typed() {
-                TypeBrief::Typed
-            } else {
-                TypeBrief::NotReady
-            };
+        match self.queue_own_paste_blocking(text.to_owned(), &still, timing.queue_limit) {
+            super::session::NativeWait::Written => {}
+            super::session::NativeWait::Typed => return TypeBrief::Typed,
+            super::session::NativeWait::Stopped => return TypeBrief::Stopped,
+            super::session::NativeWait::TimedOut if !still() => return TypeBrief::Stopped,
+            super::session::NativeWait::TimedOut => return TypeBrief::Pasted,
+            super::session::NativeWait::Failed => {
+                return if self.typed() {
+                    TypeBrief::Typed
+                } else {
+                    TypeBrief::NotReady
+                };
+            }
         }
 
         let proof_start = std::time::Instant::now();
@@ -234,10 +255,14 @@ impl Session {
             unshifted_codepoint: None,
             fallback: None,
         };
-        match self.queue_native_blocking(enter) {
-            Ok(()) => TypeBrief::Sent,
-            Err(_) if !still() => TypeBrief::Stopped,
-            Err(_) => TypeBrief::Pasted,
+        match self.queue_native_blocking(enter, &still, timing.queue_limit) {
+            super::session::NativeWait::Written => TypeBrief::Sent,
+            super::session::NativeWait::Stopped => TypeBrief::Stopped,
+            super::session::NativeWait::TimedOut if !still() => TypeBrief::Stopped,
+            super::session::NativeWait::TimedOut => TypeBrief::Pasted,
+            super::session::NativeWait::Typed => TypeBrief::Pasted,
+            super::session::NativeWait::Failed if !still() => TypeBrief::Stopped,
+            super::session::NativeWait::Failed => TypeBrief::Pasted,
         }
     }
 
@@ -300,6 +325,17 @@ mod pure_tests {
             assert!(asks(&format!("  {}  ", phrase.to_uppercase())), "{phrase}");
         }
         assert!(!asks("Type your message and press return"));
+    }
+
+    #[test]
+    fn a_question_is_not_hidden_by_a_task_off_the_screen() {
+        let text = "fix the login page";
+        let label = "[Pasted text #1 +8 lines]\nLogin required, press Enter";
+        assert!(asks_after(label, "READY", text), "label replaces the task");
+        assert!(asks_after("Do you trust this folder?", "READY", "fix trust checks"));
+        assert!(!asks_after("READY\u{2502} fix the login \u{2502}\n\u{2502} page \u{2502}", "READY", text));
+        assert!(!asks_after("[Pasted text #1 +8 lines]", "READY", text));
+        assert!(asks_after("READY fix the login page\nLog in? (y/n)", "READY", text));
     }
 
     #[test]

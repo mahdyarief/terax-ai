@@ -51,6 +51,15 @@ struct InputMessage {
     done: Option<oneshot::Sender<Result<(), String>>>,
 }
 
+#[cfg(feature = "native-vt")]
+pub(super) enum NativeWait {
+    Written,
+    Failed,
+    Typed,
+    Stopped,
+    TimedOut,
+}
+
 enum InputPayload {
     Bytes(Vec<u8>),
     #[cfg(feature = "native-vt")]
@@ -66,8 +75,11 @@ impl InputMessage {
         writer: &mut impl Write,
         #[cfg(feature = "native-vt")] native: Option<&NativePane>,
     ) {
+        let abandoned = self.done.as_ref().is_some_and(|done| done.is_closed());
         let cancelled = self.cancel.as_ref().is_some_and(|cancel| *cancel.borrow());
-        let result = if cancelled {
+        let result = if abandoned {
+            Err("abandoned".into())
+        } else if cancelled {
             Err("turn cancelled".into())
         } else {
             let bytes = match self.payload {
@@ -435,34 +447,87 @@ impl Session {
     pub(super) fn queue_native_blocking(
         &self,
         input: super::native_input::NativeInput,
-    ) -> Result<(), String> {
-        self.queue_native_waiting(InputPayload::Native(input))
+        still: impl Fn() -> bool,
+        limit: Duration,
+    ) -> NativeWait {
+        self.queue_native_waiting(InputPayload::Native(input), still, limit)
     }
 
     /// Queues Terax's own paste and waits for the write result. The writer
     /// refuses it when mode 2004 is off at that moment.
     #[cfg(feature = "native-vt")]
-    pub(super) fn queue_own_paste_blocking(&self, text: String) -> Result<(), String> {
-        self.queue_native_waiting(InputPayload::OwnPaste(text))
+    pub(super) fn queue_own_paste_blocking(
+        &self,
+        text: String,
+        still: impl Fn() -> bool,
+        limit: Duration,
+    ) -> NativeWait {
+        self.queue_native_waiting(InputPayload::OwnPaste(text), still, limit)
     }
 
     /// Waits for the actual write result, so a dropped Enter is not "sent".
+    /// Gives up after `limit`, still asking `still`, and drops the receiver so
+    /// the writer skips the input if nobody waits for it any more.
     #[cfg(feature = "native-vt")]
-    fn queue_native_waiting(&self, payload: InputPayload) -> Result<(), String> {
+    fn queue_native_waiting(
+        &self,
+        payload: InputPayload,
+        still: impl Fn() -> bool,
+        limit: Duration,
+    ) -> NativeWait {
+        const STEP: Duration = Duration::from_millis(10);
         if self.typed() {
-            return Err("typed".into());
+            return NativeWait::Typed;
         }
+        let started = Instant::now();
         let (done, result) = oneshot::channel();
-        self.input
-            .blocking_send(InputMessage {
-                payload,
-                cancel: Some(self.touched.subscribe()),
-                done: Some(done),
-            })
-            .map_err(|_| "PTY input is closed".to_string())?;
-        result
-            .blocking_recv()
-            .map_err(|_| "PTY input is closed".to_string())?
+        let mut message = InputMessage {
+            payload,
+            cancel: Some(self.touched.subscribe()),
+            done: Some(done),
+        };
+        loop {
+            if !still() {
+                return NativeWait::Stopped;
+            }
+            if self.typed() {
+                return NativeWait::Typed;
+            }
+            if started.elapsed() >= limit {
+                return NativeWait::TimedOut;
+            }
+            match self.input.try_send(message) {
+                Ok(()) => break,
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    return NativeWait::Failed
+                }
+                Err(mpsc::error::TrySendError::Full(back)) => {
+                    message = back;
+                    thread::sleep(STEP);
+                }
+            }
+        }
+        let mut result = result;
+        loop {
+            match result.try_recv() {
+                Ok(Ok(())) => return NativeWait::Written,
+                Ok(Err(_)) => return NativeWait::Failed,
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    return NativeWait::Failed
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {}
+            }
+            if !still() {
+                return NativeWait::Stopped;
+            }
+            if self.typed() {
+                return NativeWait::Typed;
+            }
+            if started.elapsed() >= limit {
+                return NativeWait::TimedOut;
+            }
+            thread::sleep(STEP);
+        }
     }
 
     pub(super) async fn queue_write(
