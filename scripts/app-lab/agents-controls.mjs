@@ -5,7 +5,7 @@
 // stand-in send, with tasks in all six statuses, an approval and a running
 // worker.
 
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { createServer } from "vite";
@@ -465,28 +465,29 @@ async function measure(page) {
   });
 }
 
+/** The panel is one page: "tasks" as it opens with the closed tasks, then with the coordinator settings. */
 async function view(page, name) {
-  const tab = page.getByRole("tab", {
-    name: name === "tasks" ? "Tasks" : "Coordinator",
-  });
-  await tab.waitFor();
-  await tab.click();
-  if (name === "tasks") {
-    const show = page.getByRole("button", { name: "Show", exact: true });
-    if (await show.count()) await show.click();
-  } else {
-    const summary = page.getByText("Advanced");
-    const open = await summary.evaluate(
-      (el) => el.closest("details")?.open ?? false,
-    );
-    if (!open) await summary.click();
+  if (await page.locator(".agents-ui").getByRole("tab").count())
+    throw new Error("the panel has tabs again");
+  const show = page.getByRole("button", { name: "Show", exact: true });
+  if (await show.count()) await show.click();
+  if (name === "coordinator") {
+    const settings = page.getByRole("group", { name: "Coordinator settings" });
+    if (!(await settings.count())) {
+      await page.getByRole("button", { name: "More: coordinator" }).click();
+      await page.getByRole("menuitem", { name: "Coordinator settings" }).click();
+      await settings.waitFor();
+    }
   }
   await page.waitForTimeout(60);
 }
 
+// Its own cache: the one in node_modules is shared with other checkouts.
+const CACHE = mkdtempSync(resolve(process.env.REACH_TMP || "/home/dy/tmp", "agents-controls-vite-"));
 const server = await createServer({
   configFile: resolve(WEB, "vite.config.ts"),
   root: WEB,
+  cacheDir: CACHE,
   logLevel: "silent",
   plugins: [plugin],
   server: {
@@ -584,6 +585,7 @@ try {
 } finally {
   await browser.close();
   await server.close();
+  rmSync(CACHE, { recursive: true, force: true });
 }
 
 if (failed) {

@@ -27,6 +27,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chromium } from "playwright";
+import { holdPort1420 } from "./dev-page.mjs";
 
 const HERE = import.meta.dirname;
 const REPO = path.resolve(HERE, "../..");
@@ -346,14 +347,13 @@ class Case {
     const web = this.options.web;
     if (!web || !fs.existsSync(web)) return;
     let root = null;
-    let config = null;
     for (const candidate of [path.join(web, "vite.config.ts"), path.join(web, "vite.config.mjs")]) {
-      if (fs.existsSync(candidate)) { root = web; config = candidate; break; }
+      if (fs.existsSync(candidate)) { root = web; break; }
     }
     if (!root) {
       for (const rel of ["web/vite.config.ts", "web/vite.config.mjs"]) {
         const candidate = path.join(web, rel);
-        if (fs.existsSync(candidate)) { root = path.dirname(candidate); config = candidate; break; }
+        if (fs.existsSync(candidate)) { root = path.dirname(candidate); break; }
       }
     }
     if (!root) {
@@ -364,16 +364,9 @@ class Case {
       return;
     }
     await waitPortFree(port);
-    const candidates = [
-      path.join(root, "node_modules/vite/bin/vite.js"),
-      path.join(root, "..", "node_modules/vite/bin/vite.js"),
-      path.join(REPO, "node_modules/vite/bin/vite.js"),
-    ];
-    const viteBin = candidates.find((candidate) => fs.existsSync(candidate));
-    if (!viteBin) fail(`no vite found for ${root}`);
-    this.vite = spawn(process.execPath, [viteBin, "--config", config, "--port", String(port), "--strictPort"], {
+    this.vite = spawn(process.execPath, [path.join(HERE, "dev-page.mjs"), root, String(port)], {
       cwd: root,
-      env: { ...this.env, PATH: `${path.join(root, "node_modules/.bin")}:/usr/bin:/bin` },
+      env: { ...this.env, PATH: "/usr/bin:/bin", ...(process.env.TERAX_VITE_CACHE && { TERAX_VITE_CACHE: process.env.TERAX_VITE_CACHE }) },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });
@@ -525,10 +518,11 @@ class Case {
   async bodyText() {
     return this.page.locator("body").innerText().catch(() => "");
   }
-  async showCoordinatorTab() {
-    const panel = this.panel();
-    const tab = panel.getByRole("tab", { name: "Coordinator", exact: true });
-    if (await tab.isVisible().catch(() => false)) await tab.click().catch(() => {});
+  /** The panel is one page: the coordinator is on it, and it has no tabs. */
+  async checkOnePage() {
+    const panel = await this.openAgentsPanel();
+    check("panel: one page with the coordinator, no tabs",
+      (await panel.getByRole("region", { name: "Coordinator", exact: true }).isVisible()) && (await panel.getByRole("tab").count()) === 0);
   }
 
   async stop() {
@@ -643,7 +637,6 @@ async function exitFlow(newHost, run) {
   let sentence = null;
   const end = Date.now() + 25_000;
   for (;;) {
-    await run.showCoordinatorTab().catch(() => {});
     const text = await run.bodyText();
     const line = text.split("\n").map((part) => part.trim()).find((part) => part.includes("stopped right after it started"));
     if (line) { sentence = line; break; }
@@ -668,7 +661,6 @@ async function refusedFlow(newHost, run) {
   const end = Date.now() + 80_000;
   const wanted = "This agent has not connected to Terax.";
   for (;;) {
-    await run.showCoordinatorTab().catch(() => {});
     const text = await run.bodyText();
     const line = text.split("\n").map((part) => part.trim()).find((part) => part.includes(wanted));
     if (line) { sentence = line; break; }
@@ -713,7 +705,7 @@ async function runCase(name, options, newHost) {
     else if (name === "refused") await refusedFlow(newHost, run);
     else if (name === "slowstart") await slowstartFlow(run);
     else fail(`unknown case ${name}`);
-    if (name === "main" || name === "agy") await run.showCoordinatorTab();
+    if (name === "main" || name === "agy") await run.checkOnePage();
     console.log(`PASS case ${name}`);
   } catch (error) {
     console.log(`FAIL case ${name}: ${error.message}`);
@@ -732,6 +724,7 @@ console.log(`agents-reach: cli ${options.cli}`);
 console.log(`agents-reach: web ${options.web ?? "(embedded)"}; newHost=${newHost}; cases=${options.cases.join(",")}; switches A=${options.a} B=${options.b} C=${options.c}`);
 
 try {
+  if (options.web && fs.existsSync(options.web)) await holdPort1420({ note });
   for (const name of options.cases) await runCase(name, options, newHost);
   console.log("ALL PASS");
 } catch {
