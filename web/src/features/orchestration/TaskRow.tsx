@@ -636,12 +636,27 @@ export function TaskItemRow(props: TaskItemRowProps) {
     return found;
   };
   const newest = () => runsForTask().at(-1);
+  const lastFinished = () => {
+    if (runsForTask().length) return undefined;
+    const finished = session.catalog()?.finished;
+    if (!finished?.length) return undefined;
+    const ids = task().runs ?? [];
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const entry = finished.find((item) => item.taskId === ids[i]);
+      if (entry) return finishedTask(entry);
+    }
+    return undefined;
+  };
   const liveRun = () => taskLiveRun(task(), session.runs());
   const takenOver = () => {
     const run = liveRun();
     return !!run && run.canStop === false && run.canSend === false;
   };
   const canStopRun = (run: Run | undefined) => !!run && run.canStop !== false;
+  const stopRun = () => {
+    const run = newest();
+    return run && run.canStop === true ? run : undefined;
+  };
   const active = () => !!liveRun();
   const time = () => {
     const run = newest();
@@ -651,16 +666,27 @@ export function TaskItemRow(props: TaskItemRowProps) {
         : (run.updatedAt ?? run.startedAt);
       return formatTaskTime(at, now(), active());
     }
+    const ended = lastFinished();
+    if (ended)
+      return formatTaskTime(ended.endedAt ?? ended.startedAt, now(), false);
     if (task().status === "in_progress")
       return formatTaskTime(task().updatedAt ?? task().createdAt, now(), true);
     return "";
   };
   const meta = () => {
     const run = newest();
+    const ended = lastFinished();
     const parts: string[] = [];
     if (run) {
       parts.push(run.tabName || run.role || "worker");
       if (run.provider) parts.push(agentName(run.provider));
+      const at = time();
+      if (at) parts.push(at);
+      return parts.join(" · ");
+    }
+    if (ended) {
+      parts.push(ended.tabName || ended.role || "worker");
+      if (ended.provider) parts.push(agentName(ended.provider));
       const at = time();
       if (at) parts.push(at);
       return parts.join(" · ");
@@ -677,7 +703,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
     if (task().status === "needs_you") {
       const reason = task().reason;
       if (reason === "question") {
-        const report = newest()?.report;
+        const report = newest()?.report ?? lastFinished()?.report;
         return `Question: ${report ?? (task().note || "Needs your answer")}`;
       }
       if (reason === "approval") {
@@ -699,11 +725,11 @@ export function TaskItemRow(props: TaskItemRowProps) {
     return task().note;
   };
   const reach = () => {
-    const run = newest();
-    if (!run) return undefined;
+    const source = newest() ?? lastFinished();
+    if (!source) return undefined;
     return reachNotice(
-      run.reach,
-      run.provider ? agentName(run.provider) : run.tabName,
+      source.reach,
+      source.provider ? agentName(source.provider) : source.tabName,
     );
   };
   const cancelBlocked = () => {
@@ -778,27 +804,50 @@ export function TaskItemRow(props: TaskItemRowProps) {
   }
   function rowData(): TaskRowData {
     const run = newest();
+    if (run) {
+      return {
+        kind: "run",
+        id: run.runId,
+        title: task().title,
+        tabName: run.tabName ?? "worker-1",
+        provider: run.provider,
+        model: run.model,
+        role: run.role,
+        state: run.status ?? task().status,
+        task: task().id,
+        run,
+      };
+    }
+    const ended = lastFinished();
     return {
-      kind: "run",
-      id: run?.runId ?? `task-${task().id}`,
+      kind: "finished",
+      id: ended?.id ?? `task-${task().id}`,
       title: task().title,
-      tabName: run?.tabName ?? "worker-1",
-      provider: run?.provider,
-      model: run?.model,
-      role: run?.role,
-      state: run?.status ?? task().status,
+      tabName: ended?.tabName ?? "worker-1",
+      provider: ended?.provider,
+      model: ended?.model,
+      role: ended?.role,
+      state: ended?.state ?? task().status,
       task: task().id,
-      run,
     };
   }
   const openTabId = () => liveRun()?.tabId ?? newest()?.tabId;
   const canContinue = () => !!props.onContinue && !liveRun();
   const hasActions = () =>
     openTabId() !== undefined ||
-    (!!liveRun() && canStopRun(liveRun())) ||
+    !!stopRun() ||
     !!newest()?.canTakeover ||
     !!newest()?.canReturn ||
     canContinue();
+  const reportText = () => newest()?.report ?? lastFinished()?.report;
+  const artifactPath = () => newest()?.artifact ?? lastFinished()?.artifact;
+  const showViewResult = () => {
+    const run = newest();
+    if (run)
+      return (!liveRun() || !!run.complete) && (!!run.report || !!run.artifact);
+    const ended = lastFinished();
+    return !!ended && (!!ended.report || !!ended.artifact);
+  };
 
   const [statusMenuOpen, setStatusMenuOpen] = createSignal(false);
   const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
@@ -808,6 +857,10 @@ export function TaskItemRow(props: TaskItemRowProps) {
       props.onMenuOpen?.(task().id, open);
     },
   );
+  onCleanup(() => {
+    props.onMenuOpen?.(task().id, false);
+    if (ask()) props.onConfirmOpen?.(false);
+  });
 
   return (
     <article
@@ -895,16 +948,15 @@ export function TaskItemRow(props: TaskItemRowProps) {
                       Open tab
                     </MenuItem>
                   </Show>
-                  <Show when={!!liveRun() && canStopRun(liveRun())}>
-                    <MenuItem
-                      class="min-h-7 py-0 text-xs"
-                      onSelect={() => {
-                        const run = liveRun();
-                        if (run) stopWorker(run);
-                      }}
-                    >
-                      Stop worker
-                    </MenuItem>
+                  <Show when={stopRun()}>
+                    {(run) => (
+                      <MenuItem
+                        class="min-h-7 py-0 text-xs"
+                        onSelect={() => stopWorker(run())}
+                      >
+                        Stop worker
+                      </MenuItem>
+                    )}
                   </Show>
                   <Show when={newest()?.canTakeover}>
                     <MenuItem
@@ -1019,7 +1071,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
       <Show when={props.opened}>
         <div class="ml-9 flex min-w-0 flex-col gap-2 border-l-2 border-koma-border pl-2">
           <Show when={resultOpen()}>
-            <Show when={newest()?.report}>
+            <Show when={reportText()}>
               {(report) => (
                 <p class="whitespace-pre-wrap break-words">{report()}</p>
               )}
@@ -1027,135 +1079,134 @@ export function TaskItemRow(props: TaskItemRowProps) {
           </Show>
           <Show when={newest()}>
             {(run) => (
-              <>
-                <Show when={run().status === "waiting_paste" && run().brief}>
-                  <div class="flex min-w-0 flex-col items-start gap-1">
-                    <Show
-                      when={pasteStateLine(run().pasteState)}
-                      fallback={
-                        <p class="break-words text-koma-dim">
-                          Copy the brief and paste it into this worker's
-                          terminal.
-                        </p>
-                      }
-                    >
-                      {(line) => (
-                        <p
-                          role="status"
-                          aria-live="polite"
-                          class="break-words text-koma-dim"
-                        >
-                          {line()}
-                        </p>
-                      )}
-                    </Show>
-                    <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
-                      {run().brief}
-                    </pre>
-                    <Show when={!isTypingPaste(run())}>
-                      <div class="flex flex-wrap gap-2">
-                        <CopyButton text={run().brief!} label="Copy brief" />
-                        <Button
-                          variant="outline"
-                          disabled={session.busy()}
-                          onClick={() => {
-                            void session.act({
-                              kind: "dismissBrief",
-                              runId: run().runId,
-                              revision: run().revision,
-                            });
-                          }}
-                        >
-                          {run().pasteState === "pasted"
-                            ? "I sent it"
-                            : "I pasted it"}
-                        </Button>
-                      </div>
-                    </Show>
-                  </div>
-                </Show>
-                <Show when={run().artifact}>
-                  {(path) => (
-                    <div class="flex min-w-0 flex-wrap items-center gap-2">
-                      <code class="min-w-0 break-all text-koma-dim">
-                        {path()}
-                      </code>
-                      <Show when={session.onOpenFile}>
-                        <Button
-                          variant="outline"
-                          onClick={() => session.onOpenFile?.(path())}
-                        >
-                          Open file
-                        </Button>
-                      </Show>
-                    </div>
-                  )}
-                </Show>
-                <div class="flex min-w-0 flex-wrap items-center gap-2">
-                  <Show when={run().tabId !== undefined}>
-                    <Button
-                      variant="outline"
-                      onClick={() => {
-                        const tabId = run().tabId;
-                        if (tabId !== undefined) session.focus(tabId);
-                      }}
-                    >
-                      Open tab
-                    </Button>
-                  </Show>
-                  <Show when={!!liveRun() && canStopRun(liveRun())}>
-                    <Button
-                      variant="outline"
-                      disabled={session.busy()}
-                      onClick={() => {
-                        const live = liveRun();
-                        if (live) stopWorker(live);
-                      }}
-                    >
-                      Stop worker
-                    </Button>
-                  </Show>
-                  <Show when={run().canTakeover}>
-                    <Button
-                      variant="outline"
-                      disabled={session.busy()}
-                      onClick={() => move("takeover", run())}
-                    >
-                      Take over
-                    </Button>
-                  </Show>
-                  <Show when={run().canReturn}>
-                    <Button
-                      variant="outline"
-                      disabled={session.busy()}
-                      onClick={() => move("returnRun", run())}
-                    >
-                      Return to coordinator
-                    </Button>
-                  </Show>
+              <Show when={run().status === "waiting_paste" && run().brief}>
+                <div class="flex min-w-0 flex-col items-start gap-1">
                   <Show
-                    when={
-                      (!liveRun() || run().complete) &&
-                      (!!run().report || !!run().artifact)
+                    when={pasteStateLine(run().pasteState)}
+                    fallback={
+                      <p class="break-words text-koma-dim">
+                        Copy the brief and paste it into this worker's terminal.
+                      </p>
                     }
                   >
-                    <Button
-                      variant="outline"
-                      onClick={() => setResultOpen((value) => !value)}
-                    >
-                      View result
-                    </Button>
+                    {(line) => (
+                      <p
+                        role="status"
+                        aria-live="polite"
+                        class="break-words text-koma-dim"
+                      >
+                        {line()}
+                      </p>
+                    )}
+                  </Show>
+                  <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
+                    {run().brief}
+                  </pre>
+                  <Show when={!isTypingPaste(run())}>
+                    <div class="flex flex-wrap gap-2">
+                      <CopyButton text={run().brief!} label="Copy brief" />
+                      <Button
+                        variant="outline"
+                        disabled={session.busy()}
+                        onClick={() => {
+                          void session.act({
+                            kind: "dismissBrief",
+                            runId: run().runId,
+                            revision: run().revision,
+                          });
+                        }}
+                      >
+                        {run().pasteState === "pasted"
+                          ? "I sent it"
+                          : "I pasted it"}
+                      </Button>
+                    </div>
                   </Show>
                 </div>
-                <WorkerHandoff
-                  scope={session.scope}
-                  run={{ ...run(), artifact: undefined }}
+              </Show>
+            )}
+          </Show>
+          <Show when={artifactPath()}>
+            {(path) => (
+              <div class="flex min-w-0 flex-wrap items-center gap-2">
+                <code class="min-w-0 break-all text-koma-dim">{path()}</code>
+                <Show when={session.onOpenFile}>
+                  <Button
+                    variant="outline"
+                    onClick={() => session.onOpenFile?.(path())}
+                  >
+                    Open file
+                  </Button>
+                </Show>
+              </div>
+            )}
+          </Show>
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <Show when={newest()?.tabId !== undefined}>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  const tabId = newest()?.tabId;
+                  if (tabId !== undefined) session.focus(tabId);
+                }}
+              >
+                Open tab
+              </Button>
+            </Show>
+            <Show when={stopRun()}>
+              {(run) => (
+                <Button
+                  variant="outline"
                   disabled={session.busy()}
-                  send={session.send}
-                  onSnapshot={session.setRuns}
-                  onOpen={session.onOpenFile}
-                />
-              </>
+                  onClick={() => stopWorker(run())}
+                >
+                  Stop worker
+                </Button>
+              )}
+            </Show>
+            <Show when={newest()?.canTakeover}>
+              <Button
+                variant="outline"
+                disabled={session.busy()}
+                onClick={() => {
+                  const run = newest();
+                  if (run) move("takeover", run);
+                }}
+              >
+                Take over
+              </Button>
+            </Show>
+            <Show when={newest()?.canReturn}>
+              <Button
+                variant="outline"
+                disabled={session.busy()}
+                onClick={() => {
+                  const run = newest();
+                  if (run) move("returnRun", run);
+                }}
+              >
+                Return to coordinator
+              </Button>
+            </Show>
+            <Show when={showViewResult()}>
+              <Button
+                variant="outline"
+                onClick={() => setResultOpen((value) => !value)}
+              >
+                View result
+              </Button>
+            </Show>
+          </div>
+          <Show when={newest()}>
+            {(run) => (
+              <WorkerHandoff
+                scope={session.scope}
+                run={{ ...run(), artifact: undefined }}
+                disabled={session.busy()}
+                send={session.send}
+                onSnapshot={session.setRuns}
+                onOpen={session.onOpenFile}
+              />
             )}
           </Show>
         </div>

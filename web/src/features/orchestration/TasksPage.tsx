@@ -92,7 +92,13 @@ export default function TasksPage(props: {
     setFocusLocked(false);
   };
   onCleanup(clearFocusTimer);
-
+  createEffect(
+    () => session.key,
+    () => {
+      setMenuIds(new Set<number>());
+      setConfirmOpen(false);
+    },
+  );
   const tasks = () => session.catalog()?.tasks;
   const hasTaskList = () => tasks() !== undefined;
 
@@ -492,11 +498,26 @@ export default function TasksPage(props: {
     key === "closed"
       ? "Closed"
       : (GROUPS.find((group) => group.key === key)?.label ?? key);
-  const needsAnnouncement = () =>
-    liveTasks()
-      .filter((task) => task.status === "needs_you")
-      .map((task) => `${task.title} needs you`)
-      .join(". ");
+  const [needsSpoken, setNeedsSpoken] = createSignal("");
+  let knownNeeds = new Set<number>();
+  let needsSpace = "";
+  createEffect(
+    () => ({ key: session.key, tasks: liveTasks() }),
+    ({ key, tasks }) => {
+      if (key !== needsSpace) {
+        needsSpace = key;
+        knownNeeds = new Set<number>();
+        setNeedsSpoken("");
+      }
+      const needs = tasks.filter((task) => task.status === "needs_you");
+      const fresh = needs.filter((task) => !knownNeeds.has(task.id));
+      knownNeeds = new Set(needs.map((task) => task.id));
+      if (fresh.length)
+        setNeedsSpoken(
+          fresh.map((task) => `${task.title} needs you`).join(". "),
+        );
+    },
+  );
 
   return (
     <section aria-label="Tasks" class="flex min-w-0 flex-col gap-3">
@@ -615,7 +636,7 @@ export default function TasksPage(props: {
         </Show>
         <Show when={liveTasks().length > 0}>
           <div role="status" aria-live="polite" class="sr-only">
-            {needsAnnouncement()}
+            {needsSpoken()}
           </div>
           <div
             ref={(el) => {

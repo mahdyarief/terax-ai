@@ -6,9 +6,9 @@ import {
   waitFor,
   within,
 } from "@solidjs/testing-library";
-import { createSignal, flush, onCleanup } from "solid-js";
+import { createSignal, flush, onCleanup, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { approveGroup, sameReview } from "../approveGroup";
+import { approveGroup, errorText, sameReview } from "../approveGroup";
 import WorkerPanel, {
   type TaskItem,
   type WorkerPanelProps,
@@ -388,6 +388,41 @@ describe("the task list", () => {
     expect(view.queryByRole("button", { name: /Change status/ })).toBeNull();
     expect(view.queryByRole("menuitemradio")).toBeNull();
   });
+
+  it("speaks only the title that newly needs a person", async () => {
+    let tasks = [
+      task(1, "needs_you", { title: "First need", reason: "question" }),
+    ];
+    const { view } = await mount({
+      initial: { ...base, tasks },
+      handle: (request) =>
+        request.kind === "list" ? { ...base, tasks } : { runs: [] },
+    });
+    expect(view.getByText("First need needs you")).toBeTruthy();
+    tasks = [
+      ...tasks,
+      task(2, "needs_you", { title: "Second need", reason: "question" }),
+    ];
+    topics.publish({ activationEpoch: 1, revision: 1 });
+    await settle();
+    expect(view.queryByText(/First need needs you/)).toBeNull();
+    expect(view.getByText("Second need needs you")).toBeTruthy();
+    tasks = [
+      task(1, "needs_you", {
+        title: "First need",
+        note: "more detail",
+        reason: "question",
+      }),
+      task(2, "needs_you", {
+        title: "Second need",
+        note: "still here",
+        reason: "question",
+      }),
+    ];
+    topics.publish({ activationEpoch: 1, revision: 2 });
+    await settle();
+    expect(view.getByText("Second need needs you")).toBeTruthy();
+  });
 });
 
 describe("changing a status", () => {
@@ -648,6 +683,31 @@ describe("changing a status", () => {
     const lists = send.mock.calls.filter(([r]) => r.kind === "list");
     expect(lists.length).toBeGreaterThan(1);
   });
+
+  it("lets a person choose Needs you without a note", async () => {
+    const current = task(1, "planned", {
+      title: "Ask later",
+      note: "",
+      revision: 3,
+    });
+    const { view, send } = await mount({
+      initial: { ...base, tasks: [current] },
+    });
+    await openStatus(view, "Ask later");
+    await pickStatus("Needs you");
+    await waitFor(() => expect(kinds(send)).toContain("setTaskStatus"));
+    const request = send.mock.calls.find(
+      ([r]) => r.kind === "setTaskStatus",
+    )![0];
+    expect(request).toMatchObject({
+      kind: "setTaskStatus",
+      task: 1,
+      revision: 3,
+      status: "needs_you",
+    });
+    expect(request).not.toHaveProperty("note");
+    expect(request).not.toHaveProperty("stopWorker");
+  });
 });
 
 describe("rows, menus and text", () => {
@@ -719,6 +779,159 @@ describe("rows, menus and text", () => {
           Node.DOCUMENT_POSITION_PRECEDING,
       ).toBeTruthy(),
     );
+  });
+
+  const expectSecondUnderWaiting = async (view: Mounted["view"]) => {
+    await waitFor(() => {
+      const heading = view.getByRole("heading", { name: /Waiting/ });
+      const second = view.getByText("Second");
+      expect(
+        heading.compareDocumentPosition(second) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+  };
+
+  it("drops the order lock when a row with an open status menu closes and leaves the list", async () => {
+    let tasks = [
+      task(1, "in_progress", { title: "First" }),
+      task(2, "in_progress", { title: "Second" }),
+    ];
+    const { view } = await mount({
+      initial: { ...base, tasks },
+      handle: (request) =>
+        request.kind === "list" ? { ...base, tasks } : { runs: [] },
+    });
+    await openStatus(view, "First");
+    fireEvent.focusOut(
+      view.getByRole("button", { name: /Change status of First/ }),
+    );
+    flush();
+    tasks = [
+      task(1, "done", { title: "First" }),
+      task(2, "waiting", { title: "Second" }),
+    ];
+    topics.publish({ activationEpoch: 1, revision: 1 });
+    await settle();
+    await waitFor(() => expect(view.queryByText("First")).toBeNull());
+    await expectSecondUnderWaiting(view);
+  });
+
+  it("drops the order lock when a row with an open cancel question leaves the list", async () => {
+    let tasks = [
+      task(1, "in_progress", { title: "First", runs: ["r1"] }),
+      task(2, "in_progress", { title: "Second" }),
+    ];
+    let runs = [
+      {
+        runId: "r1",
+        tabName: "backend",
+        title: "First",
+        status: "running",
+        revision: 1,
+        canTakeover: false,
+        canStop: true,
+        canSend: true,
+        provider: "claude",
+      },
+    ];
+    const { view } = await mount({
+      initial: { ...base, tasks, runs },
+      handle: (request) =>
+        request.kind === "list" ? { ...base, tasks, runs } : { runs },
+    });
+    await openStatus(view, "First");
+    await pickStatus("Canceled");
+    expect(
+      view.getByRole("group", { name: "Confirm cancel task" }),
+    ).toBeTruthy();
+    (document.activeElement as HTMLElement | null)?.blur();
+    flush();
+    tasks = [
+      task(1, "done", { title: "First", runs: ["r1"] }),
+      task(2, "waiting", { title: "Second" }),
+    ];
+    runs = [];
+    topics.publish({ activationEpoch: 1, revision: 1 });
+    await settle();
+    await expectSecondUnderWaiting(view);
+  });
+
+  it("keeps no order lock after the panel closes and opens again", async () => {
+    const [open, setOpen] = createSignal(true);
+    let tasks = [
+      task(1, "in_progress", { title: "First" }),
+      task(2, "in_progress", { title: "Second" }),
+    ];
+    const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
+      async (request) =>
+        request.kind === "list" ? { ...base, tasks } : { runs: [] },
+    );
+    const view = render(() => (
+      <Show when={open()}>
+        <WorkerPanel
+          spaceId="A"
+          name="A"
+          activationEpoch={1}
+          bootId={boot}
+          send={send}
+          focus={vi.fn()}
+          close={vi.fn()}
+        />
+      </Show>
+    ));
+    flush();
+    await settle();
+    await openStatus(view, "First");
+    setOpen(false);
+    flush();
+    tasks = [
+      task(1, "done", { title: "First" }),
+      task(2, "waiting", { title: "Second" }),
+    ];
+    topics.publish({ activationEpoch: 1, revision: 1 });
+    await settle();
+    setOpen(true);
+    flush();
+    await settle();
+    await expectSecondUnderWaiting(view);
+  });
+
+  it("keeps no order lock when the row's Space changes", async () => {
+    const [space, setSpace] = createSignal("A");
+    const tasksA = [
+      task(1, "in_progress", { title: "First" }),
+      task(2, "in_progress", { title: "Second" }),
+    ];
+    const tasksB = [
+      task(1, "in_progress", { title: "Third" }),
+      task(2, "waiting", { title: "Second" }),
+    ];
+    const send = vi.fn<(r: WorkerRequest) => Promise<WorkerResult>>(
+      async (request) =>
+        request.kind === "list"
+          ? { ...base, tasks: request.spaceId === "A" ? tasksA : tasksB }
+          : { runs: [] },
+    );
+    const view = render(() => (
+      <WorkerPanel
+        spaceId={space()}
+        name={space()}
+        activationEpoch={1}
+        bootId={boot}
+        send={send}
+        focus={vi.fn()}
+        close={vi.fn()}
+      />
+    ));
+    flush();
+    await settle();
+    await openStatus(view, "First");
+    setSpace("B");
+    flush();
+    await settle();
+    await waitFor(() => expect(view.getByText("Third")).toBeTruthy());
+    await expectSecondUnderWaiting(view);
   });
 
   it("shows titles and notes from an agent as plain text", async () => {
@@ -967,6 +1180,115 @@ describe("rows, menus and text", () => {
     fireEvent.click(view.getByRole("button", { name: "Clear" }));
     await waitFor(() => expect(kinds(send)).toContain("clearTasks"));
   });
+
+  it("keeps Stop worker for a completed or failed worker that still holds a slot", async () => {
+    for (const state of ["complete", "failed"]) {
+      const working = task(1, "in_progress", {
+        title: "Done worker",
+        runs: ["r1"],
+      });
+      const runs = [
+        {
+          runId: "r1",
+          tabName: "backend",
+          title: "Done worker",
+          status: state,
+          revision: 1,
+          canTakeover: false,
+          canStop: true,
+          canSend: false,
+          provider: "claude",
+        },
+      ];
+      const { view } = await mount({
+        initial: { ...base, tasks: [working], runs },
+        handle: (request) =>
+          request.kind === "list"
+            ? { ...base, tasks: [working], runs }
+            : { runs },
+      });
+      await openMore(view, "More: Done worker");
+      const stop = screen.getByRole("menuitem", { name: "Stop worker" });
+      fireEvent.click(stop);
+      flush();
+      expect(
+        view.getByRole("group", { name: "Confirm stop backend" }),
+      ).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("shows the finished run's agent, worker, end time, report, file and continue details", async () => {
+    const now = Date.now();
+    const endedTask = task(1, "waiting", { title: "Fix CSV", runs: ["r1"] });
+    const finished = [
+      {
+        taskId: "r1",
+        title: "Fix CSV",
+        tabName: "backend",
+        provider: "claude",
+        model: "opus",
+        role: "reviewer",
+        state: "done",
+        report: "Checked the rows.",
+        artifact: "src/report.md",
+        startedAt: now - 10 * 60_000,
+        endedAt: now - 4 * 60_000,
+      },
+    ];
+    const onOpenFile = vi.fn();
+    const listReply = { ...base, tasks: [endedTask], runs: [], finished };
+    const { view, send } = await mount({
+      initial: listReply,
+      handle: (request) =>
+        request.kind === "list"
+          ? listReply
+          : request.kind === "reserve"
+            ? { runs: [], approvalId: "ticket" }
+            : { runs: [] },
+      props: { onOpenFile },
+    });
+    const row = view.getByText("Fix CSV").closest("article")!;
+    expect(row.textContent).toContain("backend");
+    expect(row.textContent).toContain("Claude");
+    expect(row.textContent).toContain("4 min ago");
+    expect(row.textContent).not.toContain("nobody yet");
+    fireEvent.click(view.getByText("Fix CSV").closest("button")!);
+    flush();
+    expect(view.getByText("Checked the rows.")).toBeTruthy();
+    expect(view.getByText("src/report.md")).toBeTruthy();
+    expect(view.getByRole("button", { name: "View result" })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Open file" }));
+    expect(onOpenFile).toHaveBeenCalledWith("src/report.md");
+    await openMore(view, "More: Fix CSV");
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Continue with a new worker" }),
+    );
+    flush();
+    fireEvent.input(view.getByLabelText("Worker 1 brief"), {
+      target: { value: "Again" },
+    });
+    flush();
+    fireEvent.click(view.getByRole("button", { name: "Review tasks" }));
+    await waitFor(() => expect(kinds(send)).toContain("reserve"));
+    expect(
+      send.mock.calls.find(([r]) => r.kind === "reserve")![0],
+    ).toMatchObject({
+      kind: "reserve",
+      members: [
+        {
+          provider: "claude",
+          model: "opus",
+          role: "reviewer",
+          title: "Fix CSV",
+          tabName: "backend",
+          origin: "r1",
+          task: 1,
+          brief: "Again",
+        },
+      ],
+    });
+  });
 });
 
 describe("task review identity", () => {
@@ -1007,6 +1329,44 @@ describe("task review identity", () => {
     });
     expect(sameReview(shown as never, [{ ...shown[0], task: 5 }])).toBe(false);
     expect(sameReview(shown as never, shown as never)).toBe(true);
+  });
+});
+
+describe("error words", () => {
+  it("gives a plain sentence for each code and never a raw code", () => {
+    for (const code of [
+      "worker_running",
+      "queue_full",
+      "invalid_params",
+      "note_required",
+      "task_closed",
+      "rate_limited",
+      "permission_denied",
+      "stale_context",
+      "launch_failed",
+    ]) {
+      const text = errorText(new Error(code));
+      expect(text).not.toContain(code);
+      expect(text.endsWith(".")).toBe(true);
+    }
+    expect(errorText(new Error("stale_context"))).toBe(
+      "This task changed meanwhile. Choose again.",
+    );
+    expect(errorText(new Error("launch_failed"))).toBe(
+      "The task did not start. Open the task in Agents and try again.",
+    );
+    expect(
+      errorText({ code: "worker_running", message: "worker_running" }),
+    ).toBe("A worker is still running on this task. Stop the worker first.");
+    expect(errorText(new Error("some_new_code"))).toBe(
+      "That did not work. Try again.",
+    );
+    expect(errorText({ code: "some_new_code", message: "detail" })).toBe(
+      "That did not work. Try again.",
+    );
+    expect(errorText(new Error("No proposals returned"))).toBe(
+      "No proposals returned",
+    );
   });
 });
 
