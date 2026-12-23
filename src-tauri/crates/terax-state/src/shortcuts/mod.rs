@@ -74,6 +74,8 @@ pub enum ShortcutId {
     SearchFocus,
     #[serde(rename = "agent.focusAttention")]
     AgentFocusAttention,
+    #[serde(rename = "agents.togglePanel")]
+    AgentsTogglePanel,
     #[serde(rename = "sidebar.toggle")]
     SidebarToggle,
     #[serde(rename = "explorer.focus")]

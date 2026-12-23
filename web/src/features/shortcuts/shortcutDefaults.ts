@@ -68,6 +68,7 @@ export const MAC_DEFAULTS: Readonly<Record<ShortcutId, readonly KeyBinding[]>> =
     "explorer.search": [{ shift: true, meta: true, key: "f" }],
     "search.focus": [{ meta: true, key: "f" }],
     "agent.focusAttention": [{ shift: true, meta: true, key: "a" }],
+    "agents.togglePanel": [{ shift: true, meta: true, key: "y" }],
     "sidebar.toggle": [
       { meta: true, key: "b" },
       { shift: true, meta: true, key: "b" },
@@ -132,6 +133,7 @@ export const WIN_LINUX_DEFAULTS: Readonly<
   "explorer.search": [{ ...CS, key: "/" }],
   "search.focus": [{ ...CS, key: "f" }],
   "agent.focusAttention": [{ ...CS, key: "a" }],
+  "agents.togglePanel": [{ ...CS, key: "y" }],
   "sidebar.toggle": [{ ...CS, key: "b" }],
   "explorer.focus": [{ ...CS, key: "x" }],
   "explorer.toggleHidden": [{ ...CS, key: "." }],

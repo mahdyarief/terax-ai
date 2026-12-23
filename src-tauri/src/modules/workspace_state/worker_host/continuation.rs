@@ -128,11 +128,24 @@ pub(super) struct Place<'a> {
 }
 
 impl Workers {
-    /// Keep a bounded record of a worker whose process is gone or stopped.
-    pub(super) fn retire(&mut self, run_id: &str) {
+    /// Every way a run leaves the live list: exit, stop, a follow-up that
+    /// replaces it, and runs a person controls.
+    pub(super) fn leave(&mut self, run_id: &str, state: Option<&'static str>) {
         let Some(run) = self.live.remove(run_id) else {
             return;
         };
+        let now = clock();
+        let state = state.unwrap_or_else(|| {
+            if run.report_state.as_deref() == Some("failed") {
+                "failed"
+            } else if run.report.is_some() {
+                "done"
+            } else {
+                "ended"
+            }
+        });
+        self.tasks
+            .finish(&run.space, super::tasks::Task::finished(run_id, &run, state, now));
         let Some(past) = Past::of(run_id, &run).filter(|p| p.coordinator.is_some()) else {
             return;
         };
@@ -141,6 +154,11 @@ impl Workers {
             self.exited.remove(0);
         }
         self.exited.push(Past { busy: false, ..past });
+    }
+
+    /// Keep a bounded record of a worker whose process is gone or stopped.
+    pub(super) fn retire(&mut self, run_id: &str) {
+        self.leave(run_id, None);
     }
 
     /// Records end with their activation, their coordinator or their name.
@@ -213,7 +231,7 @@ impl Workers {
         if let Some(pty) = self.live.get(run_id).map(|r| r.pty) {
             stop(pty)?;
             let _ = self.registry.record_exit(view, run_id, &pty.to_string());
-            self.retire(run_id);
+            self.leave(run_id, Some("done"));
         }
         let past = self.exited.iter_mut().find(|p| p.run == run_id).ok_or("stale_context")?;
         past.talk.lose();
@@ -419,6 +437,12 @@ mod tests {
         let (pty, ended) = workers.claim(&view, &at, &member, Some("s-0"), stop).unwrap();
         assert_eq!((pty, stopped.borrow().as_slice()), (10, &[10][..]));
         assert!(ended.wait(Duration::ZERO) && !workers.live.contains_key(&a));
+        let finished = workers.tasks.finished(&scope.space_id);
+        assert_eq!(
+            (finished[0].task_id.as_str(), finished[0].state.as_str()),
+            (a.as_str(), "done"),
+            "the old task ends as done when a follow-up replaces it"
+        );
         assert_eq!(workers.run_for_pty(&scope.space_id, 10), Some(a.clone()));
 
         // A second follow-up that was reviewed at the same time is refused.

@@ -178,6 +178,9 @@ fn run(args: Vec<OsString>) -> Result<(), CliError> {
     if is_agent_command(&args) {
         let words = args.into_iter().map(|arg| arg.into_string().map_err(|_| usage_error("Expected UTF-8"))).collect::<Result<Vec<_>,_>>()?;
         let (op, params) = agent_cli::parse(&words).map_err(usage_error)?;
+        if op == "agent_wait" {
+            return wait_command(params);
+        }
         return public::run(&op,params,true);
     }
     if args.first().is_some_and(|arg| arg=="mcp") {
@@ -767,6 +770,86 @@ fn request_id() -> String {
     format!("{}-{nanos}-{sequence}", std::process::id())
 }
 
+fn wait_error(error: terax_sdk::Error) -> CliError {
+    CliError::new(error.code, error.message, EXIT_REQUEST)
+}
+
+fn wait_command(params: Value) -> Result<(), CliError> {
+    let client = terax_sdk::Client::connect().map_err(wait_error)?;
+    let result = wait_loop(
+        &params,
+        || client.call("agent_list", json!({})).map_err(wait_error),
+        |millis| std::thread::sleep(Duration::from_millis(millis)),
+    )?;
+    print_result("agent_wait", result, true);
+    Ok(())
+}
+
+fn wait_loop(
+    params: &Value,
+    mut fetch: impl FnMut() -> Result<Value, CliError>,
+    mut sleep_ms: impl FnMut(u64),
+) -> Result<Value, CliError> {
+    let seconds = params.get("seconds").and_then(Value::as_u64).unwrap_or(100);
+    if !(1..=600).contains(&seconds) {
+        return Err(CliError::new(
+            "invalid_params",
+            "seconds must be from 1 to 600",
+            EXIT_USAGE,
+        ));
+    }
+    let mut baseline = match params.get("since") {
+        None => None,
+        Some(Value::String(since)) => Some(since.clone()),
+        Some(_) => {
+            return Err(CliError::new(
+                "usage",
+                "since must be a string",
+                EXIT_USAGE,
+            ))
+        }
+    };
+    let total = seconds * 1000;
+    let mut elapsed = 0;
+    loop {
+        let agents = fetch()?;
+        let cursor = cursor_of(&agents);
+        if let Some(base) = &baseline {
+            if *base != cursor {
+                return Ok(json!({"changed":true,"cursor":cursor,"agents":agents}));
+            }
+        } else {
+            baseline = Some(cursor.clone());
+        }
+        if elapsed >= total {
+            return Ok(json!({"changed":false,"cursor":cursor,"agents":agents}));
+        }
+        let step = (total - elapsed).min(2000);
+        sleep_ms(step);
+        elapsed += step;
+    }
+}
+
+fn cursor_of(agents: &Value) -> String {
+    let mut items: Vec<Value> = agents
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|run| {
+            json!([
+                run["runId"],
+                run["name"],
+                run["revision"],
+                run["report"],
+                run["complete"],
+                run["status"]
+            ])
+        })
+        .collect();
+    items.sort_by_key(|item| item[0].to_string());
+    Value::Array(items).to_string()
+}
+
 fn print_result(method: &str, result: Value, as_json: bool) {
     if as_json {
         println!("{}", json!({ "ok": true, "result": result }));
@@ -826,3 +909,94 @@ The app must be running. Commands launched in a Terax pane target that pane's sp
 #[cfg(test)]
 #[path = "tests/lib.rs"]
 mod tests;
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    fn run(report: &str) -> Value {
+        json!([{"runId":"r","name":"w","revision":1,"report":report,"complete":false,"status":"running"}])
+    }
+
+    fn steps(values: Vec<Value>) -> impl FnMut() -> Result<Value, CliError> {
+        let index = RefCell::new(0usize);
+        move || {
+            let i = *index.borrow();
+            *index.borrow_mut() = i + 1;
+            Ok(values[i.min(values.len() - 1)].clone())
+        }
+    }
+
+    #[test]
+    fn wait_returns_on_a_report_on_an_exit_and_at_the_end_of_time() {
+        let since = cursor_of(&run("working"));
+        let result = wait_loop(
+            &json!({"since": since, "seconds": 1}),
+            steps(vec![run("working"), run("finished")]),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["agents"][0]["report"], "finished");
+        assert_ne!(result["cursor"], json!(since));
+
+        let since = cursor_of(&run("working"));
+        let result = wait_loop(
+            &json!({"since": since, "seconds": 1}),
+            steps(vec![run("working"), json!([])]),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["agents"], json!([]));
+        assert_ne!(result["cursor"], json!(since));
+
+        let calls = Cell::new(0);
+        let sleeps = Cell::new(0);
+        let since = cursor_of(&run("working"));
+        let result = wait_loop(
+            &json!({"since": since, "seconds": 1}),
+            || {
+                calls.set(calls.get() + 1);
+                Ok(run("working"))
+            },
+            |millis| {
+                assert_eq!(millis, 1000);
+                sleeps.set(sleeps.get() + 1);
+            },
+        )
+        .unwrap();
+        assert_eq!(result["changed"], false);
+        assert_eq!(result["cursor"], json!(since));
+        assert_eq!(result["agents"], run("working"));
+        assert_eq!((calls.get(), sleeps.get()), (2, 1));
+
+        let mut first = true;
+        let result = wait_loop(
+            &json!({"seconds": 1}),
+            || {
+                let value = if std::mem::replace(&mut first, false) { run("a") } else { run("b") };
+                Ok(value)
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["agents"][0]["report"], "b");
+    }
+
+    #[test]
+    fn wait_ends_with_the_error_of_a_refused_agent_list() {
+        let error = wait_loop(
+            &json!({"since": "c", "seconds": 5}),
+            || Err(CliError::new("stale_context", "not a worker", EXIT_REQUEST)),
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "stale_context");
+        for seconds in [0, 601] {
+            assert!(wait_loop(&json!({"seconds": seconds}), || Ok(json!([])), |_| {}).is_err());
+        }
+    }
+}

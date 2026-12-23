@@ -132,6 +132,18 @@ fn publish(app: &AppHandle, opened: Option<&str>, watcher: bool) -> bool {
     let synced = app.state::<WorkspaceService>().with_session(|s| {
         let mut host = state.lock().map_err(|_| "worker registry unavailable")?;
         let model = &s.model;
+        for space in model.spaces() {
+            let id = space.meta.id.as_str();
+            if host.panels.contains_key(id) || opened == Some(id) {
+                if let Ok(path) = super::super::team_store::tasks_path(
+                    &s.path,
+                    id,
+                    space.meta.root.as_deref().unwrap_or_default(),
+                ) {
+                    host.tasks.ensure(id, path);
+                }
+            }
+        }
         let updates = host.sync_panels(model, s.stamp.boot_id.as_str(), opened, |host, view| {
             host.refresh(app, view, model)
         });
@@ -142,6 +154,11 @@ fn publish(app: &AppHandle, opened: Option<&str>, watcher: bool) -> bool {
         }
         Ok((updates, active, start, host.plan_wake()))
     });
+    let writes = state
+        .lock()
+        .map(|mut host| host.take_task_writes())
+        .unwrap_or_default();
+    tasks::flush(writes);
     let Ok((updates, active, start, wake)) = synced else {
         return false;
     };

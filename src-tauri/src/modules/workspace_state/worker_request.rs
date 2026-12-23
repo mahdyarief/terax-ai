@@ -81,6 +81,10 @@ pub(crate) enum Action {
     ClaimProposals {
         ids: Vec<String>,
     },
+    DeclineProposals {
+        ids: Vec<String>,
+    },
+    ClearTasks,
     Settings,
     DiscoverSkills,
     SaveSettings {
@@ -92,6 +96,8 @@ pub(crate) enum Action {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Member {
     pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub tab_name: String,
@@ -107,6 +113,33 @@ pub(crate) struct Member {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
 }
+
+pub(super) const MAX_TITLE_CHARS: usize = 80;
+
+/// The visible title of a task: the given one, or the first non-empty line of
+/// the brief cut to 80 characters.
+pub(super) fn resolve_title(title: Option<&str>, brief: &str) -> Result<String, String> {
+    let value = match title {
+        Some(title) => title.to_owned(),
+        None => brief
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("Task")
+            .trim()
+            .chars()
+            .take(MAX_TITLE_CHARS)
+            .collect(),
+    };
+    if value.trim().is_empty() || value.chars().count() > MAX_TITLE_CHARS {
+        return Err("invalid_params".into());
+    }
+    if value.chars().any(char::is_control) {
+        return Err("invalid_params".into());
+    }
+    Ok(value)
+}
+
+pub(super) const REPORT_LINE: &str = "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state question|failed]. Read messages with: terax task inbox.";
 
 pub(super) fn fingerprint(value: impl Serialize) -> Result<String, String> {
     let bytes = serde_json::to_vec(&value).map_err(|_| "invalid_request")?;
@@ -159,7 +192,18 @@ pub(super) fn review(
     members: &[Member],
     resumes: &[Option<String>],
 ) -> Result<Review, String> {
-    let members = super::team_store::compose(team, members)?;
+    let mut members = super::team_store::compose(team, members)?;
+    if team.mcp && scope.coordinator.is_some() {
+        for member in &mut members {
+            if !member.brief.contains(REPORT_LINE) {
+                member.brief.push_str("\n\n");
+                member.brief.push_str(REPORT_LINE);
+            }
+            if member.brief.len() > super::worker_roles::MAX_PROMPT_BYTES {
+                return Err("prompt_too_large".into());
+            }
+        }
+    }
     check_batch(&members)?;
     let mut continues = Vec::new();
     let launches = members
@@ -218,6 +262,77 @@ pub(super) fn shown(member: &Member, command: Option<&str>) -> serde_json::Value
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn title_defaults_to_the_first_line_and_enforces_limits() {
+        assert_eq!(resolve_title(None, "\n  first line  \nsecond").unwrap(), "first line");
+        let long = "x".repeat(100);
+        let cut = resolve_title(None, &long).unwrap();
+        assert_eq!(cut.chars().count(), MAX_TITLE_CHARS);
+        assert!(cut.chars().all(|c| c == 'x'));
+        assert!(resolve_title(Some(&"t".repeat(81)), "b").is_err());
+        assert_eq!(resolve_title(Some(&"t".repeat(80)), "b").unwrap(), "t".repeat(80));
+        for bad in ["", "   ", "two\nlines", "tab\there"] {
+            assert!(resolve_title(Some(bad), "b").is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_report_line_is_in_the_review_and_the_argv_once_and_absent_without_a_bound_coordinator() {
+        let team = Team { mcp: true, ..Team::default() };
+        let task = Member {
+            provider: "codex".into(),
+            tab_name: "review".into(),
+            brief: "do the work".into(),
+            ..Member::default()
+        };
+        let look = |coordinator: Option<u32>, team: &Team| {
+            let scope = ReviewScope { root: "/root", session: "s", epoch: 1, coordinator };
+            review(&scope, team, &settings("--safe"), std::slice::from_ref(&task), &[]).unwrap()
+        };
+        let bound = look(Some(7), &team);
+        assert_eq!(bound.members[0].brief.matches(REPORT_LINE).count(), 1);
+        let argv = bound.launches[0].argv.join("\0");
+        assert_eq!(argv.matches(REPORT_LINE).count(), 1);
+        let absent = look(None, &team);
+        assert!(!absent.members[0].brief.contains(REPORT_LINE));
+        assert!(!absent.launches[0].argv.join("\0").contains(REPORT_LINE));
+        let mcp_off = look(Some(7), &Team { mcp: false, ..Team::default() });
+        assert!(!mcp_off.members[0].brief.contains(REPORT_LINE));
+        assert_ne!(bound.digest, absent.digest);
+        // The size limit counts the line.
+        let huge = Member { brief: "x".repeat(16 * 1024 - 10), ..task.clone() };
+        let scope = ReviewScope { root: "/root", session: "s", epoch: 1, coordinator: Some(7) };
+        let error = review(&scope, &team, &settings("--safe"), &[huge], &[]).err().unwrap();
+        assert_eq!(error, "prompt_too_large");
+    }
+
+    #[test]
+    fn the_title_is_part_of_the_reviewed_content() {
+        let team = Team { mcp: true, ..Team::default() };
+        let scope = ReviewScope { root: "/root", session: "s", epoch: 1, coordinator: None };
+        let member = Member {
+            provider: "codex".into(),
+            tab_name: "a".into(),
+            brief: "first\nsecond".into(),
+            ..Member::default()
+        };
+        let digest = |m: &Member| {
+            review(&scope, &team, &settings("--safe"), std::slice::from_ref(m), &[])
+                .unwrap()
+                .digest
+        };
+        let base = digest(&member);
+        let titled = Member { title: Some("another".into()), ..member.clone() };
+        assert_ne!(base, digest(&titled));
+        let explicit = Member { title: Some("first".into()), ..member.clone() };
+        assert_eq!(base, digest(&explicit), "an explicit default is the same reviewed content");
+        let invalid = Member { title: Some("t".repeat(81)), ..member.clone() };
+        let scope2 = scope;
+        let fails = review(&scope2, &team, &settings("--safe"), &[invalid], &[]).err();
+        assert_eq!(fails.as_deref(), Some("invalid_params"));
+    }
+
     #[test]
     fn independent_workers_can_share_a_provider_but_not_an_alias() {
         let member = |name: &str| Member {

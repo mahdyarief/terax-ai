@@ -42,6 +42,8 @@ pub(super) struct Coordinator {
     tab: u32,
     epoch: u32,
     proposals: HashMap<String, Proposal>,
+    /// requestId id -> fingerprint of the request a person declined.
+    declined: HashMap<String, String>,
     /// The bound terminal still runs, visible, in its Space and activation.
     pub(super) live: bool,
     /// The coordinator's tab name; only shown while `live`.
@@ -156,6 +158,41 @@ impl Coordinator {
         }
         Ok(members)
     }
+    pub(super) fn decline(
+        &mut self,
+        ids: &[String],
+        team: &Team,
+        now: u64,
+        permissions: Permissions,
+    ) -> Result<(), String> {
+        if !permissions.allows(Permission::Assign)
+            || !permissions.allows(Permission::Approve)
+        {
+            return Err("permission denied".into());
+        }
+        let distinct: std::collections::HashSet<_> = ids.iter().collect();
+        if !(1..=MAX_BATCH_MEMBERS).contains(&ids.len()) || distinct.len() != ids.len() {
+            return Err("invalid_params".into());
+        }
+        let mut taken = Vec::new();
+        for id in ids {
+            let proposal = self
+                .proposals
+                .get(id)
+                .filter(|p| p.current(team, now))
+                .ok_or("expired")?;
+            proposal.member.as_ref().ok_or("already claimed")?;
+            taken.push((id.clone(), proposal.digest.clone()));
+        }
+        if self.declined.len() + taken.len() > 64 {
+            self.declined.clear();
+        }
+        for (id, digest) in taken {
+            self.proposals.remove(&id);
+            self.declined.insert(id, digest);
+        }
+        Ok(())
+    }
     fn propose(
         &mut self,
         request: &Value,
@@ -171,22 +208,9 @@ impl Coordinator {
             .or(role.map(|r| r.provider.as_str()))
             .ok_or("invalid_params")?;
         let id = fingerprint((&request["requestId"], self.pty, self.epoch))?;
-        let digest = fingerprint(request)?;
-        let now = clock();
-        self.proposals.retain(|_, p| p.current(team, now));
-        if let Some(old) = self.proposals.get(&id) {
-            if old.digest != digest {
-                return Err("request_conflict".into());
-            }
-            return Ok(
-                json!({"proposalId":id,"status":if old.member.is_some(){"pending_review"}else{"claimed"}}),
-            );
-        }
-        if self.proposals.len() >= 16 {
-            return Err("queue_full".into());
-        }
-        let member = Member {
+        let mut member = Member {
             provider: provider.to_string(),
+            title: request["title"].as_str().map(str::to_owned),
             model: request["model"].as_str().map(str::to_owned),
             role: role.map(|r| r.id.clone()),
             tab_name: request["name"]
@@ -200,6 +224,34 @@ impl Coordinator {
             origin: request["origin"].as_str().map(str::to_owned),
             ..Default::default()
         };
+        member.title = Some(super::super::worker_request::resolve_title(
+            member.title.as_deref(),
+            &member.brief,
+        )?);
+        let mut normalized = request.clone();
+        if let Some(object) = normalized.as_object_mut() {
+            object.insert("title".into(), json!(member.title));
+        }
+        let digest = fingerprint(&normalized)?;
+        let now = clock();
+        self.proposals.retain(|_, p| p.current(team, now));
+        if let Some(old) = self.declined.get(&id) {
+            if *old != digest {
+                return Err("request_conflict".into());
+            }
+            return Ok(json!({"proposalId":id,"status":"declined"}));
+        }
+        if let Some(old) = self.proposals.get(&id) {
+            if old.digest != digest {
+                return Err("request_conflict".into());
+            }
+            return Ok(
+                json!({"proposalId":id,"status":if old.member.is_some(){"pending_review"}else{"claimed"}}),
+            );
+        }
+        if self.proposals.len() >= 16 {
+            return Err("queue_full".into());
+        }
         team_store::compose(team, std::slice::from_ref(&member))?;
         let agent = agent_command::resolve(settings, &member.provider, WORKER_SCOPE)
             .map_err(|e| e.code())?;
@@ -252,6 +304,7 @@ pub(super) fn bind(
         tab,
         epoch: meta.orchestration.unwrap_or_default().activation_epoch,
         proposals: HashMap::new(),
+        declined: HashMap::new(),
         stops: HashMap::new(),
         live: true,
         name: String::new(),
@@ -293,8 +346,10 @@ fn follow_up(run: &continuation::Past, op: &str, args: &Value) -> Value {
 }
 
 fn public_run(id: &str, run: &Live) -> Value {
-    let mut value = json!({"runId":id,"name":run.name,"provider":run.provider,
-        "revision":run.task_revision,"report":run.report,"complete":run.complete,
+    let mut value = json!({"runId":id,"name":run.name,"title":run.title,
+        "provider":run.provider,"revision":run.task_revision,"report":run.report,
+        "complete":run.complete,"status":run_status(run),"child":true,
+        "startedAt":run.started_at,"updatedAt":run.updated_at,
         "conversation":conversation(run.continued)});
     if let Some(model) = &run.model {
         value["model"] = json!(model);
@@ -327,6 +382,12 @@ pub(crate) fn public_agent(
     let result = app
         .state::<WorkspaceService>()
         .with_session(|s| dispatch_scoped(s, app, pane, pty, op, args));
+    let writes = app
+        .state::<Mutex<Workers>>()
+        .lock()
+        .map(|mut host| host.take_task_writes())
+        .unwrap_or_default();
+    tasks::flush(writes);
     if !op.is_empty() {
         panel_topic::sync(app, None);
     }
@@ -369,8 +430,15 @@ fn dispatch_scoped(
     }
     let registry = app.state::<Mutex<Workers>>();
     let mut host = registry.lock().map_err(|_| "unavailable")?;
+    let tasks_path = super::super::team_store::tasks_path(
+        &s.path,
+        &meta.id,
+        meta.root.as_deref().ok_or("no_context")?,
+    )?;
+    host.tasks.ensure(&meta.id, tasks_path);
     let Workers {
         live,
+        tasks,
         exited,
         coordinators,
         report_seq,
@@ -424,12 +492,17 @@ fn dispatch_scoped(
                 let message = args["message"].as_str().ok_or("invalid_params")?;
                 let root = meta.root.as_deref().ok_or("no_context")?;
                 let file = args["artifact"].as_str().map(|f| result_file(root, f)).transpose()?;
-                run.set_report(message, file);
+                let state = args["state"].as_str().unwrap_or("progress");
+                if !matches!(state, "progress" | "question" | "failed") {
+                    return Err("invalid_params".into());
+                }
+                run.set_report_state(message, file, (state != "progress").then_some(state));
                 // A name can move to another tab after a report. The approval
                 // revision must not match a different worker's report.
                 *report_seq = report_seq.checked_add(1).ok_or("revision_overflow")?;
                 run.task_revision = *report_seq;
-                Ok(json!({"status":"reported"}))
+                tasks.touch(&meta.id);
+                Ok(json!({"status":run_status(run)}))
             }
             _ => Err("permission_denied".into()),
         };
@@ -571,6 +644,8 @@ fn dispatch_scoped(
                 return Err("stale_context".into());
             }
             r.complete = true;
+            r.updated_at = clock();
+            tasks.touch(&meta.id);
 
             Ok(json!({"status":"complete"}))
         }
@@ -582,6 +657,61 @@ fn dispatch_scoped(
 pub(super) mod tests {
     use super::super::super::worker_roles::{Role, Skill};
     use super::*;
+
+    #[test]
+    fn declining_needs_rights_and_a_declined_request_answers_declined() {
+        let team = role_less_team();
+        let mut c = bound(&model_on());
+        let args = json!({"name":"qa","provider":"claude","brief":"one","requestId":"req"});
+        let first = c.propose(&args, &team, &Settings::default()).unwrap();
+        let id = first["proposalId"].as_str().unwrap().to_owned();
+        let now = clock();
+        assert_eq!(
+            c.decline(std::slice::from_ref(&id), &team, now, Permissions::none()).err().as_deref(),
+            Some("permission denied")
+        );
+        assert_eq!(c.pending(&team, &Settings::default(), now).len(), 1);
+        let allowed = Permissions::none().allow(Permission::Assign).allow(Permission::Approve);
+        c.decline(std::slice::from_ref(&id), &team, now, allowed).unwrap();
+        assert_eq!(c.pending(&team, &Settings::default(), now).len(), 0);
+        assert_eq!(
+            c.propose(&args, &team, &Settings::default()).unwrap(),
+            json!({"proposalId":id,"status":"declined"})
+        );
+        for changed in [
+            json!({"name":"qa","provider":"claude","brief":"one","requestId":"req","title":"Other"}),
+            json!({"name":"qa","provider":"claude","brief":"two","requestId":"req"}),
+        ] {
+            assert_eq!(
+                c.propose(&changed, &team, &Settings::default()).unwrap_err(),
+                "request_conflict"
+            );
+        }
+    }
+
+    #[test]
+    fn a_title_is_defaulted_from_the_brief_and_part_of_the_proposal() {
+        let team = role_less_team();
+        let mut c = bound(&model_on());
+        let args = json!({"name":"qa","provider":"claude","brief":"first line\nsecond","requestId":"r"});
+        let id = c.propose(&args, &team, &Settings::default()).unwrap()["proposalId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let member = c.claim(&[id], &team, clock()).unwrap().remove(0);
+        assert_eq!(member.title.as_deref(), Some("first line"));
+        assert!(member.brief.contains("first line"));
+
+        let mut other = bound(&model_on());
+        let mut titled = json!({"name":"qa","provider":"claude","brief":"b","requestId":"r","title":"One"});
+        other.propose(&titled, &team, &Settings::default()).unwrap();
+        titled["title"] = json!("Two");
+        assert_eq!(
+            other.propose(&titled, &team, &Settings::default()).unwrap_err(),
+            "request_conflict"
+        );
+    }
+
     #[test]
     fn retries_never_recreate_claimed_drafts() {
         let mut c = coordinator(4, true, 2);
@@ -658,6 +788,7 @@ pub(super) mod tests {
             tab: 3,
             epoch,
             proposals: HashMap::new(),
+            declined: HashMap::new(),
             stops: HashMap::new(),
             live,
             name: "lead".into(),

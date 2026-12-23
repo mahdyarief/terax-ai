@@ -34,6 +34,7 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
         "agent_status" => &[("name", 64, false)],
         "agent_spawn" => &[
             ("name", 64, false),
+            ("title", 0, false),
             ("role", 128, false),
             ("provider", 64, false),
             ("model", 64, false),
@@ -42,6 +43,7 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
         ],
         "agent_assign" | "task_create" => &[
             ("name", 64, false),
+            ("title", 0, false),
             ("brief", 8192, true),
             ("requestId", 128, false),
         ],
@@ -58,7 +60,11 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             ("message", 2048, false),
             ("artifact", 1024, false),
         ],
-        "task_report" => &[("message", 2048, true), ("artifact", 1024, false)],
+        "task_report" => &[
+            ("message", 2048, true),
+            ("artifact", 1024, false),
+            ("state", 16, false),
+        ],
         "task_complete" => &[("name", 64, false), ("revision", 0, false)],
         "skill_read" => &[("id", 128, false)],
         _ => unreachable!("AGENT_OPS covers every handled operation"),
@@ -74,13 +80,23 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
         let Some(value) = obj.get(key) else {
             if matches!(
                 (op, key),
-                ("agent_spawn", "role" | "provider" | "model") | ("task_report", "artifact")
+                ("agent_spawn", "role" | "provider" | "model")
+                    | ("task_report", "artifact" | "state")
+                    | ("agent_spawn" | "agent_assign" | "task_create", "title")
             ) {
                 continue;
             }
             return Err(invalid(format!("{key} is required")));
         };
-        if key == "revision" {
+        if key == "title" {
+            out.insert(key.to_string(), Value::String(title(value)?));
+        } else if key == "state" {
+            let state = value
+                .as_str()
+                .filter(|s| matches!(*s, "progress" | "question" | "failed"))
+                .ok_or_else(|| invalid("state must be progress, question or failed"))?;
+            out.insert(key.to_string(), Value::String(state.to_string()));
+        } else if key == "revision" {
             let revision = value
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())
@@ -117,6 +133,22 @@ fn check_spawn(args: &Map<String, Value>) -> Result<(), String> {
         return Err(invalid("model has unsupported characters"));
     }
     Ok(())
+}
+
+fn title(value: &Value) -> Result<String, String> {
+    let s = value
+        .as_str()
+        .ok_or_else(|| invalid("title must be a string"))?;
+    if s.trim().is_empty() {
+        return Err(invalid("title must not be blank"));
+    }
+    if s.chars().count() > 80 {
+        return Err(invalid("title exceeds 80 characters"));
+    }
+    if s.chars().any(char::is_control) {
+        return Err(invalid("title contains control characters"));
+    }
+    Ok(s.to_string())
 }
 
 fn text(value: &Value, key: &str, max: usize, multiline: bool) -> Result<String, String> {
@@ -163,6 +195,35 @@ mod tests {
             assert_invalid(op, json!("x"));
         }
     }
+
+    #[test]
+    fn titles_and_report_states_are_validated() {
+        for op in ["agent_spawn", "agent_assign", "task_create"] {
+            let mut args = json!({"name":"a","brief":"b","requestId":"q"});
+            if op == "agent_spawn" { args["provider"] = json!("claude"); }
+            args["title"] = json!("short title");
+            assert_eq!(validate(op, args.clone()).unwrap(), args);
+            for bad in [json!(""), json!("   "), json!("a\nb"), json!("a".repeat(81)), json!(1)] {
+                let mut args = args.clone();
+                args["title"] = bad.clone();
+                assert_invalid(op, args);
+            }
+            let mut long = args.clone();
+            long["title"] = json!("é".repeat(80));
+            assert_eq!(validate(op, long.clone()).unwrap(), long, "80 characters, not bytes");
+            let mut args = json!({"name":"a","brief":"b","requestId":"q"});
+            if op == "agent_spawn" { args["provider"] = json!("claude"); }
+            assert!(validate(op, args).is_ok(), "title is optional");
+        }
+        for state in ["progress", "question", "failed"] {
+            let args = json!({"message":"m","state":state});
+            assert_eq!(validate("task_report", args.clone()).unwrap(), args);
+        }
+        for bad in [json!(""), json!("done"), json!("Question"), json!(1)] {
+            assert_invalid("task_report", json!({"message":"m","state":bad}));
+        }
+    }
+
     #[test]
     fn empty_ops_accept_only_an_empty_object() {
         for op in ["agent_list", "skill_list", "role_list"] {

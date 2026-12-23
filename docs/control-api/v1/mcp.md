@@ -90,14 +90,14 @@ on every call.
 | `get_diagnostics` | Any allowed pane | `path`, optional `offset`, `revision` | Reads the diagnostics of an open file; `not_analyzed` when it is not open. `offset` above 0 needs `revision`. |
 | `agent_list` | Coordinator | none | Lists live non-manual workers owned by this coordinator, with `model` when known. `conversation` is `continues` when the run continued an earlier worker's conversation, otherwise `new`. |
 | `agent_status` | Coordinator | `name` | Reads one of those workers' current status, with the same fields. |
-| `agent_spawn` | Coordinator | `name`, `brief`, `requestId`, and `role` or `provider` (or both), optional `model` | Proposes one new worker; requires human approval. |
-| `agent_assign` | Coordinator | `name`, `brief`, `requestId` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. Also works after that worker's process has exited. See [Continuing a conversation](#continuing-a-conversation). |
-| `task_create` | Coordinator | `name`, `brief`, `requestId` | Same as `agent_assign`. |
+| `agent_spawn` | Coordinator | `name`, `brief`, `requestId`, and `role` or `provider` (or both), optional `title`, `model` | Proposes one new worker; requires human approval. |
+| `agent_assign` | Coordinator | `name`, `brief`, `requestId`, optional `title` | Proposes a follow-up run for a worker owned by this coordinator, reusing its role, provider and model; requires human review. Also works after that worker's process has exited. See [Continuing a conversation](#continuing-a-conversation). |
+| `task_create` | Coordinator | `name`, `brief`, `requestId`, optional `title` | Same as `agent_assign`. |
 | `agent_stop` | Coordinator | `name`, `requestId` | Requests confirmation to stop a worker. |
 | `task_send` | Coordinator | `id`, `requestId`, `message` | Leaves a message for one worker; `id` is its `runId` from `agent_list`. Nothing is typed into its terminal. |
 | `task_artifact` | Coordinator | `id`, `requestId`, `message`, `artifact` | Same, with an existing file named relative to the Space root. The file is not copied. |
 | `task_inbox` | Worker | none | Reads the messages for its own run: `requestId`, `message`, `artifact`. The newest 32 are kept. Messages from before a person took the worker over are no longer delivered. |
-| `task_report` | Worker | `message`, optional `artifact` | Records the worker's progress report, with a result file named relative to the Space root. `agent_list` and `agent_status` give its path as `artifact`, never its content. The next report replaces both. |
+| `task_report` | Worker | `message`, optional `artifact`, `state` (`progress`, default; `question` or `failed`) | Records the worker's progress report, with a result file named relative to the Space root. A `question` report asks the person something and raises the waiting count; a later progress report clears `question` and `failed`. `agent_list` and `agent_status` give its path as `artifact`, never its content. The next report replaces both. |
 | `task_complete` | Coordinator | `name`, `revision` | Marks a worker complete only after a report and at the matching revision. |
 | `skill_list` | Coordinator, Worker | none | Coordinator: shared skill ids. Worker: its assigned skill ids (shared + role + worker + task skills). |
 | `skill_read` | Coordinator, Worker | `id` | Reads one skill from the same allowed set. |
@@ -111,7 +111,9 @@ gone they fail; see [Identity](contract.md#identity).
 String bounds enforced both by MCP schema/CLI validation and the host:
 `name` ≤ 64, `role`/`id`/`requestId` ≤ 128, `brief` ≤ 8192, `message` ≤ 2048
 (256 for `notify`), `artifact` ≤ 1024 and `path` ≤ 4096 bytes, and all must be
-non-empty. A `message` for `task_send` or `task_artifact` is one line. Unknown fields are rejected.
+non-empty. `title` is one line of 1 to 80 characters; when omitted it is the
+first non-empty line of `brief`, cut to 80 characters. `state` is one of
+`progress`, `question` or `failed`. A `message` for `task_send` or `task_artifact` is one line. Unknown fields are rejected.
 
 For `agent_spawn`:
 
@@ -151,8 +153,10 @@ epoch) and return:
 ```
 
 - Proposals live for 10 minutes and the queue holds at most 16 entries; a
-  reused `requestId` with different arguments returns `request_conflict`, while
-  an identical retry is idempotent (`pending_review` or `claimed`). After 10
+  reused `requestId` with different arguments (including a different title)
+  returns `request_conflict`, while an identical retry is idempotent
+  (`pending_review` or `claimed`). A declined proposal answers `declined` for
+  that `requestId`. After 10
   minutes or a team settings save the host forgets a `requestId`, claimed ones
   included, so the same call then makes a new proposal, which again needs approval.
 - A human sees the proposal under "Coordinator proposals" in `WorkerPanel`,
@@ -236,22 +240,29 @@ terax diff <file> [--staged] [--focus]
 terax diagnostics <file> [--offset <n> --revision <n>]
 terax agent list
 terax agent status --tab <name>
-terax agent spawn --tab <name> [--role <role-id>] [--provider <agent-id>] [--model <model>] --brief "<text>" --request-id <id>
-terax agent assign --tab <name> --brief "<text>" --request-id <id>
-terax task create --tab <name> --brief "<text>" --request-id <id>
+terax agent spawn --tab <name> [--title "<title>"] [--role <role-id>] [--provider <agent-id>] [--model <model>] --brief "<text>" --request-id <id>
+terax agent assign --tab <name> [--title "<title>"] --brief "<text>" --request-id <id>
+terax task create --tab <name> [--title "<title>"] --brief "<text>" --request-id <id>
 terax agent stop --tab <name> --request-id <id>
 terax task send --id <run-id> --message "<text>" --request-id <id>
 terax task artifact --id <run-id> --message "<text>" --request-id <id> --artifact <file>
 terax task inbox
-terax task report --message "<text>" [--artifact <file>]
+terax task report --message "<text>" [--artifact <file>] [--state progress|question|failed]
 terax task complete --tab <name> --revision <n>
+terax agent wait [--since <cursor>] [--seconds 1..600]
 terax skill list
 terax skill read --id <skill-id>
 terax role list
 ```
 
 Flags map to the same camelCase API fields (`--tab` → `name`,
-`--request-id` → `requestId`, etc.). `agent spawn` needs `--role` or
+`--request-id` → `requestId`, `--title` → `title`, `--state` → `state`, etc.).
+`terax agent wait` is CLI only: it calls `agent_list` every 2 seconds until the
+cursor (name, revision, report, complete and the set of runs) differs from
+`--since`, or the time (default 100 seconds) is over, and prints
+`{ changed, cursor, agents }`. A refused `agent_list` ends it with that error.
+When `team.mcp` is on and a coordinator is bound, each worker brief ends with
+the fixed line that names `terax task report` and `terax task inbox`. `agent spawn` needs `--role` or
 `--provider`, with the same errors as MCP. Unknown or duplicate flags are usage
 errors. The CLI offers no approve, launch, takeover, settings, or coordinator
 binding commands.

@@ -7,6 +7,11 @@ pub(super) fn path(workspace: &Path, space: &str, root: &str) -> Result<PathBuf,
     Ok(workspace.with_file_name(format!("workers-{key}.json")))
 }
 
+pub(super) fn tasks_path(workspace: &Path, space: &str, root: &str) -> Result<PathBuf, String> {
+    let key = fingerprint((space, root))?;
+    Ok(workspace.with_file_name(format!("tasks-{key}.json")))
+}
+
 pub(super) fn load(path: &Path) -> Result<Team, String> {
     use std::io::Read;
     let file = match std::fs::File::open(path) {
@@ -53,6 +58,10 @@ pub(super) fn compose(team: &Team, members: &[Member]) -> Result<Vec<Member>, St
             }
             team.check_model(&m.provider, m.model.as_deref())?;
             let mut member = m.clone();
+            member.title = Some(super::worker_request::resolve_title(
+                m.title.as_deref(),
+                &m.brief,
+            )?);
             member.brief = team.compose(
                 m.role.as_deref(),
                 &m.provider,

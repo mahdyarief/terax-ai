@@ -42,6 +42,7 @@ export type ShortcutId =
   | "view.zoomReset"
   | "view.zenMode"
   | "agent.focusAttention"
+  | "agents.togglePanel"
   | "settings.open"
   | "sidebar.toggle"
   | "editor.undo"

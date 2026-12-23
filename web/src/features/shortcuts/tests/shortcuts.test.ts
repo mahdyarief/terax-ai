@@ -1,3 +1,21 @@
+
+describe("agents.togglePanel", () => {
+  it("is a General shortcut bound to Cmd+Shift+Y on macOS and Ctrl+Shift+Y elsewhere", () => {
+    const meta = buildShortcuts(true).find((s) => s.id === "agents.togglePanel");
+    expect(meta?.label).toBe("Toggle Agents panel");
+    expect(meta?.group).toBe("General");
+    expect(meta?.defaultBindings).toEqual([
+      { shift: true, meta: true, key: "y" },
+    ]);
+    const other = buildShortcuts(false).find(
+      (s) => s.id === "agents.togglePanel",
+    );
+    expect(other?.defaultBindings).toEqual([
+      { ctrl: true, shift: true, key: "y" },
+    ]);
+  });
+});
+
 import { describe, expect, it } from "vitest";
 import { MOD_PROP } from "@/core/platform";
 import {

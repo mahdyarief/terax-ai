@@ -54,6 +54,7 @@ space.overview: Shift+Cmd+s
 explorer.search: Shift+Cmd+f
 search.focus: Cmd+f
 agent.focusAttention: Shift+Cmd+a
+agents.togglePanel: Shift+Cmd+y
 sidebar.toggle: Cmd+b, Shift+Cmd+b
 explorer.focus: Shift+Cmd+e
 explorer.toggleHidden: Shift+Cmd+.

@@ -25,6 +25,23 @@ fn model() -> Value {
     })
 }
 
+fn title() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 80,
+        "description": "Short title shown in the Tasks list. Defaults to the first line of the brief.",
+    })
+}
+
+fn report_state() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["progress", "question", "failed"],
+        "description": "progress (default), question or failed.",
+    })
+}
+
 fn revision() -> Value {
     json!({ "type": "integer", "minimum": 0, "maximum": 4294967295u32 })
 }
@@ -48,6 +65,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             "Propose one named worker with its initial brief, from a saved role or, without one, a provider and optional model. Call once per worker to propose several; a person approves them before anything starts.",
             json!({
                 "name": text(64),
+                "title": title(),
                 "role": text(128),
                 "provider": provider(),
                 "model": model(),
@@ -60,6 +78,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             "Assign a new brief to an existing named worker.",
             json!({
                 "name": text(64),
+                "title": title(),
                 "brief": text(8192),
                 "requestId": text(128),
             }),
@@ -74,6 +93,7 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             "Create a task for a named worker.",
             json!({
                 "name": text(64),
+                "title": title(),
                 "brief": text(8192),
                 "requestId": text(128),
             }),
@@ -95,8 +115,8 @@ pub(super) fn tool(op: &str) -> Option<Value> {
             json!(["id", "requestId", "message", "artifact"]),
         ),
         "task_report" => (
-            "Record a progress report, optionally with a workspace-relative result file.",
-            json!({ "message": text(2048), "artifact": text(1024) }),
+            "Record a progress report, optionally with a workspace-relative result file and state.",
+            json!({ "message": text(2048), "artifact": text(1024), "state": report_state() }),
             json!(["message"]),
         ),
         "task_complete" => (
@@ -169,9 +189,10 @@ mod tests {
     fn optional(op: &str) -> Value {
         match op {
             "agent_spawn" => json!({
-                "role": text(128), "provider": provider(), "model": model()
+                "title": title(), "role": text(128), "provider": provider(), "model": model()
             }),
-            "task_report" => json!({ "artifact": text(1024) }),
+            "agent_assign" | "task_create" => json!({ "title": title() }),
+            "task_report" => json!({ "artifact": text(1024), "state": report_state() }),
             _ => json!({}),
         }
     }
@@ -250,6 +271,7 @@ mod tests {
             vec![("provider", "claude"), ("model", "a b")],
             vec![("provider", "commandcode")],
             vec![("provider", "Not An Id")],
+            vec![("provider", "claude"), ("title", "Short title")],
         ];
         for extra in cases {
             let mut words = ["agent", "spawn"].map(String::from).to_vec();
@@ -270,6 +292,22 @@ mod tests {
             let mcp = validate("agent_spawn", Value::Object(args));
             let cli = crate::agent_cli::parse(&words).map(|(_, params)| params);
             assert_eq!(cli, mcp, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn report_state_matches_between_mcp_and_cli() {
+        let properties = tool("task_report").unwrap()["inputSchema"]["properties"].clone();
+        assert!(properties.get("state").is_some());
+        for state in ["progress", "question", "failed", "done"] {
+            let words: Vec<String> = ["task", "report", "--message", "m", "--state", state]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            let mcp = validate("task_report", json!({"message": "m", "state": state}));
+            let cli = crate::agent_cli::parse(&words).map(|(_, params)| params);
+            assert_eq!(cli.is_ok(), mcp.is_ok(), "{state}");
+            assert_eq!(cli, mcp, "{state}");
         }
     }
 

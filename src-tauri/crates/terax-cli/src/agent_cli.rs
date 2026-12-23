@@ -12,6 +12,8 @@ const FLAGS: &[(&str, &str)] = &[
     ("--id", "id"),
     ("--revision", "revision"),
     ("--message", "message"),
+    ("--title", "title"),
+    ("--state", "state"),
 ];
 
 pub(super) fn parse(args: &[String]) -> Result<(String, Value), String> {
@@ -19,6 +21,9 @@ pub(super) fn parse(args: &[String]) -> Result<(String, Value), String> {
         [group, sub, rest @ ..] => (op(group, sub)?, rest),
         _ => return Err("usage: missing agent command".to_string()),
     };
+    if op == "agent_wait" {
+        return wait_args(rest).map(|params| (op.to_string(), params));
+    }
     let mut params = Map::new();
     let mut index = 0;
     while index < rest.len() {
@@ -53,6 +58,7 @@ fn op(group: &str, sub: &str) -> Result<&'static str, String> {
         ("agent", "spawn") => Ok("agent_spawn"),
         ("agent", "assign") => Ok("agent_assign"),
         ("agent", "stop") => Ok("agent_stop"),
+        ("agent", "wait") => Ok("agent_wait"),
         ("task", "create") => Ok("task_create"),
         ("task", "send") => Ok("task_send"),
         ("task", "artifact") => Ok("task_artifact"),
@@ -64,6 +70,45 @@ fn op(group: &str, sub: &str) -> Result<&'static str, String> {
         ("role", "list") => Ok("role_list"),
         _ => Err(format!("unknown command: {group} {sub}")),
     }
+}
+
+fn wait_args(rest: &[String]) -> Result<Value, String> {
+    let mut params = Map::new();
+    let mut index = 0;
+    while index < rest.len() {
+        let flag = rest[index].as_str();
+        if !matches!(flag, "--since" | "--seconds") {
+            return Err(format!("unknown option: {flag}"));
+        }
+        let value = rest
+            .get(index + 1)
+            .ok_or_else(|| format!("option requires a value: {flag}"))?;
+        index += 2;
+        match flag {
+            "--since" => {
+                if params.contains_key("since") {
+                    return Err("duplicate option: --since".into());
+                }
+                params.insert("since".into(), Value::String(value.clone()));
+            }
+            "--seconds" => {
+                if params.contains_key("seconds") {
+                    return Err("duplicate option: --seconds".into());
+                }
+                let seconds = value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=600).contains(n))
+                    .ok_or_else(|| "invalid_params: seconds must be from 1 to 600".to_string())?;
+                params.insert("seconds".into(), Value::from(seconds));
+            }
+            _ => return Err(format!("unknown option: {flag}")),
+        }
+    }
+    if !params.contains_key("seconds") {
+        params.insert("seconds".into(), Value::from(100));
+    }
+    Ok(Value::Object(params))
 }
 
 #[cfg(test)]
@@ -148,6 +193,32 @@ mod tests {
                 "task_complete",
                 json!({"name": "w", "revision": 3}),
             ),
+            (
+                &["agent", "spawn", "--tab", "w", "--title", "Fix", "--provider", "claude",
+                  "--brief", "b", "--request-id", "q"],
+                "agent_spawn",
+                json!({"name": "w", "title": "Fix", "provider": "claude", "brief": "b", "requestId": "q"}),
+            ),
+            (
+                &["task", "create", "--tab", "w", "--title", "Fix", "--brief", "b", "--request-id", "q"],
+                "task_create",
+                json!({"name": "w", "title": "Fix", "brief": "b", "requestId": "q"}),
+            ),
+            (
+                &["task", "report", "--message", "ok", "--state", "question"],
+                "task_report",
+                json!({"message": "ok", "state": "question"}),
+            ),
+            (
+                &["agent", "wait"],
+                "agent_wait",
+                json!({"seconds": 100}),
+            ),
+            (
+                &["agent", "wait", "--since", "abc", "--seconds", "5"],
+                "agent_wait",
+                json!({"since": "abc", "seconds": 5}),
+            ),
             (&["skill", "list"], "skill_list", json!({})),
             (
                 &["skill", "read", "--id", "s"],
@@ -214,6 +285,15 @@ mod tests {
             &["task", "complete", "--tab", "w", "--revision", "4294967296"],
             &["skill", "read", "--id", "   "],
             &["task", "report", "--message", "bad\rline"],
+            &["task", "report", "--message", "x", "--state", "done"],
+            &["agent", "spawn", "--tab", "w", "--title", "", "--provider", "claude", "--brief", "b", "--request-id", "q"],
+            &["agent", "spawn", "--tab", "w", "--provider", "claude", "--brief", "b", "--request-id", "q", "--title", "a\nb"],
+            &["agent", "wait", "--seconds", "0"],
+            &["agent", "wait", "--seconds", "601"],
+            &["agent", "wait", "--seconds", "nope"],
+            &["agent", "wait", "--since"],
+            &["agent", "wait", "--bogus"],
+            &["agent", "wait", "--since", "a", "--since", "b"],
         ];
         for args in invalid {
             assert!(run(args).is_err(), "{args:?}");

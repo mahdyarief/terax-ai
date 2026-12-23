@@ -53,7 +53,8 @@ Private terminals, remote Spaces and Spaces without a root get no operations.
 | Coordinator | `agent_list`, `agent_status`, `agent_spawn`, `agent_assign`, `agent_stop`, `task_create`, `task_send`, `task_artifact`, `task_complete`, `role_list`, `skill_list`, `skill_read` | The terminal a person bound as coordinator |
 | Worker | `task_report`, `task_inbox`, `skill_list`, `skill_read` | A running worker Terax started |
 
-The last two groups need orchestration ON for the Space and MCP enabled in the
+Coordinator and worker calls may pass `title` on `agent_spawn`,
+`agent_assign` and `task_create`, and `state` on `task_report`. The last two groups need orchestration ON for the Space and MCP enabled in the
 team settings. While a person has taken a worker over, it gets no worker
 operations; messages sent to it before that are no longer delivered. No operation runs a shell command, types into a terminal, writes
 a file or approves anything.

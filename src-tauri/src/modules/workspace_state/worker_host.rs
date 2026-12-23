@@ -84,17 +84,23 @@ impl Ticket {
 mod continuation;
 mod delegation;
 mod panel_topic;
+mod tasks;
 pub(crate) use continuation::session_seen;
 pub(crate) use delegation::public_agent;
 struct Live {
     inbox: mailbox::Mailbox,
     provider: String,
     model: Option<String>,
+    title: String,
+    started_at: u64,
+    updated_at: u64,
     skills: Vec<String>,
     owner_session: String,
     coordinator: Option<u32>,
     role: Option<String>,
     report: Option<String>,
+    /// "question" or "failed"; a progress report clears it.
+    report_state: Option<String>,
     /// The result file of the latest report, only ever passed on as a path.
     artifact: Option<mailbox::ResultRef>,
     /// The brief of a manual agent until the person has handled it. Terax
@@ -118,10 +124,23 @@ struct Live {
 }
 impl Live {
     /// A report proves the worker has its task, so the paste is over.
+    #[cfg(test)]
     fn set_report(&mut self, message: &str, artifact: Option<mailbox::ResultRef>) {
+        self.set_report_state(message, artifact, None);
+    }
+    fn set_report_state(
+        &mut self,
+        message: &str,
+        artifact: Option<mailbox::ResultRef>,
+        state: Option<&str>,
+    ) {
         self.report = Some(message.to_owned());
         self.artifact = artifact;
         self.paste = None;
+        self.report_state = state
+            .filter(|s| matches!(*s, "question" | "failed"))
+            .map(str::to_owned);
+        self.updated_at = clock();
     }
     /// Follow the bound tab by id; a rename or move never rebinds the run.
     fn follow_tab(&mut self, model: &Workspace, epoch: u64) {
@@ -143,6 +162,7 @@ impl Live {
 #[derive(Default)]
 pub(crate) struct Workers {
     registry: Registry,
+    tasks: tasks::Tasks,
     report_seq: u32,
     coordinators: HashMap<String, delegation::Coordinator>,
     tickets: HashMap<String, Ticket>,
@@ -158,6 +178,10 @@ pub(crate) struct Workers {
 fn run_status(run: &Live) -> &'static str {
     if run.complete {
         "complete"
+    } else if run.report_state.as_deref() == Some("question") {
+        "question"
+    } else if run.report_state.as_deref() == Some("failed") {
+        "failed"
     } else if run.report.is_some() {
         "reported"
     } else if run.manual {
@@ -280,6 +304,14 @@ impl Workers {
         } else if let Some(c) = self.coordinators.get_mut(space) {
             c.cancel_proposals();
         }
+    }
+
+    pub(super) fn clear_tasks(&mut self, space: &str, permissions: Permissions) -> Result<(), String> {
+        if !permissions.allows(Permission::Assign) {
+            return Err("permission denied".into());
+        }
+        self.tasks.clear(space);
+        Ok(())
     }
 
     pub(super) fn run_for_pty(&self, space_id: &str, pty: u32) -> Option<String> {
@@ -410,6 +442,17 @@ impl Workers {
         if may(Permission::Assign) && may(Permission::Approve) {
             count += c.open_proposals();
         }
+        if may(Permission::Assign) {
+            count += self
+                .live
+                .values()
+                .filter(|r| {
+                    r.space == space
+                        && !r.hidden
+                        && r.report_state.as_deref() == Some("question")
+                })
+                .count();
+        }
         if may(Permission::Stop) {
             let decidable = |stop: &&delegation::Stop| {
                 self.live.get(&stop.run).is_some_and(|r| {
@@ -471,9 +514,14 @@ impl Workers {
             if run.hidden || run.space != view.scope.space_id {
                 continue;
             }
+            let child = run.coordinator.is_some()
+                && self.coordinators.get(&run.space).is_some_and(|c| {
+                    c.live && Some(c.pty) == run.coordinator
+                });
             let mut row = json!({"runId":id,"tabId":run.tab,"tabName":run.name,"revision":run.revision,
+                "title":run.title,"startedAt":run.started_at,"updatedAt":run.updated_at,
                 "provider":run.provider,"report":run.report,"complete":run.complete,
-                "role":run.role,"status":run_status(run),
+                "role":run.role,"status":run_status(run),"child":child,
                 "canTakeover":!run.manual && view.permissions.allows(Permission::Takeover),
                 "canReturn":view.permissions.allows(Permission::Takeover)
                     && self.returnable(id, run, view.activation_epoch),
@@ -497,7 +545,13 @@ impl Workers {
             runs.push(row);
         }
         runs.sort_by_key(|r| r["tabId"].as_u64());
-        json!({"runs":runs})
+        let finished: Vec<_> = self
+            .tasks
+            .finished(&view.scope.space_id)
+            .iter()
+            .map(tasks::Task::json)
+            .collect();
+        json!({"runs":runs,"finished":finished,"canClear":view.permissions.allows(Permission::Assign)})
     }
 }
 
@@ -555,13 +609,15 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
             if s.stamp.boot_id.as_str() != req.boot_id {
                 return Err("stale_context".into());
             }
-            let meta = &s
+            let meta = s
                 .model
                 .spaces()
                 .iter()
                 .find(|sp| sp.meta.id == req.space_id)
                 .ok_or("unknown space")?
-                .meta;
+                .meta
+                .clone();
+            let meta = &meta;
             let (session, permissions) = caller.context(app, meta)?;
             check_enabled(meta, req.activation_epoch)?;
             let scope = SpaceScope::new(&req.boot_id, &req.space_id, &session).map_err(failure)?;
@@ -573,12 +629,15 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                 now_ms: clock(),
             };
             let mut host = state.lock().map_err(|_| "worker registry unavailable")?;
+            let outcome = (|| -> Result<Value, String> {
+            let root = meta.root.as_deref().unwrap_or_default();
+            let team_path = super::team_store::path(&s.path, &req.space_id, root)?;
+            let tasks_path = super::team_store::tasks_path(&s.path, &req.space_id, root)?;
+            host.tasks.ensure(&req.space_id, tasks_path);
             host.registry.observe_control(&view).map_err(failure)?;
             host.refresh(app, &view, &s.model);
             let key = |id: &str| fingerprint((&session, &req.space_id, req.activation_epoch, id));
             let mut response = host.snapshot(&view);
-            let root = meta.root.as_deref().unwrap_or_default();
-            let team_path = super::team_store::path(&s.path, &req.space_id, root)?;
             let manage = match caller {
                 Caller::Desktop(_) => true,
                 Caller::Browser(scope) => app
@@ -608,35 +667,39 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         return Err("permission denied".into());
                     }
                     let team = super::team_store::load(&team_path)?;
-                    let c = host
-                        .coordinators
-                        .get(&req.space_id)
-                        .filter(|c| c.valid(app, &s.model, meta, &team))
-                        .ok_or("stale_context")?;
-                    let stop = c
-                        .stops
-                        .get(id)
-                        .filter(|p| p.until > clock())
-                        .ok_or("expired")?;
-                    let run = host
-                        .live
-                        .get(&stop.run)
-                        .filter(|r| stop.matches(r, &session, c.pty))
-                        .ok_or("stale_context")?;
-                    let pty = run.pty;
-                    let pane = run.pane;
+                    let (run_id, pty, pane) = {
+                        let c = host
+                            .coordinators
+                            .get(&req.space_id)
+                            .filter(|c| c.valid(app, &s.model, meta, &team))
+                            .ok_or("stale_context")?;
+                        let stop = c
+                            .stops
+                            .get(id)
+                            .filter(|p| p.until > clock())
+                            .ok_or("expired")?;
+                        let run = host
+                            .live
+                            .get(&stop.run)
+                            .filter(|r| stop.matches(r, &session, c.pty))
+                            .ok_or("stale_context")?;
+                        (stop.run.clone(), run.pty, run.pane)
+                    };
                     let target = app.state::<PtyState>();
                     if target.pane_target(pane, Some(pty)).is_none() {
                         return Err("stale_context".into());
                     }
                     if *allow {
                         crate::modules::pty::worker::stop(&target, pty)?;
+                        let _ = host.registry.record_exit(&view, &run_id, &pty.to_string());
+                        host.leave(&run_id, Some("stopped"));
                     }
                     host.coordinators
                         .get_mut(&req.space_id)
                         .ok_or("stale_context")?
                         .stops
                         .remove(id);
+                    response = host.snapshot(&view);
                 }
                 Action::BindCoordinator { pane } => {
                     if !manage {
@@ -669,6 +732,25 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         .iter()
                         .map(|m| delegation::with_command(m, &settings))
                         .collect::<Vec<_>>());
+                }
+                Action::DeclineProposals { ids } => {
+                    if !permissions.allows(Permission::Assign)
+                        || !permissions.allows(Permission::Approve)
+                    {
+                        return Err("permission denied".into());
+                    }
+                    let team = super::team_store::load(&team_path)?;
+                    let c = host
+                        .coordinators
+                        .get_mut(&req.space_id)
+                        .filter(|c| c.valid(app, &s.model, meta, &team))
+                        .ok_or("stale_context")?;
+                    c.decline(ids, &team, clock(), permissions)?;
+                    response = host.snapshot(&view);
+                }
+                Action::ClearTasks => {
+                    host.clear_tasks(&req.space_id, permissions)?;
+                    response = host.snapshot(&view);
                 }
                 Action::Waiting => {
                     let viewer = Some((session.as_str(), permissions));
@@ -758,7 +840,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                     }
                     crate::modules::pty::worker::stop(&target, pty)?;
                     let _ = host.registry.record_exit(&view, run_id, &pty.to_string());
-                    host.retire(run_id);
+                    host.leave(run_id, Some("stopped"));
                     response = host.snapshot(&view);
                 }
                 Action::DismissBrief { run_id, revision } => {
@@ -879,9 +961,11 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         review(&scope, &team, &agent_settings(app), members, &resumes)?;
                     response["members"] = json!(members
                         .iter()
-                        .zip(launches.iter().zip(&continues))
-                        .map(|(m, (l, continues))| {
+                        .enumerate()
+                        .map(|(i, m)| {
+                            let (l, continues) = (&launches[i], &continues[i]);
                             let mut value = shown(m, Some(&l.command));
+                            value["title"] = json!(effective[i].title);
                             if let Some(origin) = &m.origin {
                                 value["conversation"] = json!(conversation(*continues));
                                 if *continues {
@@ -1133,13 +1217,21 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                         };
                         let before = view_bytes(&s.model);
                         let original = std::mem::replace(&mut s.model, staged.model);
+                        let started = clock();
                         host.live.insert(
                             start.run_id.clone(),
                             Live {
                                 inbox: mailbox::Mailbox::default(),
                                 provider: members[i].provider.clone(),
                                 model: members[i].model.clone(),
+                                title: members[i]
+                                    .title
+                                    .clone()
+                                    .unwrap_or_else(|| member.tab_name.clone()),
+                                started_at: started,
+                                updated_at: started,
                                 report: None,
+                                report_state: None,
                                 artifact: None,
                                 paste: launches[i].manual.then(|| members[i].brief.clone()),
                                 coordinator,
@@ -1174,6 +1266,7 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                             crate::modules::pty::worker::rollback(&ptys, pty, Some(&target));
                             return Err(error);
                         }
+                        host.tasks.touch(&req.space_id);
                         service.changed(s);
                         if let Some(t) = host.tickets.get_mut(approval_id) {
                             t.commit_member(i + 1 == count);
@@ -1187,6 +1280,11 @@ fn execute(app: &AppHandle, caller: &Caller, req: &Request) -> Result<Value, Str
                 }
             }
             Ok(response)
+            })();
+            let writes = host.take_task_writes();
+            drop(host);
+            tasks::flush(writes);
+            outcome
         });
         // Wait without any lock, then admit the same member again.
         let admission = admission.and_then(|value| match &claimed {
@@ -1256,6 +1354,223 @@ pub(super) mod tests {
             state: TicketState::Pending,
             resumes: Vec::new(),
         }
+    }
+
+
+    #[test]
+    fn every_way_out_of_live_records_a_task_state_once() {
+        let mut workers = Workers::default();
+        let mut done = live("space");
+        done.title = "Fix the import".into();
+        done.set_report_state("finished", None, None);
+        workers.live.insert("done".into(), done);
+        workers.leave("done", None);
+        assert!(!workers.live.contains_key("done"));
+
+        let mut ended = live("space");
+        ended.title = "No report".into();
+        workers.live.insert("ended".into(), ended);
+        workers.leave("ended", None);
+
+        let mut stopped = live("space");
+        stopped.title = "Stopped".into();
+        stopped.set_report_state("half", None, None);
+        workers.live.insert("stopped".into(), stopped);
+        workers.leave("stopped", Some("stopped"));
+
+        let mut failed = live("space");
+        failed.title = "Failed".into();
+        failed.set_report_state("boom", None, Some("failed"));
+        workers.live.insert("failed".into(), failed);
+        workers.leave("failed", None);
+
+        let finished = workers.tasks.finished("space");
+        let state = |id: &str| {
+            finished.iter().find(|t| t.task_id == id).map(|t| t.state.clone())
+        };
+        assert_eq!(state("done").as_deref(), Some("done"));
+        assert_eq!(state("ended").as_deref(), Some("ended"));
+        assert_eq!(state("stopped").as_deref(), Some("stopped"));
+        assert_eq!(state("failed").as_deref(), Some("failed"));
+        assert_eq!(finished[0].task_id, "failed", "newest first");
+        assert!(finished.iter().all(|t| t.title != "tab" && !t.title.is_empty()));
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let snapshot = workers.snapshot(&host_view(&scope));
+        assert_eq!(snapshot["runs"].as_array().unwrap().len(), 0);
+        assert_eq!(snapshot["finished"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn finished_tasks_keep_the_newest_fifty() {
+        let mut workers = Workers::default();
+        for i in 0..51 {
+            let run = Live { name: format!("w{i}"), title: format!("t{i}"), ..live("space") };
+            workers.live.insert(format!("r{i}"), run);
+            workers.leave(&format!("r{i}"), None);
+        }
+        let finished = workers.tasks.finished("space");
+        assert_eq!(finished.len(), 50);
+        assert_eq!(finished[0].task_id, "r50");
+        assert!(!finished.iter().any(|t| t.task_id == "r0"));
+        assert!(finished.iter().any(|t| t.task_id == "r1"));
+    }
+
+    #[test]
+    fn after_a_reload_a_running_task_is_unknown_and_nothing_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace.json");
+        let path = super::super::team_store::tasks_path(&workspace, "space", "/root").unwrap();
+        let mut workers = Workers::default();
+        workers.tasks.ensure("space", path.clone());
+        let run = Live {
+            title: "Long task".into(),
+            started_at: 12,
+            updated_at: 34,
+            ..live("space")
+        };
+        workers.live.insert("run".into(), run);
+        workers.tasks.touch("space");
+        let writes = workers.take_task_writes();
+        assert_eq!(writes.len(), 1);
+        tasks::flush(writes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let mut reloaded = Workers::default();
+        reloaded.tasks.ensure("space", path);
+        let finished = reloaded.tasks.finished("space");
+        assert_eq!(finished.len(), 1);
+        assert_eq!(
+            (&finished[0].task_id, &finished[0].title, &finished[0].state),
+            (&"run".to_string(), &"Long task".to_string(), &"unknown".to_string())
+        );
+        assert_eq!((finished[0].started_at, finished[0].ended_at), (12, 34));
+        assert!(reloaded.live.is_empty() && reloaded.coordinators.is_empty());
+        assert!(reloaded.tickets.is_empty());
+    }
+
+    #[test]
+    fn the_task_file_holds_no_brief_messages_session_id_or_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = super::super::team_store::tasks_path(
+            &dir.path().join("workspace.json"),
+            "space",
+            "/root",
+        )
+        .unwrap();
+        let mut workers = Workers::default();
+        workers.tasks.ensure("space", path.clone());
+        let mut run = live("space");
+        run.title = "Visible title".into();
+        run.paste = Some("SECRET BRIEF TEXT".into());
+        run.talk.seen("SESSION-SECRET-ID");
+        run.inbox
+            .send("user", "run", "req", "SECRET MESSAGE", None, None)
+            .unwrap();
+        workers.live.insert("run".into(), run);
+        workers.tasks.touch("space");
+        let writes = workers.take_task_writes();
+        let text = String::from_utf8(writes[0].1.clone()).unwrap();
+        for secret in ["SECRET BRIEF TEXT", "SESSION-SECRET-ID", "SECRET MESSAGE"] {
+            assert!(!text.contains(secret), "{secret}");
+        }
+        for field in ["brief", "messages", "command", "session", "env"] {
+            assert!(!text.contains(field), "{field}");
+        }
+        assert!(text.contains("Visible title"));
+
+        workers.leave("run", None);
+        assert!(workers.tasks.finished("space")[0].state == "ended");
+    }
+
+    #[test]
+    fn a_damaged_or_oversized_task_file_is_empty_and_left_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = super::super::team_store::tasks_path(
+            &dir.path().join("workspace.json"),
+            "space",
+            "/root",
+        )
+        .unwrap();
+        for bytes in [
+            b"not json".to_vec(),
+            vec![b'x'; 256 * 1024 + 1],
+            b"{\"tasks\":[{\"taskId\":1}]}".to_vec(),
+        ] {
+            std::fs::write(&path, &bytes).unwrap();
+            let mut workers = Workers::default();
+            workers.tasks.ensure("space", path.clone());
+            assert!(workers.tasks.finished("space").is_empty());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes, "must stay as it was");
+        }
+    }
+
+    #[test]
+    fn another_space_sees_no_finished_tasks() {
+        let run = live("a");
+        let workspace = std::path::Path::new("/tmp/workspace.json");
+        assert_ne!(
+            super::super::team_store::tasks_path(workspace, "a", "/root").unwrap(),
+            super::super::team_store::tasks_path(workspace, "b", "/root").unwrap()
+        );
+        let mut workers = Workers::default();
+        workers.tasks.finish("a", tasks::Task::finished("r", &run, "done", 1));
+        assert_eq!(workers.tasks.finished("a").len(), 1);
+        assert!(workers.tasks.finished("b").is_empty());
+        let scope = SpaceScope::new("boot", "b", "sess").unwrap();
+        let snapshot = workers.snapshot(&host_view(&scope));
+        assert!(snapshot["finished"].as_array().unwrap().is_empty());
+        assert!(snapshot["runs"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn clear_tasks_refuses_without_assign_and_empties_finished() {
+        let run = live("space");
+        let mut workers = Workers::default();
+        workers.tasks.finish("space", tasks::Task::finished("r", &run, "done", 1));
+        assert_eq!(
+            workers.clear_tasks("space", Permissions::none()).unwrap_err(),
+            "permission denied"
+        );
+        assert_eq!(workers.tasks.finished("space").len(), 1);
+        workers
+            .clear_tasks("space", Permissions::none().allow(Permission::Assign))
+            .unwrap();
+        assert!(workers.tasks.finished("space").is_empty());
+    }
+
+    #[test]
+    fn a_question_report_raises_waiting_and_a_progress_report_clears_it() {
+        let mut workers = Workers::default();
+        let mut run = live("space");
+        run.coordinator = Some(2);
+        run.title = "Ask".into();
+        run.started_at = 100;
+        run.set_report_state("need a choice", None, Some("question"));
+        workers.live.insert("q".into(), run);
+        workers
+            .coordinators
+            .insert("space".into(), delegation::tests::coordinator(5, true, 2));
+        let assign = Permissions::none().allow(Permission::Assign);
+        assert_eq!(workers.waiting("space", Some(("s", assign))), 1);
+        assert_eq!(workers.waiting("space", Some(("s", Permissions::none()))), 0);
+        let scope = SpaceScope::new("boot", "space", "s").unwrap();
+        let row = |w: &Workers| w.snapshot(&host_view(&scope))["runs"][0].clone();
+        let shown = row(&workers);
+        assert_eq!(shown["status"], "question");
+        assert_eq!(shown["title"], "Ask");
+        assert_eq!(shown["startedAt"], 100);
+        assert!(shown["updatedAt"].as_u64().is_some());
+
+        workers.live.get_mut("q").unwrap().set_report_state("failed", None, Some("failed"));
+        assert_eq!(row(&workers)["status"], "failed");
+        workers.live.get_mut("q").unwrap().set_report_state("working", None, None);
+        assert_eq!(row(&workers)["status"], "reported");
+        assert_eq!(workers.waiting("space", Some(("s", assign))), 0);
     }
 
     #[test]
@@ -1382,11 +1697,15 @@ pub(super) mod tests {
             inbox: Default::default(),
             provider: "codex".into(),
             model: None,
+            title: "tab".into(),
+            started_at: 0,
+            updated_at: 0,
             skills: Vec::new(),
             owner_session: "sess".into(),
             coordinator: None,
             role: Some("worker".into()),
             report: None,
+            report_state: None,
             artifact: None,
             paste: None,
             task_revision: 0,

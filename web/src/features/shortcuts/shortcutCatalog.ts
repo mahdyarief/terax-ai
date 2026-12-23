@@ -192,6 +192,11 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
     group: "AI",
   },
   {
+    id: "agents.togglePanel",
+    label: "Toggle Agents panel",
+    group: "General",
+  },
+  {
     id: "sidebar.toggle",
     label: "Toggle file explorer",
     group: "View",
