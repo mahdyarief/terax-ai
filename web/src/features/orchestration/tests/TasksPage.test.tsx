@@ -517,6 +517,7 @@ it("shows each paste state line in the right group with the right buttons", asyn
             status: "waiting_paste",
             revision: 1,
             canTakeover: false,
+            tabId: 9,
             brief: "Do the thing",
             ...(pasteState !== undefined
               ? { pasteState: pasteState as never }
@@ -533,7 +534,7 @@ it("shows each paste state line in the right group with the right buttons", asyn
   expect(
     within(running).getByText(lines.typing).getAttribute("aria-live"),
   ).toBe("polite");
-  expect(within(running).queryByRole("button", { name: "Copy" })).toBeNull();
+  expect(within(running).queryByRole("button", { name: "Copy & open tab" })).toBeNull();
   expect(
     within(running).queryByRole("button", { name: "I pasted it" }),
   ).toBeNull();
@@ -543,7 +544,7 @@ it("shows each paste state line in the right group with the right buttons", asyn
     mounted = await mountPaste(state);
     const needs = mounted.view.getByRole("region", { name: "Needs you" });
     expect(within(needs).getByText(lines[state])).toBeTruthy();
-    expect(within(needs).getByRole("button", { name: "Copy" })).toBeTruthy();
+    expect(within(needs).getByRole("button", { name: "Copy & open tab" })).toBeTruthy();
     expect(
       within(needs).getByRole("button", { name: "I pasted it" }),
     ).toBeTruthy();
@@ -553,7 +554,7 @@ it("shows each paste state line in the right group with the right buttons", asyn
   mounted = await mountPaste("pasted");
   const pasted = mounted.view.getByRole("region", { name: "Needs you" });
   expect(within(pasted).getByText(lines.pasted)).toBeTruthy();
-  expect(within(pasted).getByRole("button", { name: "Copy" })).toBeTruthy();
+  expect(within(pasted).getByRole("button", { name: "Copy & open tab" })).toBeTruthy();
   expect(
     within(pasted).queryByRole("button", { name: "I pasted it" }),
   ).toBeNull();
@@ -566,10 +567,10 @@ it("shows each paste state line in the right group with the right buttons", asyn
     const needs = mounted.view.getByRole("region", { name: "Needs you" });
     expect(
       within(needs).getByText(
-        'Copy the task and paste it in the tab "waiting".',
+        /^Copy the task, then .* and Enter in "waiting"\.$/,
       ),
     ).toBeTruthy();
-    expect(within(needs).getByRole("button", { name: "Copy" })).toBeTruthy();
+    expect(within(needs).getByRole("button", { name: "Copy & open tab" })).toBeTruthy();
     expect(
       within(needs).getByRole("button", { name: "I pasted it" }),
     ).toBeTruthy();

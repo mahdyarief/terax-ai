@@ -1,11 +1,11 @@
 import { Button } from "@/ui/button";
-import { CopyButton } from "@/ui/copy-button";
 import { Icon } from "@/ui/Icon";
 import { MenuItem } from "@/ui/menu-items";
 import { DropdownMenu } from "@/ui/menu-popup";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { agentName } from "./AgentSelect";
+import { PasteText, pasteHint } from "./PasteText";
 import StatusMenu, { MenuOpenWatcher, StatusText } from "./TaskStatus";
 import WorkerHandoff, { OpenFileButton } from "./WorkerHandoff";
 import type {
@@ -145,10 +145,6 @@ export function pasteStateLine(
   return typeof state === "string" && state in PASTE_STATE_TEXT
     ? PASTE_STATE_TEXT[state as PasteState]
     : undefined;
-}
-
-function pasteHint(tab?: string): string {
-  return `Copy the task and paste it in the tab ${tab ? `"${tab}"` : "of this worker"}.`;
 }
 
 export function isTypingPaste(run: {
@@ -422,34 +418,29 @@ export default function TaskRow(props: {
           </Show>
           <Show when={item().brief}>
             {(brief) => (
-              <>
-                <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
-                  {brief()}
-                </pre>
-                <Show when={!typingPaste()}>
-                  <div class="flex flex-wrap gap-2">
-                    <CopyButton text={brief()} label="Copy" />
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={disabled()}
-                      onClick={() => {
-                        const run = item().run;
-                        if (!run) return;
-                        void session.act({
-                          kind: "dismissBrief",
-                          runId: run.runId,
-                          revision: run.revision,
-                        });
-                      }}
-                    >
-                      {item().pasteState === "pasted"
-                        ? "I sent it"
-                        : "I pasted it"}
-                    </Button>
-                  </div>
-                </Show>
-              </>
+              <PasteText
+                text={brief()}
+                tabId={item().tabId}
+                focus={session.focus}
+                typing={typingPaste()}
+              >
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={disabled()}
+                  onClick={() => {
+                    const run = item().run;
+                    if (!run) return;
+                    void session.act({
+                      kind: "dismissBrief",
+                      runId: run.runId,
+                      revision: run.revision,
+                    });
+                  }}
+                >
+                  {item().pasteState === "pasted" ? "I sent it" : "I pasted it"}
+                </Button>
+              </PasteText>
             )}
           </Show>
         </div>
@@ -497,7 +488,17 @@ export default function TaskRow(props: {
         }}
       </Show>
       <div class="flex min-w-0 flex-wrap items-center gap-2">
-        <Show when={item().kind === "run" && item().tabId !== undefined}>
+        <Show
+          when={
+            item().kind === "run" &&
+            item().tabId !== undefined &&
+            !(
+              item().state === "waiting_paste" &&
+              item().brief &&
+              !typingPaste()
+            )
+          }
+        >
           <Button
             size="sm"
             variant="outline"
@@ -1099,29 +1100,29 @@ export function TaskItemRow(props: TaskItemRowProps) {
                       </p>
                     )}
                   </Show>
-                  <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
-                    {run().brief}
-                  </pre>
-                  <Show when={!isTypingPaste(run())}>
-                    <div class="flex flex-wrap gap-2">
-                      <CopyButton text={run().brief!} label="Copy" />
-                      <Button
-                        variant="outline"
-                        disabled={session.busy()}
-                        onClick={() => {
-                          void session.act({
-                            kind: "dismissBrief",
-                            runId: run().runId,
-                            revision: run().revision,
-                          });
-                        }}
-                      >
-                        {run().pasteState === "pasted"
-                          ? "I sent it"
-                          : "I pasted it"}
-                      </Button>
-                    </div>
-                  </Show>
+                  <PasteText
+                    text={run().brief!}
+                    tabId={run().tabId}
+                    focus={session.focus}
+                    typing={isTypingPaste(run())}
+                  >
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={session.busy()}
+                      onClick={() => {
+                        void session.act({
+                          kind: "dismissBrief",
+                          runId: run().runId,
+                          revision: run().revision,
+                        });
+                      }}
+                    >
+                      {run().pasteState === "pasted"
+                        ? "I sent it"
+                        : "I pasted it"}
+                    </Button>
+                  </PasteText>
                 </div>
               </Show>
             )}
@@ -1145,7 +1146,12 @@ export function TaskItemRow(props: TaskItemRowProps) {
             )}
           </Show>
           <div class="flex min-w-0 flex-wrap items-center gap-2">
-            <Show when={newest()?.tabId !== undefined}>
+            <Show
+              when={
+                newest()?.tabId !== undefined &&
+                !(waitingBrief() && newest()?.brief)
+              }
+            >
               <Button
                 variant="outline"
                 onClick={() => {

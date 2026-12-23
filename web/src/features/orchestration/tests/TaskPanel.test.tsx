@@ -1177,13 +1177,19 @@ describe("rows, menus and text", () => {
             brief: "Do the thing",
             pasteState: "typed",
             provider: "claude",
+            tabId: 9,
           },
         ],
       },
     });
     await settle();
     expect(view.getByText("Do the thing")).toBeTruthy();
-    expect(view.getAllByRole("button", { name: "Copy" })).toHaveLength(1);
+    expect(
+      view.getAllByRole("button", { name: "Copy & open tab" }),
+    ).toHaveLength(1);
+    expect(view.queryByRole("button", { name: "Copy" })).toBeNull();
+    const row = view.getByText("Do the thing").closest("article")!;
+    expect(within(row).queryByRole("button", { name: "Open tab" })).toBeNull();
     fireEvent.click(view.getByRole("button", { name: "I pasted it" }));
     await waitFor(() => expect(kinds(send)).toContain("dismissBrief"));
     expect(
@@ -1219,7 +1225,7 @@ describe("rows, menus and text", () => {
     });
     await settle();
     expect(
-      view.getAllByText('Copy the task and paste it in the tab "helper".'),
+      view.getAllByText(/^Copy the task, then .* and Enter in "helper"\.$/),
     ).toHaveLength(1);
   });
 

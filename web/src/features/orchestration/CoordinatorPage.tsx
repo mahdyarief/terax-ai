@@ -1,11 +1,11 @@
 import { agentSettings, enabledAgentProfiles } from "@/features/agents";
 import { Button } from "@/ui/button";
-import { CopyButton } from "@/ui/copy-button";
 import { Icon } from "@/ui/Icon";
 import { MenuItem } from "@/ui/menu-items";
 import { DropdownMenu } from "@/ui/menu-popup";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { createSignal, Show } from "solid-js";
+import { PasteText, pasteHint } from "./PasteText";
 import { ApprovalMode, agentCommandFor } from "./StartCoordinator";
 import {
   AllowedNotice,
@@ -42,7 +42,11 @@ export function StartWorkerRow(props: { session: WorkerSession }) {
   );
 }
 
-export function CoordinatorRow(props: { session: WorkerSession }) {
+export function CoordinatorRow(props: {
+  session: WorkerSession;
+  /** The start text beside this row has its own button that opens the tab. */
+  pasting?: boolean;
+}) {
   const session = props.session;
   const now = createMinuteClock();
   const [confirm, setConfirm] = createSignal<"stop" | "replace">();
@@ -82,7 +86,7 @@ export function CoordinatorRow(props: { session: WorkerSession }) {
         <span class="min-w-0 flex-1 truncate" title={line()}>
           {line()}
         </span>
-        <Show when={live() && tabId() !== undefined}>
+        <Show when={live() && tabId() !== undefined && !props.pasting}>
           <Button
             variant="outline"
             disabled={session.busy()}
@@ -233,6 +237,9 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
   const session = props.session;
   const state = () => session.catalog()?.coordinatorState;
   const pasteLine = () => pasteStateLine(state()?.pasteState);
+  const typing = () => state()?.pasteState === "typing";
+  const pasteTab = () =>
+    state()?.state === "running" ? state()?.tabId : undefined;
   const reachText = () => coordinatorReachNotice(state());
   const configTeam = () => session.config() ?? session.catalog()?.team;
   const mcpOn = () => configTeam()?.mcp ?? session.catalog()?.mcp === true;
@@ -264,7 +271,10 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
         canSetApproval={session.catalog()?.canSetApproval}
         onChange={session.changeApproval}
       />
-      <CoordinatorRow session={session} />
+      <CoordinatorRow
+        session={session}
+        pasting={!!state()?.paste && !typing() && pasteTab() !== undefined}
+      />
       <Show when={reachText()}>
         {(line) => (
           <p
@@ -294,7 +304,7 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
             when={pasteLine()}
             fallback={
               <p class="break-words text-koma-dim">
-                Copy the start text and paste it in the coordinator's tab.
+                {pasteHint(state()?.name ?? "coordinator", "start text")}
               </p>
             }
           >
@@ -310,12 +320,12 @@ export default function CoordinatorPage(props: { session: WorkerSession }) {
           </Show>
           <Show when={state()?.paste}>
             {(paste) => (
-              <>
-                <pre class="max-h-40 w-full select-text overflow-auto whitespace-pre-wrap break-all">
-                  {paste()}
-                </pre>
-                <CopyButton text={paste()} label="Copy start text" />
-              </>
+              <PasteText
+                text={paste()}
+                tabId={pasteTab()}
+                focus={session.focus}
+                typing={typing()}
+              />
             )}
           </Show>
         </div>

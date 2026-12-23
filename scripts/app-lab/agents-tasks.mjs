@@ -28,6 +28,9 @@ const BASE_BINARY = "/home/dy/ai-agent/reports/terax-koma-ui/releases/linux-f57b
 // The build under test and the installed release may have different app
 // identifiers, so different folder names; the copy is renamed for each of them.
 const BASE_ID = "app.crynta.terax.dy.solid2";
+// Browsers trust 127.0.0.1 like HTTPS. Under this name /app is what a person
+// gets over plain HTTP: a page without navigator.clipboard.
+const PLAIN_HOST = "terax.test";
 const PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -265,7 +268,7 @@ class Run {
     const childEnv = { ...env, TERAX_QA_PAIRING_CODE: this.code, TERAX_QA_SPACE_IDS: "default" };
     const logPath = path.join(this.root, `${label}.log`);
     const log = fs.openSync(logPath, "w");
-    const args = ["--remote-serve", "--bind", "loopback", "--port", String(this.port), "--no-https"];
+    const args = ["--remote-serve", "--bind", "loopback", "--port", String(this.port), "--no-https", ...(this.options.case === "freebuff" ? ["--public-host", PLAIN_HOST] : [])];
     const app = spawn("/usr/bin/xvfb-run", ["-a", "-s", "-screen 0 1440x900x24", binary, ...args], {
       cwd: env.HOME,
       env: childEnv,
@@ -358,7 +361,7 @@ class Run {
   async openWindows() {
     this.browser = await chromium.launch({
       executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome",
-      args: ["--no-sandbox", "--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets"],
+      args: ["--no-sandbox", "--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets", `--host-resolver-rules=MAP ${PLAIN_HOST} 127.0.0.1`],
     });
     const wideContext = await this.browser.newContext({ viewport: { width: 1440, height: 900 } });
     const narrowContext = await this.browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -933,10 +936,10 @@ async function flow(run) {
 
 async function freebuffFlow(run) {
   const { wide, narrow } = run;
-  for (const context of Object.values(run.contexts)) {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: run.base });
-  }
   const pages = [["wide", wide], ["narrow", narrow]];
+  for (const [name, page] of pages) {
+    check(`${name}: plain HTTP, no navigator.clipboard`, await page.evaluate(() => !isSecureContext && navigator.clipboard === undefined));
+  }
   const both = (what, id, want) => run.wait(what, 20_000, async () => {
     const seen = await Promise.all(pages.map(([, page]) => run.status(page, id)));
     if (seen.every((status) => status === want)) return true;
@@ -972,9 +975,13 @@ async function freebuffFlow(run) {
     await run.openPanel(page);
     const row = run.panel(page).locator(`article[data-task-id="${id}"]`);
     const note = await run.noteText(page, id);
-    check(`${label}: says where to paste`, note === `Copy the task and paste it in the tab "${tab}".`, note);
-    const copy = row.getByRole("button", { name: "Copy", exact: true });
-    check(`${label}: one Copy button`, (await copy.count()) === 1);
+    check(`${label}: says where to paste`, note === `Copy the task, then ${page === narrow ? "paste it and press Enter" : "press Ctrl+V and Enter"} in "${tab}".`, note);
+    const copy = row.getByRole("button", { name: "Copy & open tab", exact: true });
+    check(`${label}: one main button`, (await copy.count()) === 1);
+    for (const other of ["Copy", "Open tab"]) {
+      check(`${label}: no ${other} beside it`, (await row.getByRole("button", { name: other, exact: true }).count()) === 0);
+    }
+    const shown = await row.locator("pre").textContent();
     const told = await run.waitEvent(`${label}: the coordinator hears that a person pastes`, (e) =>
       e.event === "wait-return" && e.label === label && e.status === "waiting_paste", 20_000);
     check(`${label}: next says so once and to keep waiting`, (told.next ?? "").split("pastes it").length === 2 && /do not end your turn/.test(told.next), told.next);
@@ -984,15 +991,18 @@ async function freebuffFlow(run) {
     check(`${label}: nothing was typed into Freebuff`, before === 0 || (index === 1 && before === run.inputsBefore), String(before));
     await run.shot(`freebuff-${id}b-copy`);
     await copy.click();
-    await row.getByRole("button", { name: "Open tab", exact: true }).click();
     if (page === narrow) await run.panel(page).waitFor({ state: "hidden", timeout: 5000 });
-    await sleep(1000); // the tab's terminal takes its size
-    const area = await page.locator("[data-terminal-area]").boundingBox();
-    await page.mouse.click(area.x + 100, area.y + 200);
-    await page.keyboard.press("Control+Shift+V");
+    await run.wait(`${label}: the keyboard is in the terminal`, 5000, () =>
+      page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Terminal input"));
+    await sleep(1500); // the tab's terminal takes its size; a wrong paste shows up
+    check(`${label}: the button itself sent no byte`, freebuff("input").length === before);
+    await run.shot(`freebuff-${id}b2-opened`);
+    await page.keyboard.press("Control+V");
     await run.wait(`${label}: the paste arrived`, 8000, async () => freebuff("input").length > before);
     await page.keyboard.press("Enter");
     const task = await run.wait(`${label}: the task arrived`, 8000, async () => freebuff("task")[index]);
+    const plain = (text) => text.replace(/\r\n?/g, "\n").trim();
+    check(`${label}: the whole task arrived`, plain(task.text) === plain(shown), `${task.text.length} characters`);
     check(`${label}: the text names the exact terax-cli`, /^"\/.*terax-cli"$/.test(task.program ?? ""), task.program);
     await run.wait(`${label}: its first call worked`, 8000, async () => freebuff("ran").some((e) => e.at >= task.at && e.ok));
     await run.openPanel(page);
@@ -1024,6 +1034,7 @@ try {
   run.prepare();
   await run.startVite();
   await run.startApp();
+  if (options.case === "freebuff") run.base = run.base.replace("127.0.0.1", PLAIN_HOST);
   await run.openWindows();
   await (options.case === "freebuff" ? freebuffFlow : flow)(run);
   console.log("ALL PASS");

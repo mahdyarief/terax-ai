@@ -345,10 +345,42 @@ it("offers a manual paste with a copy button", async () => {
   expect(view.getByText("Wait for the person's task.")).toBeTruthy();
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-  fireEvent.click(view.getByRole("button", { name: "Copy start text" }));
+  fireEvent.click(view.getByRole("button", { name: "Copy" }));
   await waitFor(() =>
     expect(writeText).toHaveBeenCalledWith("Wait for the person's task."),
   );
+});
+
+it("copies the start text and opens the coordinator's tab with one button", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const running = (pasteState?: "typing"): WorkerResult => ({
+    runs: [],
+    canManage: true,
+    coordinatorState: {
+      state: "running",
+      name: "lead",
+      provider: "freebuff",
+      tabId: 5,
+      paste: "Wait for the person's task.",
+      pasteState,
+    },
+  });
+  const typing = await mount({ initial: running("typing") });
+  expect(
+    typing.view.queryByRole("button", { name: "Copy & open tab" }),
+  ).toBeNull();
+  expect(typing.view.getByRole("button", { name: "Open tab" })).toBeTruthy();
+  cleanup();
+
+  const { view, focus } = await mount({ initial: running() });
+  expect(view.queryByRole("button", { name: "Open tab" })).toBeNull();
+  expect(
+    view.getByText(/^Copy the start text, then .* and Enter in "lead"\.$/),
+  ).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Copy & open tab" }));
+  await waitFor(() => expect(focus).toHaveBeenCalledWith(5));
+  expect(writeText).toHaveBeenCalledWith("Wait for the person's task.");
 });
 
 it("shows the same paste state lines for the coordinator start text", async () => {

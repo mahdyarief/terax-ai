@@ -2027,6 +2027,27 @@ export function App(props: {
       .workspaceCommand({ kind: "focusTab", tabId })
       .catch(reportError);
   }
+  /** Shows the tab and gives its terminal the keyboard, also when that tab is
+   * on screen already or the closed panel gave the focus back elsewhere. */
+  async function openTabToType(tabId: number) {
+    focusTab(tabId);
+    const terminals = remote
+      ? await import("@/web/terminal/remoteFileDrop")
+      : undefined;
+    const deadline = Date.now() + 3000;
+    while (space()?.activeTabId !== tabId) {
+      if (Date.now() >= deadline) return;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    // After the pane is drawn: a hidden one refuses the focus.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const tab = active();
+    if (tab?.id !== tabId || tab.kind !== "terminal") return;
+    if (terminals) {
+      if (tab.activeLeafId != null)
+        terminals.focusRemoteTerminal(tab.activeLeafId);
+    } else paneRuntime.focusTab(tabId);
+  }
   let startFlight: Promise<void> | undefined;
   let startRequest = { key: "", id: "" };
   function startWorkers(provider: string, command: string): Promise<void> {
@@ -2463,7 +2484,7 @@ export function App(props: {
                     activePane={activeTerminal()?.activeLeafId}
                     onOpenFile={(path) => openFile(path, true)}
                     send={panelSend}
-                    focus={focusTab}
+                    focus={(tabId) => void openTabToType(tabId)}
                     insert={(tabId, text) => void insert(tabId, text)}
                     agents={localSpace() ? detectedAgents() : []}
                     start={startWorkers}

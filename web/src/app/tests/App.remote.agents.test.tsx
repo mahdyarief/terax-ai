@@ -25,6 +25,9 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
   isTauri: () => true,
   invoke: helpers.invoke,
 }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: vi.fn(async () => {}),
+}));
 vi.mock("@tauri-apps/api/event", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/event")>()),
   listen: vi.fn(async () => vi.fn()),
@@ -893,6 +896,50 @@ it.each([
       if (stays) expect(frame(), name).toBeTruthy();
       else await vi.waitFor(() => expect(frame(), name).toBeNull());
     }
+  },
+);
+
+it.each([
+  ["390 px", (query: string) => query.includes("max-width")],
+  ["1440 px", (query: string) => query.includes("1100")],
+] as const)(
+  "Copy & open tab gives the keyboard to a terminal already on screen at %s",
+  async (_name, matches) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: matches(query),
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    barWorld(0);
+    helpers.worker = () => ({
+      runs: [
+        {
+          runId: "r1",
+          tabName: "helper",
+          status: "waiting_paste",
+          brief: "Do the thing",
+          tabId: 1,
+          revision: 1,
+        },
+      ],
+      canStart: true,
+      canManage: true,
+      tasks: [
+        { id: 1, title: "Fix CSV", status: "needs_you", reason: "brief", revision: 1, runs: ["r1"] },
+      ],
+    });
+    const view = await mount();
+    const leaf = document.createElement("textarea");
+    document.body.append(leaf);
+    const { setRemotePtyFocus } = await import("@/web/terminal/remoteFileDrop");
+    for (const id of [1, 10, 11]) setRemotePtyFocus(id, () => leaf.focus());
+    if (!view.container.querySelector("[data-panel-frame]"))
+      fireEvent.click(headerAgents(view));
+    fireEvent.click(await view.findByRole("button", { name: "Copy & open tab" }));
+    await vi.waitFor(() => expect(document.activeElement).toBe(leaf));
+    expect(helpers.sendInput).not.toHaveBeenCalled();
+    leaf.remove();
   },
 );
 
