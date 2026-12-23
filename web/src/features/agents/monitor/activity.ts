@@ -1,15 +1,4 @@
-// Worker activity folded from real agent entity snapshots. States without
-// evidence (idle, starting) stay unknown: the panel never claims completion
-// from anything but an explicit done/reviewed phase.
-export const HISTORY_LIMIT = 5;
-
-export type ActivityStatus =
-  | "running"
-  | "waiting"
-  | "complete"
-  | "failed"
-  | "unknown";
-
+// The one state a person sees for an agent, from real agent entity snapshots.
 export type ActivityRow = {
   tabId: number;
   leafId?: number;
@@ -21,17 +10,10 @@ export type ActivityRow = {
 };
 
 export type LeafActivity = {
-  key: string;
   tabId: number;
-  leafId: number;
-  status: ActivityStatus;
-  /** Latest accepted raw status string, shown in the UI. */
+  /** Latest accepted status. */
   raw: string;
-  /** When the current status was first observed. */
-  since: number;
   updatedAt?: number;
-  /** Oldest first, bounded to HISTORY_LIMIT. */
-  history: ActivityStatus[];
 };
 
 export type ActivityState = {
@@ -45,26 +27,38 @@ export type TabGroup = {
   leaves: { row: ActivityRow; activity?: LeafActivity }[];
 };
 
-export function activityStatus(status: string): ActivityStatus {
+/** A status in plain words; anything else only proves that the agent runs. */
+export function stateText(status: string): string {
   switch (status) {
-    case "working":
-    case "spawning":
-      return "running";
+    case "starting":
+      return "Starting";
+    case "quiet":
+      return "Quiet";
+    case "idle":
+      return "Idle";
     case "needs-input":
     case "needs-approval":
-    case "reviewing":
     case "needs-review":
     case "attention":
-      return "waiting";
+    case "question":
+    case "waiting_paste":
+      return "Needs you";
+    case "reviewing":
+      return "In review";
+    case "reported":
+      return "Reported";
     case "done":
     case "finished":
-      return "complete";
+    case "complete":
+      return "Done";
     case "error":
-      return "failed";
+    case "failed":
+      return "Failed";
+    case "exited":
+    case "ended":
+      return "Ended";
     default:
-      // `exited` and other bare states carry no evidence of failure, so they
-      // stay unknown rather than claiming a false failure.
-      return "unknown";
+      return "Running";
   }
 }
 
@@ -80,65 +74,37 @@ export function sessionStatus(session: {
   return session.quietSince != null ? "quiet" : "running";
 }
 
-function latest(a: number | undefined, b: number | undefined) {
-  if (a == null) return b;
-  if (b == null) return a;
-  return Math.max(a, b);
-}
-
 /**
- * Fold one snapshot into the tracked state. Duplicate statuses are ignored,
- * an older timestamp than the one already seen is a stale replay and keeps
- * the previous entry. Leaves missing from `rows` stay while their tab is in
- * `liveTabs` (an inactive pane keeps its history) and drop otherwise, so a
+ * Fold one snapshot into the tracked state. A timestamp no newer than the one
+ * already seen is a stale replay and keeps the previous entry. Leaves missing
+ * from `rows` stay while their tab is in `liveTabs` and drop otherwise, so a
  * closed tab, workspace switch or dropped remote snapshot clears them.
  */
 export function foldActivity(
   prev: ActivityState | undefined,
   spaceId: string,
   rows: readonly ActivityRow[],
-  liveTabs: ReadonlySet<number> | undefined,
-  now: number = Date.now(),
+  liveTabs: ReadonlySet<number>,
 ): ActivityState {
   const base = prev && prev.spaceId === spaceId ? prev.leaves : {};
   const leaves: Record<string, LeafActivity> = {};
-  if (liveTabs)
-    for (const [key, leaf] of Object.entries(base))
-      if (liveTabs.has(leaf.tabId)) leaves[key] = leaf;
+  for (const [key, leaf] of Object.entries(base))
+    if (liveTabs.has(leaf.tabId)) leaves[key] = leaf;
   for (const row of rows) {
     if (row.leafId == null) continue;
     const key = `${row.tabId}:${row.leafId}`;
-    const old = base[key] ?? leaves[key];
-    const status = activityStatus(row.status);
-    // A timestamp no newer than the accepted one is a stale replay: keep the
-    // previous entry so an out-of-order snapshot never reaches the UI.
-    if (
-      old &&
+    const old = base[key];
+    const stale =
+      old?.updatedAt != null &&
       row.updatedAt != null &&
-      old.updatedAt != null &&
-      row.updatedAt <= old.updatedAt
-    ) {
-      leaves[key] = old;
-      continue;
-    }
-    if (old && old.status === status) {
-      leaves[key] = {
-        ...old,
-        raw: row.status,
-        updatedAt: latest(old.updatedAt, row.updatedAt),
-      };
-      continue;
-    }
-    leaves[key] = {
-      key,
-      tabId: row.tabId,
-      leafId: row.leafId,
-      status,
-      raw: row.status,
-      since: row.updatedAt ?? now,
-      updatedAt: row.updatedAt ?? old?.updatedAt,
-      history: [...(old?.history ?? []), status].slice(-HISTORY_LIMIT),
-    };
+      row.updatedAt <= old.updatedAt;
+    leaves[key] = stale
+      ? old
+      : {
+          tabId: row.tabId,
+          raw: row.status,
+          updatedAt: row.updatedAt ?? old?.updatedAt,
+        };
   }
   return { spaceId, leaves };
 }

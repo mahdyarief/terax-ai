@@ -10,6 +10,7 @@ import {
   foldActivity,
   groupByTab,
   sessionStatus,
+  stateText,
 } from "@/features/agents/monitor/activity";
 import { Button } from "@/ui/button";
 import type { RemoteTab } from "@/web/tabs";
@@ -300,13 +301,13 @@ export default function WorkspaceAgents(props: {
     if (state === "on") {
       if (agent === "codex") {
         if (managed) return undefined;
-        return "Codex reports its status after your first message. If it asks about hooks, allow them. If it stays unknown, close Codex and run codex --no-daemon.";
+        return "Codex reports its status after your first message. If it asks about hooks, allow them. If it stays at Starting, close Codex and run codex --no-daemon.";
       }
       return `Hooks are on, but ${name} has not reported yet.${trust}`;
     }
     if (typeof state === "object")
       return `Could not turn on hooks: ${state.error}`;
-    return "Terax's hooks are off, so its status is unknown.";
+    return "Terax's hooks are off, so Terax only sees that it runs.";
   };
   const groups = createMemo(() => groupByTab(rows(), activity()));
   return (
@@ -347,7 +348,15 @@ export default function WorkspaceAgents(props: {
                 const row = activityRow as Row;
                 // Prefer the folded, stale-replay-rejected status when we have
                 // one; fall back to the live row for untracked leaves.
-                const shownStatus = activity?.raw ?? row.status;
+                const shownStatus = () => {
+                  const status = activity?.raw ?? row.status;
+                  // Its hooks are on but have not reported yet.
+                  const waits =
+                    status === "running" &&
+                    !!row.silent &&
+                    hooks()[row.silent] === "on";
+                  return stateText(waits ? "starting" : status);
+                };
                 return (
                   <>
                     <button
@@ -364,34 +373,18 @@ export default function WorkspaceAgents(props: {
                       <span class="flex w-full items-center gap-2 text-[11px]">
                         <span
                           class={
-                            /attention|needs-|error/.test(shownStatus)
+                            /Needs you|Failed/.test(shownStatus())
                               ? "text-amber-600 dark:text-amber-400"
-                              : shownStatus === "quiet"
+                              : shownStatus() === "Quiet"
                                 ? "text-koma-dim"
                                 : "text-koma-accent"
                           }
-                          aria-label={
-                            activity && activity.history.length > 1
-                              ? `${shownStatus}, history ${activity.history.join(", ")}`
-                              : undefined
-                          }
                         >
-                          {shownStatus.replaceAll("-", " ")}
-                          {shownStatus === "quiet" && row.quietSince
+                          {shownStatus()}
+                          {shownStatus() === "Quiet" && row.quietSince
                             ? ` since ${clockTime(row.quietSince)}`
                             : ""}
                         </span>
-                        <Show when={activity && activity.history.length > 1}>
-                          <span
-                            class="truncate text-koma-dim"
-                            aria-label="Status history"
-                          >
-                            {activity!.history
-                              .slice(0, -1)
-                              .map((s) => s.replaceAll("-", " "))
-                              .join(" → ")}
-                          </span>
-                        </Show>
                       </span>
                     </button>
                     <Show when={canAdopt(row)}>

@@ -234,14 +234,13 @@ it("shows the accepted status, not a stale out-of-order replay", async () => {
   await vi.waitFor(() =>
     expect(
       ui.getByRole("button", { name: /Claude Code/ }).textContent,
-    ).toContain("done"),
+    ).toContain("Done"),
   );
   setEntities({ a: stale });
   // The stale replay is folded away, so the accepted `done` stays displayed.
   await new Promise((r) => setTimeout(r, 0));
   const label = ui.getByRole("button", { name: /Claude Code/ }).textContent;
-  expect(label).toContain("done");
-  expect(label).not.toContain("working");
+  expect(label).toBe("Claude CodeDone");
 });
 
 it("formats elapsed time from an existing timestamp without polling", () => {
@@ -463,7 +462,7 @@ it("offers one button for missing hooks and says what to do next", async () => {
   mocks.agentEnableHooks.mockResolvedValue(null);
   const ui = panel();
   expect(ui.getByRole("button", { name: /Codex/ }).textContent).toContain(
-    "running",
+    "Running",
   );
   const button = await ui.findByRole("button", { name: "Turn on status" });
   expect(mocks.agentEnableHooks).not.toHaveBeenCalled();
@@ -477,9 +476,13 @@ it("says installed hooks are silent instead of offering them", async () => {
   mocks.agentHooksStatus.mockResolvedValue(true);
   const ui = panel();
   await ui.findByText(
-    "Codex reports its status after your first message. If it asks about hooks, allow them. If it stays unknown, close Codex and run codex --no-daemon.",
+    "Codex reports its status after your first message. If it asks about hooks, allow them. If it stays at Starting, close Codex and run codex --no-daemon.",
   );
   expect(ui.queryByText(/has not reported/)).toBeNull();
+  // It can report, and has not yet.
+  expect(ui.getByRole("button", { name: /Codex/ }).textContent).toBe(
+    "CodexStarting",
+  );
   expect(ui.queryByRole("button", { name: "Turn on status" })).toBeNull();
 });
 
@@ -557,6 +560,38 @@ it("shows a silent agent of a browser tab as running", () => {
   expect(rows[0]).toMatchObject({ status: "running", silent: "codex" });
 });
 
+it("shows only the present state of an agent that went through several", () => {
+  const at = (state: string, updatedAt: number) => ({
+    a: entity({
+      session: { ...entity().session!, state, updatedAt } as never,
+    }),
+  });
+  const [entities, setEntities] = createSignal(at("idle", 1));
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={entities()}
+      open={vi.fn()}
+    />
+  ));
+  const row = () =>
+    ui.getByRole("button", { name: /Claude Code/ }).textContent;
+  expect(row()).toBe("Claude CodeIdle");
+  let time = 1;
+  for (const [state, text] of [
+    ["working", "Running"],
+    ["needs-approval", "Needs you"],
+    ["done", "Done"],
+    ["idle", "Idle"],
+  ]) {
+    setEntities(at(state, ++time));
+    flush();
+    expect(row()).toBe(`Claude Code${text}`);
+  }
+});
+
 it("opens the launcher from the empty panel", () => {
   const launch = vi.fn();
   const ui = panel({ entities: {}, launch });
@@ -592,14 +627,14 @@ it("shows Freebuff as running or quiet, never as done, and offers no hooks", () 
     />
   ));
   const row = () => ui.getByRole("button", { name: /Freebuff/ });
-  expect(row().textContent).toBe("Freebuffrunning");
+  expect(row().textContent).toBe("FreebuffRunning");
   setEntities({ a: freebuff(since, 2) });
   flush();
-  expect(row().textContent).toMatch(/^Freebuffquiet since \D*0?(14|2):03/);
+  expect(row().textContent).toMatch(/^FreebuffQuiet since \D*0?(14|2):03/);
   setEntities({ a: freebuff(null, 3) });
   flush();
   // No trail of states that only say whether it prints.
-  expect(row().textContent).toBe("Freebuffrunning");
+  expect(row().textContent).toBe("FreebuffRunning");
   expect(mocks.agentHooksStatus).not.toHaveBeenCalled();
 
   const remoteRow = workspaceAgents("here", tabs, undefined, [
