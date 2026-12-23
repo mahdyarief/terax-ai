@@ -53,6 +53,8 @@ type Row = {
   silent?: string;
   /** The live coordinator's worker, drawn indented under it. */
   child?: boolean;
+  /** It asked through `terax task report`; its hooks only say that its turn ended. */
+  asks?: boolean;
   role?: "coordinator" | "worker";
 };
 
@@ -108,6 +110,7 @@ export function arrangeWorkspaceAgents(
             title: child.title?.trim() || existing.title,
             changedAt: child.updatedAt,
             child: true,
+            asks: child.status === "question",
             role: "worker",
           }
         : {
@@ -401,7 +404,9 @@ export default function WorkspaceAgents(props: {
         const row = leaf.row as Row;
         // Prefer the folded, stale-replay-rejected status when we have one;
         // fall back to the live row for untracked leaves.
-        const status = leaf.activity?.raw ?? row.status;
+        const status = row.asks
+          ? "question"
+          : (leaf.activity?.raw ?? row.status);
         // Its hooks are on but have not reported yet.
         const waits =
           status === "running" && !!row.silent && hooks()[row.silent] === "on";

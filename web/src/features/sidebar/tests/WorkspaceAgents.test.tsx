@@ -742,6 +742,31 @@ it("counts agents, tells twins apart and marks the active tab", () => {
   expect(ui.container.querySelectorAll("[aria-current]")).toHaveLength(1);
 });
 
+it("shows a worker that asked as needing the person, whatever its hooks say", () => {
+  const board = (status: string): WorkersBoard => ({
+    coordinator: { tabId: 1, name: "coordinator", state: "running" },
+    children: [{ tabId: 2, title: "Fix it", tabName: "helper", status }],
+  });
+  const session = { ...entity().session!, state: "idle" as never };
+  const [workers, setWorkers] = createSignal(board("question"));
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={{ a: entity({ tabId: 2, leafId: 8, session }) }}
+      workers={workers()}
+      open={vi.fn()}
+    />
+  ));
+  expect(ui.getByLabelText("Fix it, Claude Code, needs you")).toBeTruthy();
+  expect(ui.getByLabelText("1 needs you")).toBeTruthy();
+  setWorkers(board("reported"));
+  flush();
+  expect(ui.getByLabelText("Fix it, Claude Code, idle")).toBeTruthy();
+  expect(ui.queryByLabelText(/needs? you$/)).toBeNull();
+});
+
 it("shows a worker's age from the worker list on desktop and /app", () => {
   const workers = (updatedAt?: number): WorkersBoard => ({
     coordinator: { tabId: 1, name: "coordinator", state: "running" },
