@@ -12,6 +12,8 @@ vi.mock("@/features/terminal/ghostty/blockSessionRegistry", () => ({
 import {
   createRemoteTerminalFileDrop,
   focusRemoteTerminal,
+  hasRemotePty,
+  pasteRemoteCommand,
   registerRemotePty,
   setRemotePtyFocus,
   setRemotePtyModel,
@@ -98,6 +100,28 @@ describe("remote terminal submit and focus", () => {
     const text = new TextDecoder().decode(bytes);
     expect(text).not.toContain("\x1b[200~");
     expect(text.endsWith("\r")).toBe(true);
+  });
+
+  it("pasteRemoteCommand pastes bracketed or raw text without sending Enter", () => {
+    registerRemotePty(15, { ptyId: 17, documentNonce: "n", session: "s" });
+    expect(hasRemotePty(15)).toBe(true);
+    expect(hasRemotePty(99)).toBe(false);
+    pasteRemoteCommand(15, "use terax agents");
+    expect(sendInputMock).toHaveBeenCalledTimes(1);
+    const [, bytes] = sendInputMock.mock.calls[0] as [number, Uint8Array];
+    const text = new TextDecoder().decode(bytes);
+    expect(text).toBe("use terax agents");
+    expect(text.endsWith("\r")).toBe(false);
+
+    sendInputMock.mockReset();
+    sendInputMock.mockResolvedValue(undefined);
+    setRemotePtyModel(15, {
+      mode: (m: number) => m === 2004,
+    } as never);
+    pasteRemoteCommand(15, "hello");
+    const [, pasted] = sendInputMock.mock.calls[0] as [number, Uint8Array];
+    expect(new TextDecoder().decode(pasted)).toBe("\x1b[200~hello\x1b[201~");
+    expect(pasteRemoteCommand(999, "hello")).toBe(false);
   });
 
   it("dropPath uses mode from model for both modes", () => {

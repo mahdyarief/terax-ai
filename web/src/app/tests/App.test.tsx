@@ -1,14 +1,21 @@
 import { App } from "@/app/App";
 import { type ClosePlan, commands } from "@/core/commands";
 import { useTopic } from "@/core/state";
+import {
+  DEFAULT_AGENT_SETTINGS,
+  saveAgentSettings,
+} from "@/features/agents";
+import { hostBuiltins, hostDefaults } from "@/features/agents/tests/hostAgents";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { homeDir } from "@tauri-apps/api/path";
 import { createSignal, flush, onSettled } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+const invokeMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
   isTauri: () => true,
+  invoke: invokeMock,
 }));
 vi.mock("@tauri-apps/api/event", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/event")>()),
@@ -54,6 +61,8 @@ vi.mock("@/core/commands", () => ({
     ptyShellName: vi.fn(async () => "sh"),
     ptyListShells: vi.fn(async () => []),
     hostSetEnabled: vi.fn(async () => null),
+    settingsUpdate: vi.fn(async () => null),
+    agentDecisionsReady: vi.fn(async () => null),
   },
   setRenderedWorkspaceStamp: vi.fn(),
   renderedWorkspaceStamp: vi.fn(() => null),
@@ -62,6 +71,8 @@ vi.mock("@/core/commands", () => ({
 
 
 beforeEach(() => {
+  invokeMock.mockReset();
+  invokeMock.mockResolvedValue(null);
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -567,6 +578,7 @@ it("attaches a terminal renderer to the Rust-provisioned managed agent tab", asy
       terminals={() => ({
         Terminal: (props) => <span>{`PTY leaf ${props.leaf.id}`}</span>,
         launch: vi.fn(),
+        insert: vi.fn(async () => {}),
         dispose: vi.fn(),
         Prompt: () => null,
         pathDrop: {
@@ -656,5 +668,163 @@ it("names an unsaved editor in an inactive space and blocks global shortcuts dur
   fireEvent.keyDown(document.body, newTab);
   expect(commands.workspaceCommand).toHaveBeenCalledWith(
     expect.objectContaining({ kind: "openTab", spaceId: "a" }),
+  );
+});
+
+it("starts a coordinator from off on the desktop, waits for the new epoch and focuses the tab", async () => {
+  saveAgentSettings({ ...DEFAULT_AGENT_SETTINGS, builtins: hostBuiltins });
+  const initial = {
+    activeId: "a",
+    stamp: { bootId: "boot", rev: "1" },
+    spaces: [
+      {
+        id: "a",
+        name: "Project",
+        root: "/work",
+        env: { kind: "local" },
+        orchestration: { enabled: false, revision: 2, activationEpoch: 1 },
+      },
+    ],
+  };
+  const [workspace, setWorkspace] = createSignal(initial);
+  vi.mocked(useTopic).mockImplementation((name: string) => {
+    if (name === "workspace")
+      return {
+        get value() {
+          return workspace();
+        },
+      };
+    if (name === "space:a")
+      return { value: { activeTabId: null, tabMru: [], tabs: [] } };
+    return {};
+  });
+  vi.mocked(commands.workspaceCommand).mockImplementationOnce((async (
+    cmd: { kind?: string },
+  ) => {
+    if (cmd?.kind === "setOrchestration") {
+      setWorkspace({
+        ...initial,
+        spaces: [
+          {
+            ...initial.spaces[0],
+            orchestration: { enabled: true, revision: 3, activationEpoch: 2 },
+          },
+        ],
+      });
+    }
+    return null as never;
+  }) as never);
+  const started: any[] = [];
+  invokeMock.mockImplementation(async (cmd: string, args: any) => {
+    if (cmd !== "orchestration_workers") return null;
+    const action = args?.request?.action;
+    if (action?.kind === "list")
+      return { runs: [], canStart: true, canManage: true };
+    if (action?.kind === "startCoordinator") {
+      started.push(args.request);
+      return { runs: [], tabId: 7 };
+    }
+    return { runs: [] };
+  });
+  render(() => <App registry={{ explorer: () => null }} />);
+  const agents = screen
+    .getAllByRole("button")
+    .find(
+      (button) =>
+        button.hasAttribute("aria-expanded") &&
+        (button.textContent ?? "").includes("Agents"),
+    );
+  expect(agents).toBeTruthy();
+  fireEvent.click(agents!);
+  await vi.dynamicImportSettled();
+  const start = await screen.findByRole("button", { name: "Start" });
+  fireEvent.click(start);
+  await vi.waitFor(() => expect(started).toHaveLength(1));
+  expect(commands.workspaceCommand).toHaveBeenCalledWith({
+    kind: "setOrchestration",
+    spaceId: "a",
+    enabled: true,
+    expectedRevision: 2,
+    activationEpoch: 1,
+  });
+  expect(started[0]).toMatchObject({
+    spaceId: "a",
+    bootId: "boot",
+    activationEpoch: 2,
+    action: {
+      kind: "startCoordinator",
+      provider: "claude",
+      command: "claude",
+      resume: false,
+    },
+  });
+  await vi.waitFor(() =>
+    expect(commands.workspaceCommand).toHaveBeenCalledWith({
+      kind: "focusTab",
+      tabId: 7,
+    }),
+  );
+});
+
+it("starts one coordinator from the launcher's Can start workers choice", async () => {
+  saveAgentSettings({ ...DEFAULT_AGENT_SETTINGS, builtins: hostBuiltins });
+  const workspace = {
+    activeId: "a",
+    stamp: { bootId: "boot", rev: "1" },
+    spaces: [
+      {
+        id: "a",
+        name: "Project",
+        root: "/work",
+        env: { kind: "local" },
+        orchestration: { enabled: true, revision: 3, activationEpoch: 2 },
+      },
+    ],
+  };
+  vi.mocked(useTopic).mockImplementation((name: string) => {
+    if (name === "workspace")
+      return {
+        get value() {
+          return workspace;
+        },
+      };
+    if (name === "space:a")
+      return { value: { activeTabId: null, tabMru: [], tabs: [] } };
+    if (name === "settings")
+      return { value: { ...hostDefaults, revision: 1 } as never };
+    return {};
+  });
+  const started: any[] = [];
+  invokeMock.mockImplementation(async (cmd: string, args: any) => {
+    if (cmd !== "orchestration_workers") return null;
+    const action = args?.request?.action;
+    if (action?.kind === "list")
+      return { runs: [], canStart: true, canManage: true };
+    if (action?.kind === "startCoordinator") {
+      started.push(args.request);
+      return { runs: [], tabId: 9 };
+    }
+    return { runs: [] };
+  });
+  render(() => <App registry={{ explorer: () => null }} />);
+  fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Agents" }));
+  await vi.dynamicImportSettled();
+  const box = (await screen.findByRole("checkbox", {
+    name: "Can start workers",
+  })) as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  fireEvent.click(box);
+  flush();
+  const form = box.closest("form") as HTMLFormElement;
+  fireEvent.submit(form);
+  await vi.waitFor(() => expect(started).toHaveLength(1));
+  expect(started[0].action).toMatchObject({
+    kind: "startCoordinator",
+    provider: "claude",
+    command: "claude",
+  });
+  expect(commands.workspaceCommand).not.toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "openTab" }),
   );
 });

@@ -102,6 +102,35 @@ it("dispatches toolbar actions and manages compact search focus and navigation",
   expect(disconnect).toHaveBeenCalledOnce();
 });
 
+it("renders the Agents button left of Settings at every width", () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const view = render(() => (
+    <Header
+      onToggleSidebar={vi.fn()}
+      onOpenSettings={vi.fn()}
+      onActivateAgent={vi.fn()}
+      renderTabs={() => null}
+      agentsButton={(compact) => (
+        <span data-testid="agents-button" data-compact={String(compact())}>
+          Agents
+        </span>
+      )}
+    />
+  ));
+  const agents = view.getByTestId("agents-button");
+  const settings = view.getByRole("button", { name: "Settings" });
+  expect(
+    agents.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(agents.getAttribute("data-compact")).toBe("false");
+});
+
 it("uses the Rust badge, acknowledges history and activates a notification", async () => {
   const onActivate = vi.fn();
   const [badge, setBadge] = createSignal(11);

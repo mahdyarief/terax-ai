@@ -7,7 +7,7 @@ import {
 import type { JSX } from "@solidjs/web";
 import { createSignal, onCleanup, Show } from "solid-js";
 
-import { SidebarRail, viewWithoutAgents } from "./SidebarRail";
+import { SidebarRail } from "./SidebarRail";
 import { read, write } from "./storage";
 
 export type SidebarView = "explorer" | "source-control" | "problems" | "desktop" | "agents" | "diagrams";
@@ -22,12 +22,7 @@ function clampWidth(width: number) {
   return Math.min(480, Math.max(220, Math.round(width)));
 }
 
-export function createSidebar(
-  explorer?: () => Explorer | undefined,
-  /** Whether the Agents view is available; it can change at any time. */
-  agents: () => boolean = () => true,
-  web = false,
-) {
+export function createSidebar(explorer?: () => Explorer | undefined) {
   const storedWidth = Number.parseInt(read(widthKey) ?? "", 10);
   let width = Number.isFinite(storedWidth) ? clampWidth(storedWidth) : 260;
   const storedView = read(viewKey) as SidebarView | null;
@@ -36,9 +31,7 @@ export function createSidebar(
   let hidden = read(collapsedKey) === "1";
   const initialWidth = hidden ? 0 : width;
   const [chosen, setView] = createSignal(currentView);
-  const available = (id: SidebarView) =>
-    id === "agents" && !agents() ? viewWithoutAgents(web) : id;
-  const view = () => available(chosen());
+  const view = chosen;
   const [collapsed, setCollapsed] = createSignal(hidden);
   let panel: ResizablePanelHandle | undefined;
   let focusFrame = 0;
@@ -79,7 +72,7 @@ export function createSidebar(
       else panel?.collapse();
     },
     cycleView(next: SidebarView) {
-      if (!hidden && available(currentView) === next) panel?.collapse();
+      if (!hidden && view() === next) panel?.collapse();
       else openView(next);
     },
     onResize(size: number) {
@@ -102,7 +95,7 @@ export function createSidebar(
     toggleExplorerFocus() {
       if (
         !hidden &&
-        available(currentView) === "explorer" &&
+        view() === "explorer" &&
         explorer?.()?.isFocused()
       ) {
         if (returnFocus?.isConnected) returnFocus.focus();
@@ -129,8 +122,6 @@ export function Sidebar(props: {
   problemCount?: number;
   /** A browser on `/app`: the Desktop panel joins the rail. */
   desktop?: boolean;
-  /** Agent Orchestration is on for the active Space. */
-  agents?: boolean;
   renderView: (view: SidebarView) => JSX.Element;
   children: JSX.Element;
 }) {
@@ -165,7 +156,6 @@ export function Sidebar(props: {
               changedCount={props.changedCount}
               problemCount={props.problemCount}
               desktop={props.desktop}
-              agents={props.agents}
             />
             <Show when={sidebar.view()} keyed>
               {(view) => (

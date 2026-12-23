@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import WorkersButton from "../WorkersButton";
+import AgentsButton from "../AgentsButton";
 
 const topics = vi.hoisted(() => ({
   names: [] as string[],
@@ -40,16 +40,19 @@ const at = (revision: number, waiting: number, activationEpoch = 1) => ({
   waiting,
 });
 
-function setup() {
+function setup(options: { on?: boolean; compact?: boolean } = {}) {
   const [space, change] = createSignal("A");
+  const [on, setOn] = createSignal(options.on ?? true);
   const send = vi.fn().mockResolvedValue({ waiting: 0 });
   const toggle = vi.fn();
   const view = render(() => (
-    <WorkersButton
+    <AgentsButton
       key={`boot:${space()}:1`}
       spaceId={space()}
       activationEpoch={1}
       bootId="boot"
+      on={on()}
+      compact={() => options.compact ?? false}
       open={false}
       toggle={toggle}
       send={send}
@@ -58,15 +61,15 @@ function setup() {
   flush();
   const name = (expected: string) =>
     view.getByRole("button", { name: expected });
-  return { view, send, toggle, name, change };
+  return { view, send, toggle, name, change, setOn };
 }
 
-it("asks for its own count only while something waits, and names it", async () => {
-  const { send, toggle, name } = setup();
+it("asks for its own count only while on and something waits, and names it", async () => {
+  const { send, toggle, name, setOn } = setup();
   publish({ "workers:A": at(1, 0) });
   await settle();
   expect(send).not.toHaveBeenCalled();
-  name("Workers");
+  name("Agents");
 
   send.mockResolvedValue({ waiting: 2 });
   publish({ "workers:A": at(2, 3) });
@@ -74,18 +77,26 @@ it("asks for its own count only while something waits, and names it", async () =
   expect(send.mock.calls).toEqual([
     [{ spaceId: "A", activationEpoch: 1, bootId: "boot", kind: "waiting" }],
   ]);
-  fireEvent.click(name("Workers, 2 waiting decisions"));
+  fireEvent.click(name("Agents, 2 waiting decisions"));
   expect(toggle).toHaveBeenCalledOnce();
 
   send.mockResolvedValue({ waiting: 1 });
   publish({ "workers:A": at(3, 2) });
   await settle();
-  name("Workers, 1 waiting decision");
+  name("Agents, 1 waiting decision");
 
   // Nothing waits any more: the count goes without another request.
   publish({ "workers:A": at(4, 0) });
   await settle();
-  name("Workers");
+  name("Agents");
+  expect(send).toHaveBeenCalledTimes(2);
+
+  // Off: the button stays, no count is asked for.
+  setOn(false);
+  flush();
+  publish({ "workers:A": at(5, 2) });
+  await settle();
+  name("Agents");
   expect(send).toHaveBeenCalledTimes(2);
 });
 
@@ -97,7 +108,7 @@ it("shows nothing for another activation or a device that may decide nothing", a
   publish({ "workers:A": at(2, 1) });
   await settle();
   expect(send).toHaveBeenCalledOnce();
-  name("Workers");
+  name("Agents");
 });
 
 it("never shows a count or a late reply of one Space in another", async () => {
@@ -105,17 +116,29 @@ it("never shows a count or a late reply of one Space in another", async () => {
   send.mockResolvedValueOnce({ waiting: 1 });
   publish({ "workers:A": at(1, 1) });
   await settle();
-  name("Workers, 1 waiting decision");
+  name("Agents, 1 waiting decision");
   let late!: (result: { waiting: number }) => void;
   send.mockImplementationOnce(() => new Promise((r) => (late = r)));
   publish({ "workers:A": at(2, 3) });
   change("B");
   flush();
   expect(topics.names).toEqual(["workers:B"]);
-  name("Workers");
+  name("Agents");
   late({ waiting: 3 });
   await settle();
-  name("Workers");
+  name("Agents");
   view.unmount();
   expect(topics.names).toEqual([]);
+});
+
+it("keeps the word for wide headers and hides it visually when compact", () => {
+  const wide = setup({ compact: false });
+  const word = wide.view.getByText("Agents");
+  expect(word.className).not.toContain("sr-only");
+  wide.view.unmount();
+  cleanup();
+  const compact = setup({ compact: true });
+  const hidden = compact.view.getByText("Agents");
+  expect(hidden.className).toContain("sr-only");
+  compact.view.getByRole("button", { name: /Agents/ });
 });

@@ -14,6 +14,7 @@ import {
   clearGhosttySession,
   disposeGhosttySession,
   ghosttyPtyIdForLeaf,
+  pasteIntoGhosttySession,
 } from "@/features/terminal/ghostty/ghosttySession";
 import type { TerminalSearchController } from "@/features/terminal/search/TerminalSearchController";
 import {
@@ -21,6 +22,7 @@ import {
   createSignal,
   Loading,
   lazy,
+  onCleanup,
   onSettled,
   untrack,
 } from "solid-js";
@@ -52,6 +54,10 @@ export function createTerminalFeature(options: {
 }) {
   const drop = createTerminalFileDrop();
   const launch = createAgentGroupLauncher(options.space, options.spaceId);
+  const terminals = new Map<
+    number,
+    { focused: () => boolean; handle: () => TerminalPaneHandle | null }
+  >();
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
     const [search, setSearch] = createSignal<TerminalSearchController>();
     let handle: TerminalPaneHandle | null = null;
@@ -59,6 +65,14 @@ export function createTerminalFeature(options: {
       leafId: props.leaf.id,
       tabId: props.tab.id,
     }));
+    const entry = {
+      focused: () => props.focused,
+      handle: () => handle,
+    };
+    terminals.set(leafId, entry);
+    onCleanup(() => {
+      if (terminals.get(leafId) === entry) terminals.delete(leafId);
+    });
     const searchTarget = {
       kind: "terminal" as const,
       setQuery(query: string) {
@@ -193,10 +207,66 @@ export function createTerminalFeature(options: {
     );
   };
 
+  async function insert(tabId: number, text: string) {
+    const view = options.space();
+    const tab = view?.tabs.find((item) => item.id === tabId);
+    const leaf =
+      tab?.kind === "terminal"
+        ? (tab.activeLeafId ??
+          (tab.tree.kind === "leaf" ? tab.tree.id : null))
+        : null;
+    if (tab?.kind !== "terminal" || leaf == null) {
+      toast("Tab is gone", { description: "Nothing was pasted." });
+      return;
+    }
+    if (tab.private) {
+      toast("Tab is private", { description: "Nothing was pasted." });
+      return;
+    }
+    if (tab.tree.kind !== "leaf") {
+      toast("Another pane is active", {
+        description: "Nothing was pasted.",
+      });
+      return;
+    }
+    try {
+      await commands.workspaceCommand({ kind: "focusTab", tabId });
+    } catch (error) {
+      reportError(error);
+      return;
+    }
+    const deadline = Date.now() + 3000;
+    let ready = false;
+    for (;;) {
+      const current = terminals.get(leaf);
+      if (current?.handle() && current.focused()) {
+        ready = true;
+        break;
+      }
+      if (Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    if (!ready) {
+      const current = options.space()?.tabs.find((item) => item.id === tabId);
+      if (current?.kind !== "terminal") {
+        toast("Tab is gone", { description: "Nothing was pasted." });
+      } else if (current.private) {
+        toast("Tab is private", { description: "Nothing was pasted." });
+      } else {
+        toast("Another pane is active", {
+          description: "Nothing was pasted.",
+        });
+      }
+      return;
+    }
+    pasteIntoGhosttySession(leaf, text);
+  }
+
   return {
     Terminal,
     launch,
     pathDrop: drop,
+    insert,
     dispose(leaves: readonly number[]) {
       for (const leaf of leaves) disposeGhosttySession(leaf);
     },

@@ -257,10 +257,100 @@ it("restores visible icons in order, dropping duplicate and stale ids", () => {
     "terax.sidebar.native",
     "agents,missing,agents,explorer,desktop",
   );
-  const ui = render(() => <SidebarRail agents view="agents" onSelect={vi.fn()} />);
+  const ui = render(() => <SidebarRail view="agents" onSelect={vi.fn()} />);
   expect(
     ui.getAllByRole("button").map((b) => b.getAttribute("aria-label")),
   ).toEqual(["Agents", "Files", "Customize sidebar"]);
+});
+
+it("shows the coordinator, its workers indented once, then other agents", () => {
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={{
+        worker: entity({
+          tabId: 2,
+          leafId: 8,
+          session: { ...entity().session!, agent: "codex" },
+        }),
+        other: entity({
+          tabId: 1,
+          leafId: 7,
+          session: { ...entity().session!, agent: "grok", state: "idle" },
+        }),
+      }}
+      workers={{
+        coordinator: { tabId: 9, name: "coordinator", state: "running", provider: "claude" },
+        children: [
+          { tabId: 2, tabName: "backend", provider: "codex", status: "running" },
+          { tabId: 4, tabName: "tests", provider: "codex", status: "running" },
+        ],
+      }}
+      open={vi.fn()}
+    />
+  ));
+  const labels = ui
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("data-agent-row"));
+  expect(labels).toEqual(["coordinator", "worker", "worker", "other"]);
+  const rows = ui.getAllByRole("button", { name: /Codex|Claude Code|Grok/ });
+  // One button per agent: worker tab 2 from entities and from the list is one row.
+  const codex = rows.filter((row) => row.textContent?.includes("Codex"));
+  expect(codex).toHaveLength(2);
+  expect(codex[0].getAttribute("data-child")).toBe("true");
+  expect(codex[0].className).toContain("pl-8");
+  const grok = rows.find((row) => row.textContent?.includes("Grok"))!;
+  expect(grok.getAttribute("data-child")).toBeNull();
+  expect(grok.className).toContain("pl-4");
+});
+
+it("offers Let it use workers to other detected agents in a local Space", () => {
+  const adopt = vi.fn();
+  const entities = {
+    coordinator: entity({ tabId: 1, leafId: 7 }),
+    other: entity({
+      tabId: 2,
+      leafId: 8,
+      session: { ...entity().session!, agent: "codex" },
+    }),
+  };
+  const ui = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={entities}
+      workers={{
+        coordinator: { tabId: 1, name: "coordinator", state: "running", provider: "claude" },
+        children: [],
+      }}
+      local
+      adopt={adopt}
+      open={vi.fn()}
+    />
+  ));
+  fireEvent.click(ui.getByRole("button", { name: "Let it use workers" }));
+  expect(adopt).toHaveBeenCalledWith(2, 8);
+  cleanup();
+
+  const remote = render(() => (
+    <WorkspaceAgents
+      name="Research"
+      spaceId="here"
+      tabs={tabs}
+      entities={entities}
+      workers={{
+        coordinator: { tabId: 1, name: "coordinator", state: "running", provider: "claude" },
+        children: [],
+      }}
+      local={false}
+      adopt={adopt}
+      open={vi.fn()}
+    />
+  ));
+  expect(remote.queryByRole("button", { name: "Let it use workers" })).toBeNull();
 });
 
 const silent = (agent = "codex") => ({

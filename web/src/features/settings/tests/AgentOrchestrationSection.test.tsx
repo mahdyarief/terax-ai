@@ -114,6 +114,21 @@ it("loads a restricted desktop snapshot and surfaces conflicts without retrying"
   expect(bridge.command).toHaveBeenCalledTimes(1);
 });
 
+it("tells the person Agents is the normal way to begin", async () => {
+  bridge.remote = true;
+  bridge.grant = null;
+  bridge.read = () => initial;
+  const view = render(() => <AgentOrchestrationSection />);
+  await view.findByRole("switch", {
+    name: "Agent Orchestration for Alpha",
+  });
+  expect(
+    view.getByText(
+      "You do not need this to begin: choose Agents in the workspace.",
+    ),
+  ).toBeDefined();
+});
+
 it("shows the MCP manager for a local Space with full access and not for SSH", async () => {
   bridge.remote = true;
   bridge.grant = { input: true, tabs: true, app: true };

@@ -113,6 +113,27 @@ export function focusRemoteTerminal(leafId: number): void {
   focus?.();
 }
 
+export function hasRemotePty(leafId: number): boolean {
+  return leaves.has(leafId);
+}
+
+export function pasteRemoteCommand(leafId: number, text: string): boolean {
+  const pty = leaves.get(leafId);
+  if (!pty) return false;
+  const model = pty.model ?? models.get(leafId);
+  const bracketedPaste = model?.mode(2004) ?? false;
+  const data = encodeTerminalPaste(text, bracketedPaste);
+  void sendInput(
+    pty.ptyId,
+    new TextEncoder().encode(data),
+    pty.documentNonce,
+    pty.session,
+  ).catch((error: unknown) => {
+    toast.error(String(error));
+  });
+  return true;
+}
+
 export function submitRemoteCommand(leafId: number, text: string): void {
   const pty = leaves.get(leafId);
   if (!pty) return;

@@ -1,0 +1,663 @@
+// @vitest-environment jsdom
+import { App } from "@/app/App";
+import { commands } from "@/core/commands";
+import { setRemoteContext } from "@/core/remoteWorkspace";
+import { DEFAULT_AGENT_SETTINGS, saveAgentSettings } from "@/features/agents";
+import { hostBuiltins } from "@/features/agents/tests/hostAgents";
+import {
+  registerRemotePty,
+  setRemotePtyModel,
+} from "@/web/terminal/remoteFileDrop";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const helpers = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  sendInput: vi.fn(),
+  focusTab: vi.fn(),
+  worker: ((_request: unknown) => undefined) as (request: any) => unknown,
+  tabs: [] as any[],
+}));
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  isTauri: () => true,
+  invoke: helpers.invoke,
+}));
+vi.mock("@tauri-apps/api/event", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/event")>()),
+  listen: vi.fn(async () => vi.fn()),
+}));
+vi.mock("@/features/theme/ThemeProvider", () => ({
+  useTheme: () => ({ themeId: "terax-default", customThemes: [] }),
+}));
+vi.mock("@tauri-apps/api/path", () => ({
+  homeDir: vi.fn(async () => "/home"),
+}));
+vi.mock("@/features/settings/appearance/themeEditBridge", () => ({
+  installThemeEditing: vi.fn(),
+}));
+vi.mock("@/app/windowLifecycle", () => ({
+  createWindowLifecycle: () => ({
+    close: { pending: () => null, request: vi.fn(), cancel: vi.fn() },
+  }),
+}));
+vi.mock("@/web/api", async (original) => ({
+  ...(await original<typeof import("@/web/api")>()),
+  sendInput: helpers.sendInput,
+}));
+vi.mock("@/web/terminal/RemoteTerminal", () => ({
+  RemoteTerminalView: () => null,
+}));
+vi.mock("@/core/commands", () => ({
+  commands: {
+    openSettingsWindow: vi.fn(async () => null),
+    controlFrontendReady: vi.fn(async () => {}),
+    workspaceCommand: vi.fn(async () => null),
+    workspacePane: vi.fn(async () => null),
+    workspaceClosePlan: vi.fn(async () => ({
+      closeTabIds: [],
+      leafIds: [],
+      busyLeafIds: [],
+      dirtyTabIds: [],
+      affectedSpaceIds: [],
+      closeWindow: false,
+    })),
+    scmGetTarget: vi.fn(async () => null),
+    scmPlanContext: vi.fn(async () => ({
+      live: true,
+      summaryPath: "/work",
+      graphPath: "/work",
+    })),
+    fsWarmIndex: vi.fn(async () => null),
+    paletteQuery: vi.fn(),
+    paletteRecordUse: vi.fn(async () => null),
+    scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
+    ptyShellName: vi.fn(async () => "sh"),
+    ptyListShells: vi.fn(async () => []),
+    explorerOpen: vi.fn(async () => "root-id"),
+    explorerSetExpanded: vi.fn(async () => null),
+    explorerSetPreferences: vi.fn(async () => null),
+    settingsUpdate: vi.fn(async () => null),
+    hostSetEnabled: vi.fn(async () => null),
+    hostDetached: vi.fn(async () => []),
+    agentDecisionsReady: vi.fn(async () => null),
+  },
+  setRenderedWorkspaceStamp: vi.fn(),
+  renderedWorkspaceStamp: vi.fn(() => null),
+  useWorkspaceStamp: vi.fn(() => () => null),
+}));
+vi.mock("@/web/remoteApi", () => ({
+  scmOpenScoped: vi.fn(async () => null),
+  fsReadFileScoped: vi.fn(async () => null),
+  fsListDirsScoped: vi.fn(async () => null),
+  gitDiffScoped: vi.fn(async () => null),
+  sysResourceSnapshot: vi.fn(async () => null),
+  workspacePathOpen: vi.fn(async () => ({ open: false, anotherSpace: false })),
+}));
+
+const topics = vi.hoisted(() => ({
+  read: ((_name: string) => undefined) as (name: string) => unknown,
+}));
+vi.mock("@/core/state", () => ({
+  useTopic: (name: string) => ({
+    get value() {
+      return topics.read(name);
+    },
+  }),
+  useStateStreamToken: () => () => "session",
+}));
+
+const stamp = { bootId: "boot", rev: "1" };
+const space = (
+  id: string,
+  name: string,
+  orchestration?: {
+    enabled: boolean;
+    revision: number;
+    activationEpoch: number;
+  },
+  manage = true,
+) => ({
+  id,
+  name,
+  root: "/work",
+  env: { kind: "local" },
+  orchestration,
+  orchestrationManage: manage,
+});
+const tab = (id: number, leafId: number) => ({
+  id,
+  kind: "terminal",
+  title: `Tab ${id}`,
+  activeLeafId: leafId,
+  blocks: false,
+  private: false,
+  cold: false,
+  cwd: "/work",
+  tree: { kind: "leaf", id: leafId, slotId: null, cwd: "/work" },
+});
+const snapshot = () => ({ tabs: helpers.tabs, version: null });
+const fakeTabs = {
+  createTabsSnapshot: () => ({ snapshot }),
+  createRemoteTabActions: () => ({
+    focusTab: helpers.focusTab,
+    closeTab: vi.fn(),
+    newTab: vi.fn(),
+    switchSpace: vi.fn(),
+    allowInput: () => true,
+    launchAgents: vi.fn(),
+  }),
+  createHeldSpaces: () => undefined,
+} as unknown as typeof import("@/web/tabs");
+
+let publish: (value: Record<string, unknown>) => void;
+let store: () => Record<string, unknown> = () => ({});
+beforeEach(() => {
+  saveAgentSettings({ ...DEFAULT_AGENT_SETTINGS, builtins: hostBuiltins });
+  setRemoteContext({
+    session: { id: "s1", label: "remote-1" },
+    grant: { input: true, tabs: true, app: true },
+    documentNonce: "a".repeat(32),
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+  const [value, setValue] = createSignal<Record<string, unknown>>({});
+  store = value;
+  publish = (next) => {
+    setValue(next);
+    flush();
+  };
+  topics.read = (name: string) => store()[name];
+  helpers.tabs = [];
+  helpers.invoke.mockReset();
+  helpers.invoke.mockImplementation(async (cmd: string, args: any) => {
+    if (cmd === "orchestration_workers") {
+      const result = helpers.worker(args?.request);
+      if (result !== undefined) return result;
+      return { runs: [] };
+    }
+    return null;
+  });
+  helpers.worker = () => undefined;
+  helpers.focusTab.mockReset();
+  helpers.sendInput.mockReset();
+  helpers.sendInput.mockResolvedValue(undefined);
+  vi.mocked(commands.workspaceCommand).mockReset();
+  vi.mocked(commands.workspaceCommand).mockResolvedValue(null as never);
+});
+
+afterEach(() => {
+  cleanup();
+  setRemoteContext(null);
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function headerAgents(view: ReturnType<typeof render>) {
+  const button = [...view.getAllByRole("button")].find(
+    (item) =>
+      item.hasAttribute("aria-expanded") &&
+      (item.textContent ?? "").includes("Agents"),
+  );
+  if (!button) throw new Error("No Agents header button");
+  return button;
+}
+
+async function mount() {
+  const view = render(() => <App tabs={fakeTabs} />);
+  await Promise.resolve();
+  flush();
+  return view;
+}
+
+it("starts a coordinator from off in /app, waiting for the new epoch and focusing the tab", async () => {
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: false,
+          revision: 2,
+          activationEpoch: 1,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+  });
+  let enabled = false;
+  vi.mocked(commands.workspaceCommand).mockImplementation((async (cmd: any) => {
+    if (cmd?.kind === "setOrchestration" && !enabled) {
+      enabled = true;
+      publish({
+        ...store,
+        workspace: {
+          activeId: "a",
+          stamp,
+          spaces: [
+            space("a", "Project", {
+              enabled: true,
+              revision: 3,
+              activationEpoch: 2,
+            }),
+          ],
+        },
+      });
+    }
+    return null;
+  }) as never);
+  const requested: any[] = [];
+  helpers.worker = (request) => {
+    const action = request.action;
+    if (action.kind === "list") {
+      return { runs: [], canStart: true, canManage: true };
+    }
+    if (action.kind === "startCoordinator") {
+      requested.push(request);
+      return { runs: [], tabId: 7 };
+    }
+    return { runs: [] };
+  };
+  const view = await mount();
+  // The Agents button is there while orchestration is off.
+  const agents = headerAgents(view);
+  fireEvent.click(agents);
+  const start = await view.findByRole("button", { name: "Start" });
+  fireEvent.click(start);
+  fireEvent.click(start);
+  await vi.waitFor(() => expect(requested).toHaveLength(1));
+  expect(commands.workspaceCommand).toHaveBeenCalledWith({
+    kind: "setOrchestration",
+    spaceId: "a",
+    enabled: true,
+    expectedRevision: 2,
+    activationEpoch: 1,
+  });
+  expect(requested[0]).toMatchObject({
+    spaceId: "a",
+    bootId: "boot",
+    activationEpoch: 2,
+    action: {
+      kind: "startCoordinator",
+      provider: "claude",
+      command: "claude",
+      resume: false,
+    },
+  });
+  expect(requested[0].action.requestId).toEqual(expect.any(String));
+  await vi.waitFor(() => expect(helpers.focusTab).toHaveBeenCalledWith(7));
+});
+
+it("adopts an open agent and pastes without a carriage return", async () => {
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: true,
+          revision: 4,
+          activationEpoch: 5,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: 5, tabMru: [5], tabs: [tab(5, 11)] },
+  });
+  helpers.tabs = [
+    {
+      id: 5,
+      title: "docs",
+      kind: "terminal",
+      spaceId: "a",
+      window: "remote-1",
+      agent: { kind: "claude", state: "idle" },
+      panes: [{ leafId: 11, ptyId: 42, active: true }],
+    },
+  ];
+  registerRemotePty(11, { ptyId: 42, documentNonce: "n", session: "s" });
+  setRemotePtyModel(11, { mode: () => false } as never);
+  const bound: any[] = [];
+  helpers.worker = (request) => {
+    const action = request.action;
+    if (action.kind === "list") {
+      return {
+        runs: [],
+        canStart: true,
+        canManage: true,
+        lastProvider: "claude",
+      };
+    }
+    if (action.kind === "bindCoordinator") {
+      bound.push(request);
+      return {
+        runs: [],
+        tabId: 5,
+        startText: "use terax agents",
+      };
+    }
+    return { runs: [] };
+  };
+  const view = await mount();
+  fireEvent.click(headerAgents(view));
+  const adopt = await view.findByRole("button", {
+    name: "Let it use workers",
+  });
+  fireEvent.click(adopt);
+  await vi.waitFor(() => expect(helpers.sendInput).toHaveBeenCalled());
+  expect(bound[0]).toMatchObject({
+    spaceId: "a",
+    activationEpoch: 5,
+    action: { kind: "bindCoordinator", pane: 11, enable: true },
+  });
+  const [, bytes] = helpers.sendInput.mock.calls[0] as [number, Uint8Array];
+  expect(new TextDecoder().decode(bytes)).toBe("use terax agents");
+  expect(helpers.focusTab).toHaveBeenCalledWith(5);
+});
+
+it("shows the approval bar in another tab of the Space and not in another Space, with the Space name", async () => {
+  const proposals = [
+    {
+      id: "p1",
+      member: {
+        provider: "claude",
+        tabName: "backend",
+        title: "Fix CSV",
+        brief: "Only src",
+        command: "claude",
+      },
+    },
+  ];
+  const at = (id: string) => ({
+    activeId: id,
+    stamp,
+    spaces: [
+      space("a", "Project", {
+        enabled: true,
+        revision: 2,
+        activationEpoch: 1,
+      }),
+      space("b", "Beta", {
+        enabled: true,
+        revision: 2,
+        activationEpoch: 1,
+      }),
+    ],
+  });
+  publish({
+    workspace: at("a"),
+    "space:a": { activeTabId: 2, tabMru: [2, 1], tabs: [tab(1, 1), tab(2, 2)] },
+    "space:b": { activeTabId: null, tabMru: [], tabs: [] },
+    "workers:a": { activationEpoch: 1, revision: 1, waiting: 1 },
+    "workers:b": { activationEpoch: 1, revision: 1, waiting: 0 },
+  });
+  helpers.worker = (request) => {
+    const action = request.action;
+    if (action.kind === "list") {
+      if (request.spaceId === "a") {
+        return {
+          runs: [],
+          canStart: true,
+          canManage: true,
+          canAllow: true,
+          approval: "ask",
+          canSetApproval: true,
+          coordinatorState: { state: "running", name: "coordinator" },
+          proposals,
+        };
+      }
+      return { runs: [], canStart: true, canManage: true };
+    }
+    return { runs: [] };
+  };
+  const view = await mount();
+  await view.findByText("coordinator wants 1 worker");
+  fireEvent.click(view.getByRole("button", { name: "Details" }));
+  flush();
+  expect(
+    view.getByText(/only in Project\. Ends with this coordinator\./),
+  ).toBeTruthy();
+
+  publish({ ...store, workspace: at("b") });
+  await vi.waitFor(() =>
+    expect(view.queryByText("coordinator wants 1 worker")).toBeNull(),
+  );
+});
+
+it("approving from /app at 390 px sends the group once", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("max-width"),
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  const shown = [
+    {
+      provider: "claude",
+      tabName: "backend",
+      title: "Fix CSV",
+      brief: "Only src",
+      command: "claude",
+    },
+    {
+      provider: "codex",
+      tabName: "tests",
+      title: "Add tests",
+      brief: "Only tests",
+      command: "codex",
+    },
+  ];
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: true,
+          revision: 2,
+          activationEpoch: 1,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: 1, tabMru: [1], tabs: [tab(1, 11)] },
+    "workers:a": { activationEpoch: 1, revision: 2, waiting: 2 },
+  });
+  const kinds: string[] = [];
+  helpers.worker = (request) => {
+    const action = request.action;
+    kinds.push(action.kind);
+    if (action.kind === "list") {
+      return {
+        runs: [],
+        canStart: true,
+        canManage: true,
+        coordinatorState: { state: "running", name: "coordinator" },
+        proposals: shown.map((member, index) => ({
+          id: `p${index + 1}`,
+          member,
+        })),
+      };
+    }
+    if (action.kind === "claimProposals") {
+      return { runs: [], members: shown };
+    }
+    if (action.kind === "reserve") {
+      return {
+        runs: [],
+        approvalId: "ticket",
+        briefs: shown.map((m) => m.brief),
+        members: shown,
+      };
+    }
+    if (action.kind === "approve") return { runs: [] };
+    return { runs: [] };
+  };
+  const view = await mount();
+  const approve = await view.findByRole("button", { name: "Approve 2" });
+  fireEvent.click(approve);
+  await vi.waitFor(() => expect(kinds).toContain("approve"));
+  expect(kinds.filter((kind) => kind === "approve")).toHaveLength(1);
+});
+
+it("a device without manage sees the reason and cannot start", async () => {
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space(
+          "a",
+          "Project",
+          { enabled: false, revision: 0, activationEpoch: 0 },
+          false,
+        ),
+      ],
+    },
+    "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+  });
+  const view = await mount();
+  fireEvent.click(headerAgents(view));
+  expect(
+    await view.findByText(
+      "You need permission to manage this Space to start a coordinator.",
+    ),
+  ).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Start" })).toBeNull();
+});
+
+it("puts the panel in a 360 px column from 1100 px, one panel at a time, and restores focus", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("1100"),
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: false,
+          revision: 0,
+          activationEpoch: 0,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+  });
+  helpers.worker = (request) => {
+    if (request.action.kind === "list") {
+      return { runs: [], canStart: true, canManage: true };
+    }
+    return { runs: [] };
+  };
+  const view = await mount();
+  const agents = headerAgents(view);
+  agents.focus();
+  fireEvent.click(agents);
+  const column = await vi.waitFor(() => {
+    const found = view.container.querySelector('[data-panel-frame="column"]');
+    expect(found).toBeTruthy();
+    return found!;
+  });
+  expect(column.className).toContain("w-[360px]");
+  await view.findByRole("complementary", { name: "Agents" });
+
+  const usage = view.getByRole("button", { name: "Usage" });
+  fireEvent.click(usage);
+  await vi.waitFor(() =>
+    expect(view.queryByRole("complementary", { name: "Agents" })).toBeNull(),
+  );
+  expect(await view.findByRole("heading", { name: "Usage" })).toBeTruthy();
+  fireEvent.click(headerAgents(view));
+  const close = await view.findByRole("button", { name: "Close" });
+  fireEvent.click(close);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(document.activeElement).toBe(headerAgents(view));
+});
+
+it("shows the error when switching on fails and leaves the Space as it is", async () => {
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: false,
+          revision: 2,
+          activationEpoch: 1,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+  });
+  vi.mocked(commands.workspaceCommand).mockRejectedValueOnce(
+    "stale_context" as never,
+  );
+  helpers.worker = (request) => {
+    if (request.action.kind === "list")
+      return { runs: [], canStart: true, canManage: true };
+    return { runs: [] };
+  };
+  const view = await mount();
+  fireEvent.click(headerAgents(view));
+  const start = await view.findByRole("button", { name: "Start" });
+  fireEvent.click(start);
+  expect((await view.findByRole("alert")).textContent).toContain(
+    "stale_context",
+  );
+  expect(commands.workspaceCommand).toHaveBeenCalledTimes(1);
+  expect(commands.workspaceCommand).toHaveBeenCalledWith({
+    kind: "setOrchestration",
+    spaceId: "a",
+    enabled: true,
+    expectedRevision: 2,
+    activationEpoch: 1,
+  });
+});
+
+it("shows the panel full width in drawer mode below 1100 px", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("max-width"),
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: false,
+          revision: 0,
+          activationEpoch: 0,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+  });
+  helpers.worker = (request) => {
+    if (request.action.kind === "list") {
+      return { runs: [], canStart: true, canManage: true };
+    }
+    return { runs: [] };
+  };
+  const view = await mount();
+  fireEvent.click(headerAgents(view));
+  const frame = await vi.waitFor(() => {
+    const found = view.container.querySelector('[data-panel-frame="full"]');
+    expect(found).toBeTruthy();
+    return found!;
+  });
+  expect(frame.className).toContain("w-full");
+});

@@ -1,29 +1,54 @@
 import { useTopic } from "@/core/state";
+import { Icon } from "@/ui/Icon";
+import { AiBrowserIcon } from "@hugeicons/core-free-icons";
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { WorkerRequest } from "./WorkerPanel";
 
 type Scope = Pick<WorkerRequest, "spaceId" | "activationEpoch" | "bootId">;
-type Props = Scope & {
-  /** Changes with the Space, its activation and the Terax run. */
-  key: string;
+export type AgentsButtonProps = {
+  /** Compact headers hide the word, never the icon. */
+  compact?: () => boolean;
   open: boolean;
+  /** Agent Orchestration is on for this Space. */
+  on?: boolean;
   toggle: () => void;
-  send: (
+  /** Changes with the Space, its activation and the Terax run. */
+  key?: string;
+  spaceId?: string;
+  activationEpoch?: number;
+  bootId?: string;
+  send?: (
     request: Scope & { kind: "waiting" },
   ) => Promise<{ waiting?: number }>;
 };
 
-export default function WorkersButton(props: Props) {
+export default function AgentsButton(props: AgentsButtonProps) {
+  const waiting = () =>
+    props.on === true &&
+    props.key !== undefined &&
+    props.spaceId !== undefined &&
+    props.activationEpoch !== undefined &&
+    props.bootId !== undefined &&
+    props.send !== undefined;
   return (
     <button
       type="button"
-      class="h-6 border border-koma-border px-2 text-xs text-koma-fg hover:bg-koma-hover"
+      class="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-koma-border px-1.5 text-xs text-koma-fg hover:bg-koma-hover"
       aria-expanded={props.open ? "true" : "false"}
+      title="Agents"
       onClick={() => props.toggle()}
     >
-      Workers
-      <Show keyed when={props.key}>
-        {(_key: string) => <Waiting {...props} />}
+      <Icon
+        icon={AiBrowserIcon}
+        size={16}
+        strokeWidth={1.75}
+        class="shrink-0"
+      />
+      <span class={props.compact?.() ? "sr-only" : undefined}>Agents</span>
+      <Show when={waiting()}>
+        <Show keyed when={props.key}>
+          {(_key: string) => <Waiting {...props} />}
+        </Show>
       </Show>
     </button>
   );
@@ -33,12 +58,12 @@ export default function WorkersButton(props: Props) {
  * The topic counts every open decision of the Space. Only when there is one
  * does this ask how many of them this window or device may take.
  */
-function Waiting(props: Props) {
+function Waiting(props: AgentsButtonProps) {
   const { send, ...scope } = untrack(() => ({
-    send: props.send,
-    spaceId: props.spaceId,
-    activationEpoch: props.activationEpoch,
-    bootId: props.bootId,
+    send: props.send!,
+    spaceId: props.spaceId!,
+    activationEpoch: props.activationEpoch!,
+    bootId: props.bootId!,
   }));
   const [count, setCount] = createSignal(0);
   const topic = useTopic(`workers:${scope.spaceId}`) as {
@@ -74,7 +99,7 @@ function Waiting(props: Props) {
     <Show when={count()}>
       <span
         aria-hidden="true"
-        class="ml-1 bg-koma-fg px-1 text-koma-bg tabular-nums"
+        class="ml-0.5 bg-koma-fg px-1 text-koma-bg tabular-nums"
       >
         {count()}
       </span>

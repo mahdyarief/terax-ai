@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { TerminalPane } from "../TerminalPane";
 import { createTerminalFeature } from "../terminalFeature";
 
-const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
+const { handle, search, drop, shell, blocks, paste } = vi.hoisted(() => ({
   handle: {
     focus: vi.fn(),
     writeAtPrompt: vi.fn(),
@@ -23,6 +23,7 @@ const { handle, search, drop, shell, blocks } = vi.hoisted(() => ({
   },
   shell: vi.fn(),
   blocks: vi.fn(),
+  paste: vi.fn(() => true),
   drop: { target: () => null },
 }));
 vi.mock("../launchAgentGroup", () => ({
@@ -30,12 +31,17 @@ vi.mock("../launchAgentGroup", () => ({
 }));
 vi.mock("../terminalFileDrop", () => ({ createTerminalFileDrop: () => drop }));
 vi.mock("@/core/commands", () => ({
-  commands: { ptySessionShell: shell, workspacePane: vi.fn(async () => null) },
+  commands: {
+    ptySessionShell: shell,
+    workspacePane: vi.fn(async () => null),
+    workspaceCommand: vi.fn(async () => null),
+  },
 }));
 vi.mock("@/features/terminal/ghostty/ghosttySession", () => ({
   ghosttyPtyIdForLeaf: vi.fn(),
   clearGhosttySession: vi.fn(),
   disposeGhosttySession: vi.fn(),
+  pasteIntoGhosttySession: paste,
 }));
 vi.mock("@/features/terminal/ghostty/blockSessionRegistry", () => ({
   ghosttyBlocks: blocks,
@@ -245,4 +251,90 @@ it("reports success only for a command inserted into the prompt", async () => {
     expect.any(Function),
   );
   await expect(insert("git status\r")).resolves.toBe(false);
+});
+
+function renderPasteTab(tabPatch: Record<string, unknown> = {}) {
+  const [focused, setFocused] = createSignal(true);
+  const leaf = { kind: "leaf", id: 12, slotId: null, cwd: "/work" } as const;
+  const tab = {
+    kind: "terminal",
+    id: 4,
+    title: "Shell",
+    activeLeafId: 12,
+    tree: leaf,
+    cwd: null,
+    blocks: false,
+    cold: false,
+    private: false,
+    customTitle: null,
+    ...tabPatch,
+  };
+  const [space, setSpace] = createSignal({
+    activeTabId: 4,
+    tabMru: [4],
+    tabs: [tab as never],
+  });
+  let feature!: ReturnType<typeof createTerminalFeature>;
+  const view = render(() => {
+    feature = createTerminalFeature({
+      space,
+      spaceId: () => "work",
+      environment: () => ({ kind: "local" }),
+      close: vi.fn(),
+      beginEditorNavigation: vi.fn(),
+    });
+    return (
+      <feature.Terminal
+        kind="terminal"
+        tab={tab as never}
+        leaf={leaf}
+        visible
+        focused={focused()}
+        registerCapabilities={() => () => {}}
+      />
+    );
+  });
+  flush();
+  return { view, feature, setSpace, setFocused };
+}
+
+it("pastes the coordinator start text into a focused terminal without sending it", async () => {
+  const { feature } = renderPasteTab();
+  await feature.insert(4, "use terax agents");
+  expect(commands.workspaceCommand).toHaveBeenCalledWith({
+    kind: "focusTab",
+    tabId: 4,
+  });
+  expect(paste).toHaveBeenCalledExactlyOnceWith(12, "use terax agents");
+});
+
+it("pastes nothing and says why for private, missing or split panes", async () => {
+  const { toastEntries } = await import("@/ui/toast");
+  const privateTab = renderPasteTab({ private: true });
+  await privateTab.feature.insert(4, "hello");
+  expect(paste).not.toHaveBeenCalled();
+  expect(toastEntries()[0]?.notification.title).toBe("Tab is private");
+  cleanup();
+
+  const missing = renderPasteTab();
+  await missing.feature.insert(99, "hello");
+  expect(paste).not.toHaveBeenCalled();
+  expect(toastEntries()[0]?.notification.title).toBe("Tab is gone");
+  cleanup();
+
+  const split = renderPasteTab({
+    tree: {
+      kind: "split",
+      id: 40,
+      dir: "row",
+      ratios: [0.5, 0.5],
+      children: [
+        { kind: "leaf", id: 12, slotId: null, cwd: "/work" },
+        { kind: "leaf", id: 13, slotId: null, cwd: "/work" },
+      ],
+    },
+  });
+  await split.feature.insert(4, "hello");
+  expect(paste).not.toHaveBeenCalled();
+  expect(toastEntries()[0]?.notification.title).toBe("Another pane is active");
 });

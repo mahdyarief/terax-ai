@@ -1,6 +1,6 @@
 import { createSidebar, Sidebar } from "@/features/sidebar/Sidebar";
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 beforeEach(() => {
@@ -141,16 +141,14 @@ it("reveals Files and restores the preceding focus on repeated explorer focus", 
   expect(document.activeElement).toBe(pane);
 });
 
-/** The sidebar of one window, with a switch for Agent Orchestration. */
-function withAgents(on: boolean) {
-  const [agents, setAgents] = createSignal(on);
+it("always offers Agents and keeps a saved rail order", () => {
+  localStorage.setItem("terax.sidebar.native", "agents,explorer,source-control");
   let controller!: ReturnType<typeof createSidebar>;
   const ui = render(() => {
-    controller = createSidebar(undefined, agents);
+    controller = createSidebar();
     return (
       <Sidebar
         controller={controller}
-        agents={agents()}
         renderView={(view) => <div data-testid="view">{view}</div>}
       >
         <div>Workspace</div>
@@ -158,64 +156,32 @@ function withAgents(on: boolean) {
     );
   });
   flush();
-  return {
-    ui,
-    controller,
-    set(value: boolean) {
-      setAgents(value);
-      flush();
-    },
-    icons: () =>
-      [...ui.container.querySelectorAll("button[aria-pressed]")].map((b) =>
-        b.getAttribute("aria-label"),
-      ),
-    shown: () => ui.getByTestId("view").textContent,
-  };
-}
-
-it("shows Agents only while orchestration is on, live", () => {
-  const { icons, set } = withAgents(false);
-  expect(icons()).toEqual(["Files", "Git", "Problems", "Diagrams"]);
-  set(true);
-  expect(icons()).toEqual(["Files", "Git", "Problems", "Agents", "Diagrams"]);
-  set(false);
-  expect(icons()).not.toContain("Agents");
+  const icons = () =>
+    [...ui.container.querySelectorAll("button[aria-pressed]")].map((b) =>
+      b.getAttribute("aria-label"),
+    );
+  expect(icons()).toEqual(["Agents", "Files", "Git"]);
+  // The saved view loads too.
+  expect(ui.getByTestId("view").textContent).toBe("explorer");
 });
 
-it("shows Files when the open Agents view goes away, or is the saved start view", () => {
+it("opens the saved Agents view even with orchestration off, live", () => {
   localStorage.setItem("terax.sidebar.view", "agents");
-  const { ui, shown, set } = withAgents(false);
-  expect(shown()).toBe("explorer");
-  expect(
-    ui.getByRole("button", { name: "Files" }).getAttribute("aria-pressed"),
-  ).toBe("true");
-  set(true);
-  expect(shown()).toBe("agents");
-  set(false);
-  expect(shown()).toBe("explorer");
-});
-
-it("shows the first visible view when Files is hidden", () => {
-  localStorage.setItem("terax.sidebar.view", "agents");
-  localStorage.setItem("terax.sidebar.native", "agents,problems,source-control");
-  const { shown, icons } = withAgents(false);
-  expect(shown()).toBe("problems");
-  expect(icons()).toEqual(["Problems", "Git"]);
-});
-
-it("keeps the saved place of Agents while it is not available", async () => {
-  HTMLDialogElement.prototype.showModal ??= () => undefined;
-  HTMLDialogElement.prototype.close ??= () => undefined;
-  localStorage.setItem("terax.sidebar.native", "explorer,agents,source-control");
-  const { ui, icons, set } = withAgents(false);
-  fireEvent.click(ui.getByRole("button", { name: "Customize sidebar" }));
-  const save = await ui.findByText("Save");
-  expect(ui.queryByRole("checkbox", { name: "Agents", hidden: true })).toBeNull();
-  fireEvent.click(save);
+  let controller!: ReturnType<typeof createSidebar>;
+  const ui = render(() => {
+    controller = createSidebar();
+    return (
+      <Sidebar
+        controller={controller}
+        renderView={(view) => <div data-testid="view">{view}</div>}
+      >
+        <div>Workspace</div>
+      </Sidebar>
+    );
+  });
   flush();
-  expect(localStorage.getItem("terax.sidebar.native")).toBe(
-    "explorer,agents,source-control",
-  );
-  set(true);
-  expect(icons()).toEqual(["Files", "Agents", "Git"]);
+  expect(ui.getByTestId("view").textContent).toBe("agents");
+  expect(
+    ui.getByRole("button", { name: "Agents" }).getAttribute("aria-pressed"),
+  ).toBe("true");
 });

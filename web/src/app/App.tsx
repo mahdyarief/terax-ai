@@ -33,8 +33,10 @@ import { IS_WINDOWS, KEY_SEP } from "@/core/platform";
 import { pathBasename } from "@/core/pathParent";
 import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useStateStreamToken, useTopic } from "@/core/state";
+import { errorMessage } from "@/core/errorMessage";
 import { workspaceTopics } from "@/core/workspace";
-import { createAgentDecisionReadiness } from "@/features/agents";
+import { keyedTopic } from "@/core/keyedTopic";
+import { createAgentDecisionReadiness, displayAgent } from "@/features/agents";
 import { loadBenchBridge } from "@/features/bench";
 import { installControlBridge } from "@/features/control";
 import { editorRegistry } from "@/features/editor";
@@ -115,13 +117,21 @@ import type {
   UsagePanelProps,
   UsageSnapshot,
 } from "@/features/agents/usage/UsagePanel";
-import WorkersButton from "@/features/orchestration/WorkersButton";
+import AgentsButton from "@/features/orchestration/AgentsButton";
+import { newRequestId } from "@/features/orchestration/approveGroup";
+import type {
+  DetectedAgent,
+  WorkerRequest,
+  WorkerResult,
+} from "@/features/orchestration/WorkerPanel";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
 import {
+  type Accessor,
   createEffect,
   createMemo,
+  createRoot,
   createSignal,
   For,
   Loading,
@@ -139,6 +149,7 @@ const LspStatusPill = lazy(loadLspStatusPill, {
 const TabSwitcherHud = lazy(() => import("@/app/TabSwitcherHud"));
 const DiagramPanel = lazy(() => import("@/features/diagram/DiagramPanel"));
 const WorkerPanel = lazy(() => import("@/features/orchestration/WorkerPanel"));
+const ApprovalBar = lazy(() => import("@/features/orchestration/ApprovalBar"));
 const UsagePanel = lazy(() => import("@/features/agents/usage/UsagePanel"));
 const WorkspaceAgents = lazy(() => import("@/features/sidebar/WorkspaceAgents"));
 const RemoteTerminalView = lazy(() => import("@/web/terminal/RemoteTerminal"), {
@@ -204,6 +215,18 @@ async function runPaneAction(action: () => void | Promise<void>) {
   } catch (error) {
     reportError(error);
   }
+}
+
+const PANEL_COLUMN_QUERY = "(min-width: 1100px)";
+
+function usePanelColumn(): Accessor<boolean> {
+  if (typeof matchMedia !== "function") return () => false;
+  const list = matchMedia(PANEL_COLUMN_QUERY);
+  const [matches, setMatches] = createSignal(list.matches);
+  const onChange = (event: MediaQueryListEvent) => setMatches(event.matches);
+  list.addEventListener?.("change", onChange);
+  onCleanup(() => list.removeEventListener?.("change", onChange));
+  return matches;
 }
 
 export function App(props: {
@@ -392,25 +415,191 @@ export function App(props: {
   const meta = createMemo(() =>
     workspace()?.spaces.find((s) => s.id === workspace()?.activeId),
   );
-  const [workerPanelSpace, setWorkerPanelSpace] = createSignal<string>();
-  const [usageOpen, setUsageOpen] = createSignal(false);
-  const usageSpaceKey = createMemo(
+  const [panelKind, setPanelKind] = createSignal<"agents" | "usage">();
+  let panelReturnFocus: HTMLElement | null = null;
+  function openPanel(kind: "agents" | "usage") {
+    if (panelKind() === undefined) {
+      const current = document.activeElement;
+      panelReturnFocus =
+        current instanceof HTMLElement && current !== document.body
+          ? current
+          : null;
+    }
+    setPanelKind(kind);
+  }
+  function closePanel() {
+    if (panelKind() === undefined) return;
+    setPanelKind(undefined);
+    const target = panelReturnFocus;
+    panelReturnFocus = null;
+    if (target?.isConnected) queueMicrotask(() => target.focus());
+  }
+  function toggleAgentsPanel() {
+    if (panelKind() === "agents") closePanel();
+    else openPanel("agents");
+  }
+  function toggleUsagePanel() {
+    if (panelKind() === "usage") closePanel();
+    else openPanel("usage");
+  }
+  const spacePanelKey = createMemo(
     () => `${remoteContext?.session.label ?? "local"}:${meta()?.id ?? ""}`,
   );
-  createEffect(usageSpaceKey, () => {
-    setUsageOpen(false);
+  createEffect(spacePanelKey, () => {
+    setPanelKind(undefined);
+    panelReturnFocus = null;
   });
-  const workerSpace = createMemo(() => {
+  const panelContext = createMemo(() => {
     const current = meta();
     const bootId = workspace()?.stamp?.bootId;
-    const control = current?.orchestration;
-    if (!bootId || !current || !control?.enabled) return;
+    if (!bootId || !current) return;
+    const control = current.orchestration;
+    const activationEpoch = control?.activationEpoch ?? 0;
     return {
-      name: current.name, spaceId: current.id, bootId,
-      activationEpoch: control.activationEpoch,
-      key: JSON.stringify([bootId, current.id, control.activationEpoch]),
+      name: current.name,
+      spaceId: current.id,
+      bootId,
+      enabled: control?.enabled === true,
+      revision: control?.revision ?? 0,
+      activationEpoch,
+      key: JSON.stringify([bootId, current.id, activationEpoch]),
     };
   });
+  const canManageWorkers = () =>
+    native ||
+    (meta() as { orchestrationManage?: boolean } | undefined)
+      ?.orchestrationManage === true;
+  const [workerRights, setWorkerRights] = createSignal<
+    Record<string, boolean>
+  >({});
+  type WorkerCall = {
+    spaceId: string;
+    bootId: string;
+    activationEpoch: number;
+    kind: string;
+    [key: string]: unknown;
+  };
+  function workersRequest<T = WorkerResult>(request: WorkerCall): Promise<T> {
+    const { spaceId, bootId, activationEpoch, ...action } = request;
+    return invoke<T>("orchestration_workers", {
+      request: { spaceId, bootId, activationEpoch, action },
+    }).then((result) => {
+      if (
+        action.kind === "list" &&
+        result &&
+        typeof (result as WorkerResult).canStart === "boolean"
+      ) {
+        const can = (result as WorkerResult).canStart === true;
+        setWorkerRights((previous) =>
+          previous[spaceId] === can
+            ? previous
+            : { ...previous, [spaceId]: can },
+        );
+      }
+      return result;
+    });
+  }
+  async function panelSend(request: WorkerRequest): Promise<WorkerResult> {
+    const context = panelContext();
+    if (request.kind === "list" && context && !context.enabled) {
+      const manage = canManageWorkers();
+      return { runs: [], canStart: manage, canManage: manage };
+    }
+    return workersRequest<WorkerResult>(request);
+  }
+  const workersTopic = keyedTopic(
+    () => {
+      const context = panelContext();
+      return context?.enabled ? context.spaceId : undefined;
+    },
+    (spaceId) =>
+      useTopic(`workers:${spaceId}`) as {
+        value?: {
+          activationEpoch: number;
+          revision: number;
+          waiting?: number;
+        };
+      },
+  );
+  const [sidebarWorkers, setSidebarWorkers] = createSignal<{
+    spaceId: string;
+    key: string;
+    coordinator?: {
+      tabId?: number;
+      name?: string;
+      state?: string;
+      provider?: string;
+    };
+    children: {
+      tabId?: number;
+      tabName: string;
+      title?: string;
+      provider?: string;
+      status: string;
+    }[];
+  }>();
+  let sidebarWorkersQuery = "";
+  let sidebarWorkersSeq = 0;
+  createEffect(
+    () => {
+      const context = panelContext();
+      const topic = workersTopic();
+      if (!context?.enabled) return null;
+      const revision =
+        topic?.value?.activationEpoch === context.activationEpoch
+          ? topic.value.revision
+          : undefined;
+      return { context, queryKey: `${context.key}:${revision ?? "none"}` };
+    },
+    (value) => {
+      if (!value) {
+        setSidebarWorkers(undefined);
+        sidebarWorkersQuery = "";
+        return;
+      }
+      if (value.queryKey === sidebarWorkersQuery) return;
+      sidebarWorkersQuery = value.queryKey;
+      const context = value.context;
+      const current = ++sidebarWorkersSeq;
+      void workersRequest<WorkerResult>({
+        spaceId: context.spaceId,
+        bootId: context.bootId,
+        activationEpoch: context.activationEpoch,
+        kind: "list",
+      })
+        .then((result) => {
+          if (current !== sidebarWorkersSeq) return;
+          const state = result.coordinatorState;
+          setSidebarWorkers({
+            spaceId: context.spaceId,
+            key: context.key,
+            coordinator: state
+              ? {
+                  tabId: state.tabId,
+                  name: state.name,
+                  state: state.state,
+                  provider: state.provider,
+                }
+              : undefined,
+            children: (result.runs ?? [])
+              .filter((run) => run.child)
+              .map((run) => ({
+                tabId: run.tabId,
+                tabName: run.tabName,
+                title: run.title,
+                provider: run.provider,
+                status: run.status,
+              })),
+          });
+        })
+        .catch(() => {
+          if (current !== sidebarWorkersSeq) return;
+          setSidebarWorkers((previous) =>
+            previous?.spaceId === context.spaceId ? undefined : previous,
+          );
+        });
+    },
+  );
   const environmentKey = createMemo(() => {
     const env = meta()?.env;
     if (env?.kind === "wsl") return `wsl:${env.distro}`;
@@ -608,14 +797,13 @@ export function App(props: {
   let pendingFocus = false;
   let surface!: HTMLDivElement;
   let focusSearch: (() => void) | undefined;
-  const agentsView = createMemo(() => !!meta()?.orchestration?.enabled);
   const sidebar = createSidebar(() => ({
     isFocused: () => explorer?.isFocused() ?? false,
     focus: () => {
       if (explorer) explorer.focus();
       else pendingFocus = true;
     },
-  }), agentsView, remote);
+  }));
   const lastTerminal = createMemo(() => {
     const view = space();
     if (!view) return null;
@@ -1251,6 +1439,7 @@ export function App(props: {
       if (agent?.tabId != null && agent.leafId != null)
         activateAgent(agent.tabId, agent.leafId);
     },
+    "agents.togglePanel": () => toggleAgentsPanel(),
   };
   const runtimeHandlers = createMemo<ShortcutHandlers>(() => {
     const terminal = paneRuntime.terminal();
@@ -1341,9 +1530,11 @@ export function App(props: {
     if (remote) {
       try {
         const answer = await workspacePathOpen(env, path);
-        if (answer.anotherSpace) toast.warning("open in another Space");
+        if (answer.anotherSpace)
+          toast.warning("This file is open in another Space");
         return !answer.open;
-      } catch {
+      } catch (error) {
+        reportError(error);
         return false;
       }
     }
@@ -1612,6 +1803,323 @@ export function App(props: {
     },
     ...props.registry,
   };
+  const detectedAgents = createMemo<DetectedAgent[]>(() => {
+    const id = meta()?.id;
+    if (!id) return [];
+    const titles = new Map(
+      (space()?.tabs ?? [])
+        .filter((tab) => tab.kind === "terminal" && !tab.private)
+        .map((tab) => [tab.id, tab.title]),
+    );
+    const found = new Map<number, DetectedAgent>();
+    if (remote) {
+      for (const tab of scopedTabs?.snapshot()?.tabs ?? []) {
+        if (tab.spaceId !== id || tab.kind !== "terminal" || !tab.agent)
+          continue;
+        const title = titles.get(tab.id);
+        if (title === undefined) continue;
+        const kind = tab.agent.kind ?? "";
+        const status =
+          tab.agent.silent && tab.agent.state === "idle"
+            ? "running"
+            : tab.agent.state;
+        const active = tab.panes?.find((pane) => pane.active) ?? tab.panes?.[0];
+        found.set(tab.id, {
+          tabId: tab.id,
+          pane: active?.leafId ?? tab.id,
+          title,
+          name: kind ? displayAgent(kind) : "Agent",
+          status,
+          provider: kind || undefined,
+        });
+      }
+    } else {
+      for (const entity of Object.values(entities?.value ?? {})) {
+        const { tabId, leafId, session, managed, activity } = entity;
+        if (tabId == null) continue;
+        const title = titles.get(tabId);
+        if (title === undefined) continue;
+        if (!session && !managed && !activity) continue;
+        const status = managed?.pendingReview
+          ? "needs-review"
+          : (managed?.phase ?? session?.state ?? activity);
+        if (!status) continue;
+        const provider = session?.agent;
+        if (found.has(tabId) && !provider) continue;
+        const tab = space()?.tabs.find((item) => item.id === tabId);
+        const activeLeaf =
+          tab?.kind === "terminal"
+            ? (tab.activeLeafId ??
+              (tab.tree.kind === "leaf" ? tab.tree.id : null))
+            : null;
+        found.set(tabId, {
+          tabId,
+          pane: leafId ?? activeLeaf ?? tabId,
+          title,
+          name: provider ? displayAgent(provider) : "Agent",
+          status: status === "starting" ? "running" : String(status),
+          provider,
+        });
+      }
+    }
+    return [...found.values()];
+  });
+  const localSpace = () => environment()?.kind === "local";
+  const approvalWaiting = createMemo(() => {
+    const context = panelContext();
+    if (!context?.enabled) return false;
+    const value = workersTopic()?.value;
+    return (
+      value?.activationEpoch === context.activationEpoch &&
+      (value?.waiting ?? 0) > 0
+    );
+  });
+  const sidebarBoard = () => {
+    const board = sidebarWorkers();
+    const context = panelContext();
+    if (!board || !context || board.key !== context.key) return undefined;
+    return { coordinator: board.coordinator, children: board.children };
+  };
+  const canStartWorkersForSpace = () => {
+    if (!remote) return true;
+    const context = panelContext();
+    if (!context) return false;
+    if (
+      (meta() as { orchestrationManage?: boolean } | undefined)
+        ?.orchestrationManage !== true
+    )
+      return false;
+    if (!context.enabled) return false;
+    return workerRights()[context.spaceId] === true;
+  };
+  function readEnabledEpoch(spaceId: string, before: number) {
+    const view = workspace();
+    const current = view?.spaces.find((s) => s.id === spaceId);
+    const control = current?.orchestration;
+    const bootId = view?.stamp?.bootId;
+    if (
+      current &&
+      control?.enabled &&
+      control.activationEpoch !== before &&
+      bootId
+    )
+      return { epoch: control.activationEpoch, bootId };
+    return undefined;
+  }
+  function waitForEpoch(
+    spaceId: string,
+    before: number,
+  ): Promise<{ epoch: number; bootId: string }> {
+    const immediate = readEnabledEpoch(spaceId, before);
+    if (immediate) return Promise.resolve(immediate);
+    return new Promise((resolve, reject) => {
+      let done = false;
+      let dispose: () => void = () => {};
+      const finish = (value: { epoch: number; bootId: string }) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        dispose();
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        dispose();
+        reject(new Error("The Space did not turn on in time."));
+      }, 5000);
+      dispose = createRoot((root) => {
+        createEffect(
+          () => readEnabledEpoch(spaceId, before),
+          (found) => {
+            if (done) return;
+            if (found) finish(found);
+          },
+        );
+        return root;
+      });
+      if (done) dispose();
+    });
+  }
+  async function ensureOrchestration(): Promise<{
+    spaceId: string;
+    bootId: string;
+    activationEpoch: number;
+    switched: boolean;
+  }> {
+    const context = panelContext();
+    if (!context) throw new Error("No Space is open.");
+    if (context.enabled)
+      return {
+        spaceId: context.spaceId,
+        bootId: context.bootId,
+        activationEpoch: context.activationEpoch,
+        switched: false,
+      };
+    const control = meta()?.orchestration;
+    const before = control?.activationEpoch ?? 0;
+    await commands.workspaceCommand({
+      kind: "setOrchestration",
+      spaceId: context.spaceId,
+      enabled: true,
+      expectedRevision: control?.revision ?? 0,
+      activationEpoch: before,
+    });
+    const next = await waitForEpoch(context.spaceId, before);
+    return {
+      spaceId: context.spaceId,
+      bootId: next.bootId,
+      activationEpoch: next.epoch,
+      switched: true,
+    };
+  }
+  function focusTab(tabId: number) {
+    if (remote) {
+      remoteTabs?.focusTab(tabId);
+      return;
+    }
+    void commands
+      .workspaceCommand({ kind: "focusTab", tabId })
+      .catch(reportError);
+  }
+  let startFlight: Promise<void> | undefined;
+  let startRequest = { key: "", id: "" };
+  function startWorkers(provider: string, command: string): Promise<void> {
+    if (startFlight) return startFlight;
+    const run = async () => {
+      const key = `${provider}\u0000${command}\u00000`;
+      if (startRequest.key !== key)
+        startRequest = { key, id: newRequestId() };
+      const scope = await ensureOrchestration();
+      try {
+        const result = await workersRequest<WorkerResult>({
+          spaceId: scope.spaceId,
+          bootId: scope.bootId,
+          activationEpoch: scope.activationEpoch,
+          kind: "startCoordinator",
+          requestId: startRequest.id,
+          provider,
+          command,
+          resume: false,
+        });
+        startRequest = { key: "", id: "" };
+        if (result.tabId !== undefined) focusTab(result.tabId);
+      } catch (error) {
+        if (scope.switched) toast.error(errorMessage(error));
+        throw error;
+      }
+    };
+    const flight = run();
+    startFlight = flight;
+    const clear = () => {
+      if (startFlight === flight) startFlight = undefined;
+    };
+    void flight.then(clear, clear);
+    return flight;
+  }
+  const adoptFlights = new Map<number, Promise<void>>();
+  function adopt(tabId: number, pane: number): Promise<void> {
+    const existing = adoptFlights.get(tabId);
+    if (existing) return existing;
+    const run = async () => {
+      const scope = await ensureOrchestration();
+      try {
+        const result = await workersRequest<WorkerResult>({
+          spaceId: scope.spaceId,
+          bootId: scope.bootId,
+          activationEpoch: scope.activationEpoch,
+          kind: "bindCoordinator",
+          pane,
+          enable: true,
+        });
+        const target = result.tabId ?? tabId;
+        if (result.startText !== undefined)
+          void insert(target, result.startText);
+        focusTab(target);
+      } catch (error) {
+        if (scope.switched) toast.error(errorMessage(error));
+        throw error;
+      }
+    };
+    const flight = run();
+    adoptFlights.set(tabId, flight);
+    const clear = () => {
+      if (adoptFlights.get(tabId) === flight) adoptFlights.delete(tabId);
+    };
+    void flight.then(clear, clear);
+    return flight;
+  }
+  async function insert(tabId: number, text: string): Promise<void> {
+    if (!remote) {
+      await terminalFeature?.insert(tabId, text);
+      return;
+    }
+    if (!remoteGrant.input) {
+      toast("This device has no input permission", {
+        description: "Nothing was pasted.",
+      });
+      return;
+    }
+    const tab = (space()?.tabs ?? []).find((item) => item.id === tabId);
+    const leaf =
+      tab?.kind === "terminal"
+        ? (tab.activeLeafId ??
+          (tab.tree.kind === "leaf" ? tab.tree.id : null))
+        : null;
+    if (tab?.kind !== "terminal" || leaf == null) {
+      toast("Tab is gone", { description: "Nothing was pasted." });
+      return;
+    }
+    if (tab.private) {
+      toast("Tab is private", { description: "Nothing was pasted." });
+      return;
+    }
+    if (tab.tree.kind !== "leaf") {
+      toast("Another pane is active", { description: "Nothing was pasted." });
+      return;
+    }
+    remoteTabs?.focusTab(tabId);
+    const mod = await import("@/web/terminal/remoteFileDrop");
+    const deadline = Date.now() + 3000;
+    let ready = false;
+    for (;;) {
+      if (mod.hasRemotePty(leaf) && space()?.activeTabId === tabId) {
+        ready = true;
+        break;
+      }
+      if (Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    if (!ready) {
+      const current = space()?.tabs.find((item) => item.id === tabId);
+      if (current?.kind !== "terminal") {
+        toast("Tab is gone", { description: "Nothing was pasted." });
+      } else if (current.private) {
+        toast("Tab is private", { description: "Nothing was pasted." });
+      } else {
+        toast("Another pane is active", { description: "Nothing was pasted." });
+      }
+      return;
+    }
+    if (!mod.pasteRemoteCommand(leaf, text)) {
+      toast("Another pane is active", { description: "Nothing was pasted." });
+    }
+  }
+  async function setApprovalMode(mode: "ask" | "always"): Promise<void> {
+    const scope = await ensureOrchestration();
+    try {
+      await workersRequest<WorkerResult>({
+        spaceId: scope.spaceId,
+        bootId: scope.bootId,
+        activationEpoch: scope.activationEpoch,
+        kind: "setApproval",
+        mode,
+      });
+    } catch (error) {
+      if (scope.switched) toast.error(errorMessage(error));
+      throw error;
+    }
+  }
   const renderSidebarView = (view: SidebarView) => view === "diagrams" ? (
     <Loading>
       <Show when={meta()?.id} keyed>
@@ -1636,6 +2144,12 @@ export function App(props: {
         entities={entities?.value}
         remoteTabs={scopedTabs?.snapshot()?.tabs}
         local={environment()?.kind === "local"}
+        workers={sidebarBoard()}
+        adopt={
+          localSpace() && canManageWorkers()
+            ? (tabId, pane) => adopt(tabId, pane)
+            : undefined
+        }
         launch={() => {
           setDrawer(false);
           launchAgents();
@@ -1777,6 +2291,28 @@ export function App(props: {
             />
           </Show>
         </div>
+        <Show when={approvalWaiting()}>
+          <Show keyed when={panelContext()?.key}>
+            {(_key: string) => {
+              const context = panelContext();
+              if (!context) return null;
+              return (
+                <Loading>
+                  <ApprovalBar
+                    spaceId={context.spaceId}
+                    name={context.name}
+                    key={context.key}
+                    activationEpoch={context.activationEpoch}
+                    bootId={context.bootId}
+                    send={panelSend}
+                    focus={focusTab}
+                    insert={(tabId, text) => void insert(tabId, text)}
+                  />
+                </Loading>
+              );
+            }}
+          </Show>
+        </Show>
         <WorkspaceInputBar
           native={native}
           block={blockTab()}
@@ -1798,6 +2334,70 @@ export function App(props: {
       setDrawer(false);
     },
   );
+  const panelColumn = usePanelColumn();
+  const panelOpen = () =>
+    panelKind() !== undefined && panelContext() !== undefined;
+  const panelView = () => {
+    const kind = panelKind();
+    const context = panelContext();
+    if (!kind || !context) return null;
+    return (
+      <Show keyed when={`${kind}:${context.key}`}>
+        {(_key: string) => {
+          const current = panelContext();
+          if (!current) return null;
+          if (kind === "agents")
+            return (
+              <Loading>
+                <WorkerPanel
+                  name={current.name}
+                  spaceId={current.spaceId}
+                  key={current.key}
+                  activationEpoch={current.activationEpoch}
+                  bootId={current.bootId}
+                  worktreeRoot={localSpace() ? meta()?.root ?? undefined : undefined}
+                  onOpenWorktree={(path)=>
+                    act({
+                      kind: "createSpace",
+                      root: path,
+                      name: pathBasename(path, IS_WINDOWS) || "Worktree",
+                      env: { kind: "local" },
+                    })
+                  }
+                  activePane={activeTerminal()?.activeLeafId}
+                  onOpenFile={(path) => openFile(path, true)}
+                  send={panelSend}
+                  focus={focusTab}
+                  insert={(tabId, text) => void insert(tabId, text)}
+                  agents={localSpace() ? detectedAgents() : []}
+                  start={startWorkers}
+                  adopt={adopt}
+                  setApprovalMode={setApprovalMode}
+                  close={closePanel}
+                />
+              </Loading>
+            );
+          const spaceId = meta()?.id;
+          if (!spaceId) return null;
+          return (
+            <Loading>
+              <UsagePanel
+                spaceId={spaceId}
+                remote={remote}
+                close={closePanel}
+                request={
+                  ((id, action) =>
+                    invoke<UsageSnapshot>("agent_usage_snapshot", {
+                      request: { spaceId: id, action },
+                    })) satisfies UsagePanelProps["request"]
+                }
+              />
+            </Loading>
+          );
+        }}
+      </Show>
+    );
+  };
   const shell = () => (
     <div class="relative flex h-screen flex-col overflow-hidden bg-frame text-foreground">
       <Show when={!zen()}>
@@ -1816,6 +2416,36 @@ export function App(props: {
           registerSearchFocus={(fn) => {
             focusSearch = fn;
           }}
+          agentsButton={(compact) => (
+            <Show
+              when={panelContext()}
+              fallback={
+                <Show when={meta()}>
+                  <AgentsButton
+                    compact={compact}
+                    open={panelKind() === "agents"}
+                    toggle={toggleAgentsPanel}
+                  />
+                </Show>
+              }
+            >
+              {(context) => (
+                <AgentsButton
+                  compact={compact}
+                  open={panelKind() === "agents"}
+                  on={context().enabled}
+                  key={context().key}
+                  spaceId={context().spaceId}
+                  activationEpoch={context().activationEpoch}
+                  bootId={context().bootId}
+                  toggle={toggleAgentsPanel}
+                  send={(request) =>
+                    workersRequest<{ waiting?: number }>(request)
+                  }
+                />
+              )}
+            </Show>
+          )}
           spaceSwitcher={
             <SpaceSwitcher
               open={overview()}
@@ -1884,85 +2514,61 @@ export function App(props: {
           )}
         />
       </Show>
-      <main class="zoom-content relative flex min-h-0 flex-1 flex-col">
-        <Show
-          when={!drawerMode()}
-          fallback={
-            <>
-              {paneChildren()}
-              <Loading>
-                <RemoteDrawer
-                  open={drawer()}
-                  onClose={() => setDrawer(false)}
-                  view={sidebar.view()}
-                  onView={(view) => {
-                    sidebar.openView(view);
-                  }}
-                  changedCount={repo()?.changedCount}
-                  problemCount={problemCount(diagnosticsByPath())}
-                  agents={agentsView()}
-                >
-                  {renderSidebarView(sidebar.view())}
-                </RemoteDrawer>
-              </Loading>
-            </>
-          }
-        >
-          <Sidebar
-            controller={sidebar}
-            changedCount={repo()?.changedCount}
-            problemCount={problemCount(diagnosticsByPath())}
-            agents={agentsView()}
-            desktop={remote}
-            renderView={renderSidebarView}
-          >
-            {paneChildren()}
-          </Sidebar>
-        </Show>
-        <Show when={workerSpace()}>
-          {(context) => (
-            <Show when={workerPanelSpace() === context().key}>
-              <div class="absolute inset-y-0 right-0 z-20 max-w-full">
+      <main class="zoom-content relative flex min-h-0 flex-1">
+        <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+          <Show
+            when={!drawerMode()}
+            fallback={
+              <>
+                {paneChildren()}
                 <Loading>
-                  <WorkerPanel
-                    worktreeRoot={environment()?.kind==="local"?meta()?.root??undefined:undefined}
-                    onOpenWorktree={(path)=>act({kind:"createSpace",root:path,name:pathBasename(path,IS_WINDOWS)||"Worktree",env:{kind:"local"}})}
-                    activePane={activeTerminal()?.activeLeafId}
-                    onOpenFile={(path) => openFile(path, true)}
-                    {...context()}
-                    close={() => setWorkerPanelSpace(undefined)}
-                    focus={(tabId) => remote && remoteTabs
-                      ? remoteTabs.focusTab(tabId)
-                      : act({ kind: "focusTab", tabId })}
-                    send={({spaceId, bootId, activationEpoch, ...action}) =>
-                      invoke("orchestration_workers", {
-                        request: { spaceId, bootId, activationEpoch, action },
-                      })
-                    }
-                  />
+                  <RemoteDrawer
+                    open={drawer()}
+                    onClose={() => setDrawer(false)}
+                    view={sidebar.view()}
+                    onView={(view) => {
+                      sidebar.openView(view);
+                    }}
+                    changedCount={repo()?.changedCount}
+                    problemCount={problemCount(diagnosticsByPath())}
+                  >
+                    {renderSidebarView(sidebar.view())}
+                  </RemoteDrawer>
                 </Loading>
-              </div>
-            </Show>
-          )}
+              </>
+            }
+          >
+            <Sidebar
+              controller={sidebar}
+              changedCount={repo()?.changedCount}
+              problemCount={problemCount(diagnosticsByPath())}
+              desktop={remote}
+              renderView={renderSidebarView}
+            >
+              {paneChildren()}
+            </Sidebar>
+          </Show>
+        </div>
+        <Show when={panelOpen() && panelColumn() && !drawerMode()}>
+          <div
+            data-panel-frame="column"
+            class="flex w-[360px] shrink-0 flex-col border-l border-koma-border bg-koma-panel"
+          >
+            {panelView()}
+          </div>
         </Show>
-        <Show when={usageOpen() && meta()?.id}>
-          {(spaceId) => (
-            <div class="absolute inset-y-0 right-0 z-20 w-[min(420px,100vw)] max-w-full">
-              <Loading>
-                <UsagePanel
-                  spaceId={spaceId()}
-                  remote={remote}
-                  close={() => setUsageOpen(false)}
-                  request={
-                    ((id, action) =>
-                      invoke<UsageSnapshot>("agent_usage_snapshot", {
-                        request: { spaceId: id, action },
-                      })) satisfies UsagePanelProps["request"]
-                  }
-                />
-              </Loading>
-            </div>
-          )}
+        <Show when={panelOpen() && (drawerMode() || !panelColumn())}>
+          <div
+            data-panel-frame={drawerMode() ? "full" : "overlay"}
+            class={[
+              "flex flex-col overflow-hidden",
+              drawerMode()
+                ? "absolute inset-0 z-20 w-full bg-koma-panel"
+                : "absolute inset-y-0 right-0 z-20 w-[360px] max-w-full bg-koma-panel",
+            ]}
+          >
+            {panelView()}
+          </div>
         </Show>
       </main>
       <Show when={!zen()}>
@@ -2033,30 +2639,14 @@ export function App(props: {
                 )}
                 <button
                   type="button"
-                  aria-expanded={usageOpen() ? "true" : "false"}
-                  onClick={() => setUsageOpen((open) => !open)}
+                  aria-expanded={panelKind() === "usage" ? "true" : "false"}
+                  onClick={toggleUsagePanel}
                   class="inline-flex h-5 shrink-0 items-center border border-koma-border bg-koma-bg px-1.5 text-[11px] text-koma-fg hover:bg-koma-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-koma-accent"
                 >
                   Usage
                 </button>
               </>
             ) : undefined
-          }
-          workerControls={
-            <Show when={workerSpace()}>
-              {(context) => (
-                <WorkersButton
-                  {...context()}
-                  open={workerPanelSpace() === context().key}
-                  toggle={() => setWorkerPanelSpace((id) => id === context().key ? undefined : context().key)}
-                  send={({ spaceId, bootId, activationEpoch, ...action }) =>
-                    invoke("orchestration_workers", {
-                      request: { spaceId, bootId, activationEpoch, action },
-                    })
-                  }
-                />
-              )}
-            </Show>
           }
           scmSummary={
             !dyPrefs().statusBarGitBranch
@@ -2269,6 +2859,11 @@ export function App(props: {
                       closeLauncher();
                       settings("cli-agents");
                     }}
+                    onStartWorkers={async (provider, command) => {
+                      await startWorkers(provider, command);
+                      closeLauncher();
+                    }}
+                    canStartWorkers={canStartWorkersForSpace()}
                   />
                 </Loading>
               )}

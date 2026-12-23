@@ -3,6 +3,7 @@ import {
   type AgentEntity_Serialize,
   type Tab_Serialize,
 } from "@/core/commands";
+import { errorMessage } from "@/core/errorMessage";
 import { AGENT_LAUNCHERS, displayAgent } from "@/features/agents";
 import {
   foldActivity,
@@ -22,7 +23,72 @@ type Row = {
   updatedAt?: number;
   /** The agent's id while none of its hooks reported: only that it runs is known. */
   silent?: string;
+  /** The live coordinator's worker, drawn indented under it. */
+  child?: boolean;
+  role?: "coordinator" | "worker";
 };
+
+export type WorkersBoard = {
+  coordinator?: {
+    tabId?: number;
+    name?: string;
+    state?: string;
+    provider?: string;
+  };
+  children: readonly {
+    tabId?: number;
+    tabName?: string;
+    title?: string;
+    provider?: string;
+    status?: string;
+  }[];
+};
+
+/** Coordinator first, then its workers indented, then every other agent once. */
+export function arrangeWorkspaceAgents(
+  rows: readonly Row[],
+  workers?: WorkersBoard,
+): Row[] {
+  if (!workers?.coordinator) return [...rows];
+  const byTab = new Map(rows.map((row) => [row.tabId, row]));
+  const used = new Set<number>();
+  const out: Row[] = [];
+  const coordinator = workers.coordinator;
+  if (coordinator.tabId != null) {
+    const existing = byTab.get(coordinator.tabId);
+    out.push(
+      existing
+        ? { ...existing, role: "coordinator" }
+        : {
+            tabId: coordinator.tabId,
+            title: coordinator.name?.trim() || "coordinator",
+            name: displayAgent(coordinator.provider ?? ""),
+            status: coordinator.state === "running" ? "running" : "ended",
+            role: "coordinator",
+          },
+    );
+    used.add(coordinator.tabId);
+  }
+  for (const child of workers.children) {
+    if (child.tabId == null || used.has(child.tabId)) continue;
+    const existing = byTab.get(child.tabId);
+    out.push(
+      existing
+        ? { ...existing, child: true, role: "worker" }
+        : {
+            tabId: child.tabId,
+            title: child.title?.trim() || child.tabName?.trim() || "worker",
+            name: displayAgent(child.provider ?? ""),
+            status: child.status ?? "running",
+            child: true,
+            role: "worker",
+          },
+    );
+    used.add(child.tabId);
+  }
+  for (const row of rows) if (!used.has(row.tabId)) out.push(row);
+  return out;
+}
 
 type Hooks = "off" | "on" | "enabling" | "enabled" | { error: string };
 
@@ -121,8 +187,10 @@ export default function WorkspaceAgents(props: {
   /** The space's shells run on the host, whose agent settings hooks change. */
   local?: boolean;
   launch?(): void;
+  workers?: WorkersBoard;
+  adopt?: (tabId: number, pane: number) => void | Promise<void>;
 }) {
-  const rows = createMemo(() =>
+  const rawRows = createMemo(() =>
     workspaceAgents(
       props.spaceId,
       props.tabs,
@@ -130,6 +198,21 @@ export default function WorkspaceAgents(props: {
       props.remoteTabs,
     ),
   );
+  const rows = createMemo(() => arrangeWorkspaceAgents(rawRows(), props.workers));
+  const [adoptError, setAdoptError] = createSignal("");
+  const canAdopt = (row: Row) =>
+    !!props.local &&
+    !!props.adopt &&
+    !row.child &&
+    row.role !== "coordinator";
+  async function adopt(tabId: number, pane: number) {
+    setAdoptError("");
+    try {
+      await props.adopt?.(tabId, pane);
+    } catch (error) {
+      setAdoptError(errorMessage(error));
+    }
+  }
   const [activity, setActivity] = createSignal<ActivityState>();
   createEffect(
     () => ({
@@ -246,7 +329,8 @@ export default function WorkspaceAgents(props: {
               {group.title}
             </h3>
             <For each={group.leaves}>
-              {({ row, activity }) => {
+              {({ row: activityRow, activity }) => {
+                const row = activityRow as Row;
                 // Prefer the folded, stale-replay-rejected status when we have
                 // one; fall back to the live row for untracked leaves.
                 const shownStatus = activity?.raw ?? row.status;
@@ -254,7 +338,12 @@ export default function WorkspaceAgents(props: {
                 <>
                 <button
                   type="button"
-                  class="flex w-full flex-col gap-1 border-b border-koma-border p-2 pl-4 text-left hover:bg-koma-hover"
+                  data-agent-row={row.role ?? "other"}
+                  data-child={row.child ? "true" : undefined}
+                  class={[
+                    "flex w-full flex-col gap-1 border-b border-koma-border p-2 text-left hover:bg-koma-hover",
+                    row.child ? "pl-8" : "pl-4",
+                  ]}
                   onClick={() => props.open(row.tabId, row.leafId)}
                 >
                   <span class="w-full truncate">{row.name}</span>
@@ -286,6 +375,17 @@ export default function WorkspaceAgents(props: {
                     </Show>
                   </span>
                 </button>
+                <Show when={canAdopt(row)}>
+                  <div class="border-b border-koma-border px-2 pb-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void adopt(row.tabId, row.leafId ?? row.tabId)}
+                    >
+                      Let it use workers
+                    </Button>
+                  </div>
+                </Show>
                 <Show when={row.silent && hooks()[row.silent] && row.silent}>
                   {(agent) => (
                     <div class="flex flex-col items-start gap-1.5 border-b border-koma-border p-2 pl-4 text-[11px] text-koma-dim">
@@ -325,6 +425,14 @@ export default function WorkspaceAgents(props: {
           </div>
         )}
       </For>
+      <Show when={adoptError()}>
+        <p
+          role="alert"
+          class="select-text break-words p-2 text-destructive"
+        >
+          {adoptError()}
+        </p>
+      </Show>
     </section>
   );
 }

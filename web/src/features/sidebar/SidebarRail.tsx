@@ -26,16 +26,6 @@ const RailSettings = lazy(() => import("./RailSettings"));
 const orderKey = (web?: boolean) =>
   web ? "terax.sidebar.web" : "terax.sidebar.native";
 
-/** What to show when Agents is not available: Files, unless it is hidden. */
-export function viewWithoutAgents(web?: boolean): SidebarView {
-  const stored = read(orderKey(web))?.split(",") ?? [];
-  const ids = views
-    .filter((v) => v.id !== "agents" && (v.id !== "desktop" || web))
-    .map((v) => v.id);
-  if (stored.includes("explorer")) return "explorer";
-  return stored.flatMap((id) => ids.filter((v) => v === id))[0] ?? "explorer";
-}
-
 export function SidebarRail(props: {
   vertical?: boolean;
   view: SidebarView;
@@ -43,13 +33,9 @@ export function SidebarRail(props: {
   changedCount?: number;
   problemCount?: number;
   desktop?: boolean;
-  /** Agent Orchestration is on for the active Space. */
-  agents?: boolean;
 }) {
   const known = views.filter((item) => item.id !== "desktop" || props.desktop);
-  const available = createMemo(() =>
-    known.filter((item) => item.id !== "agents" || props.agents),
-  );
+  const available = createMemo(() => known);
   const key = orderKey(props.desktop);
   const defaults = known.map((item) => item.id);
   const stored = read(key)?.split(",") ?? [];
@@ -143,11 +129,8 @@ export function SidebarRail(props: {
             onSave={(ids) => {
               const first = ids[0];
               if (!first) return;
-              // Agents keeps its place while it is not listed.
-              const at = props.agents ? -1 : order().indexOf("agents");
-              const next = at < 0 ? ids : [...ids.slice(0, at), "agents" as const, ...ids.slice(at)];
-              setOrder(next);
-              write(key, next.join(","));
+              setOrder(ids);
+              write(key, ids.join(","));
               if (!ids.includes(props.view)) props.onSelect(first);
               edit(false);
             }}

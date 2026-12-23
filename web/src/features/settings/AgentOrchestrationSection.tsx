@@ -159,6 +159,9 @@ export function AgentOrchestrationSection() {
             workspace.
           </p>
         </Show>
+        <p class="text-xs text-muted-foreground">
+          You do not need this to begin: choose Agents in the workspace.
+        </p>
       </Show>
       <Show when={mcpRoot()} keyed>
         {(root) => (

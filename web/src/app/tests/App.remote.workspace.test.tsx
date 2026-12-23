@@ -230,7 +230,8 @@ it("remote /app/ canReplace asks the host and blocks when open in another Space"
   expect(await canReplace("/work/other.ts", { kind: "local" })).toBe(false);
   expect(
     toastEntries().some(
-      (entry) => entry.notification.title === "open in another Space",
+      (entry) =>
+        entry.notification.title === "This file is open in another Space",
     ),
   ).toBe(true);
   vi.mocked(workspacePathOpen).mockResolvedValue({
@@ -246,7 +247,7 @@ it("remote /app/ canReplace asks the host and blocks when open in another Space"
   );
 });
 
-it("remote /app/ canReplace blocks when the host cannot answer", async () => {
+it("remote /app/ canReplace blocks when the host cannot answer and says the check failed", async () => {
   mockTopics({ tabs: [terminal(1)], activeTabId: 1 });
   render(() => <App registry={registry} />);
   await vi.dynamicImportSettled();
@@ -255,6 +256,17 @@ it("remote /app/ canReplace blocks when the host cannot answer", async () => {
   if (!canReplace) throw new Error("canReplacePath was not passed");
   vi.mocked(workspacePathOpen).mockRejectedValue(new Error("host down"));
   expect(await canReplace("/work/other.ts", { kind: "local" })).toBe(false);
+  expect(
+    toastEntries().some(
+      (entry) =>
+        entry.notification.type === "error" &&
+        String(entry.notification.description ?? "").includes("host down"),
+    ),
+  ).toBe(true);
+  const failure = toastEntries().find((entry) =>
+    String(entry.notification.description ?? "").includes("host down"),
+  );
+  expect(failure?.notification.title).toBe("Could not complete the action");
 });
 
 const coldSession = () => ({

@@ -29,7 +29,6 @@ export function StatusBar(props: {
   spaceId?: string | null;
   diagnostics?: Diagnostics;
   lspStatus?: Element;
-  workerControls?: Element;
   /** Remote access pill, rendered first in the right cluster (§4.2). */
   remoteAccess?: Element;
   /** Row 149: SCM summary for the active space/workspace (from I's wiring). */
@@ -125,7 +124,6 @@ export function StatusBar(props: {
             compact={props.compact}
           />
         </Show>
-        {props.workerControls}
       </div>
     </footer>
   );

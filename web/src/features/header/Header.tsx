@@ -30,6 +30,8 @@ type Props = {
   searchTarget?: SearchTarget | null;
   searchShortcut?: string;
   registerSearchFocus?: (focus: (() => void) | undefined) => void;
+  /** The Agents header button, rendered left of Settings. */
+  agentsButton?: (compact: Accessor<boolean>) => Element;
 };
 
 const COMPACT_WIDTH = 720;
@@ -114,6 +116,7 @@ export function Header(props: Props) {
         registerFocus={props.registerSearchFocus}
       />
       {IS_MAC && notifications()}
+      {props.agentsButton?.(compact)}
       <Button
         variant="ghost"
         size="icon"
