@@ -523,16 +523,15 @@ it("folds Coordinator settings into the menu and saves them with the rest of the
   await settle();
   const model = view.getByLabelText("Coordinator model") as HTMLInputElement;
   expect(model.value).toBe("opus");
-  const text = view.getByLabelText("Start text") as HTMLTextAreaElement;
-  expect(text.value).toBe("Wait");
-  fireEvent.change(text, { target: { value: "Go" } });
+  expect(view.queryByLabelText("Start text")).toBeNull();
+  fireEvent.change(model, { target: { value: "sonnet" } });
   await waitFor(() => expect(kinds(send)).toContain("saveSettings"));
   expect(
     send.mock.calls.find(([r]) => r.kind === "saveSettings")![0],
   ).toMatchObject({
     team: {
       ...storedTeam,
-      coordinator: { ...storedTeam.coordinator, instructions: "Go" },
+      coordinator: { ...storedTeam.coordinator, model: "sonnet" },
     },
   });
   await settle();

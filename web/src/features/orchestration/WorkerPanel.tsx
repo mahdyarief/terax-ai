@@ -11,6 +11,7 @@ import {
 } from "./approveGroup";
 import ApprovalBar from "./ApprovalBar";
 import CoordinatorPage from "./CoordinatorPage";
+import type { RulesPlace } from "./rules";
 import type { StopRequest } from "./StopRequests";
 import TasksPage from "./TasksPage";
 
@@ -265,6 +266,8 @@ export type WorkerSessionProps = {
   worktreeRoot?: string;
   onOpenWorktree?: (path: string) => void;
   onOpenFile?: (path: string) => void;
+  /** Where the rules file of this Space lives. */
+  rules?: RulesPlace;
   insert?: (tabId: number, text: string) => void;
   agents?: DetectedAgent[];
   start?: (provider: string, command: string) => void | Promise<void>;

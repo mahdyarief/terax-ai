@@ -4,10 +4,12 @@ import { Icon } from "@/ui/Icon";
 import { Input } from "@/ui/input";
 import { MenuItem } from "@/ui/menu-items";
 import { DropdownMenu } from "@/ui/menu-popup";
-import { Textarea } from "@/ui/textarea";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import { errorText } from "./approveGroup";
 import { PasteText, pasteHint } from "./PasteText";
+import { moveToRules, rulesBlocked } from "./rules";
+import RulesRow from "./RulesRow";
 import StartCoordinator, {
   ApprovalMode,
   agentCommandFor,
@@ -243,18 +245,43 @@ export function CoordinatorRow(props: {
   );
 }
 
-/** The model and start text of the next coordinator, saved on change. */
+/** The model of the next coordinator, saved on change, and an old start text. */
 function CoordinatorSettings(props: { session: WorkerSession }) {
   const session = props.session;
   onSettled(() => void session.loadConfig());
   const stored = () => session.config()?.coordinator;
   const disabled = () =>
     session.busy() || !session.config() || !session.catalog()?.canManage;
-  const save = (patch: { model?: string; instructions?: string }) =>
-    void session.saveTeam((team) => ({
-      ...team,
-      coordinator: { ...team.coordinator, ...patch },
-    }));
+  const text = () => stored()?.instructions?.trim();
+  const [moving, setMoving] = createSignal(false);
+  const [line, setLine] = createSignal("");
+  const [error, setError] = createSignal("");
+  let working = false;
+  async function move() {
+    const place = session.props.rules;
+    const moved = stored()?.instructions;
+    if (working || !place || !moved) return;
+    working = true;
+    setMoving(true);
+    setError("");
+    try {
+      setLine((await moveToRules(place, moved)) ?? "");
+      // Kept when another window changed it meanwhile.
+      await session.saveTeam((team) =>
+        team.coordinator?.instructions === moved
+          ? {
+              ...team,
+              coordinator: { ...team.coordinator, instructions: undefined },
+            }
+          : team,
+      );
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      working = false;
+      setMoving(false);
+    }
+  }
   return (
     <div
       role="group"
@@ -268,19 +295,49 @@ function CoordinatorSettings(props: { session: WorkerSession }) {
           class="min-w-0 flex-1"
           value={stored()?.model ?? ""}
           disabled={disabled()}
-          onChange={(e) => save({ model: e.currentTarget.value || undefined })}
+          onChange={(e) => {
+            const model = e.currentTarget.value || undefined;
+            void session.saveTeam((team) => ({
+              ...team,
+              coordinator: { ...team.coordinator, model },
+            }));
+          }}
         />
       </label>
-      <label class="flex min-w-0 flex-col gap-1">
-        Start text
-        <Textarea
-          aria-label="Start text"
-          class="max-h-40"
-          value={stored()?.instructions ?? ""}
-          disabled={disabled()}
-          onChange={(e) => save({ instructions: e.currentTarget.value })}
-        />
-      </label>
+      <Show when={text()}>
+        <div class="flex min-w-0 flex-col items-start gap-1">
+          <p class="break-words text-koma-dim">
+            Start text, still used. The rules now live in AGENTS.md.
+          </p>
+          <p class="max-h-40 w-full select-text overflow-y-auto whitespace-pre-wrap break-words">
+            {text()}
+          </p>
+          <Show when={session.props.rules?.canWrite}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={
+                disabled() ||
+                moving() ||
+                rulesBlocked(session.props.rules!) !== undefined
+              }
+              onClick={() => void move()}
+            >
+              Move to rules
+            </Button>
+          </Show>
+        </div>
+      </Show>
+      <Show when={line()}>
+        <p role="status" class="break-words text-koma-dim">
+          {line()}
+        </p>
+      </Show>
+      <Show when={error()}>
+        <p role="alert" class="select-text break-words text-destructive">
+          {error()}
+        </p>
+      </Show>
     </div>
   );
 }
@@ -396,6 +453,9 @@ export default function CoordinatorPage(props: {
       </Show>
       <Show when={settingsOpen()}>
         <CoordinatorSettings session={session} />
+      </Show>
+      <Show when={session.props.rules}>
+        {(place) => <RulesRow session={session} place={place()} />}
       </Show>
       <Show when={showOff()}>
         <div class="flex min-w-0 items-center gap-2">

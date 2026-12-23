@@ -31,7 +31,7 @@ import {
 } from "@/core/commands";
 import { IS_WINDOWS, KEY_SEP } from "@/core/platform";
 import { pathBasename } from "@/core/pathParent";
-import { getRemoteContext, isRemoteWorkspace } from "@/core/remoteWorkspace";
+import { getRemoteContext, hasFullAccess, isRemoteWorkspace } from "@/core/remoteWorkspace";
 import { useStateStreamToken, useTopic } from "@/core/state";
 import { errorMessage } from "@/core/errorMessage";
 import { workspaceTopics } from "@/core/workspace";
@@ -121,6 +121,7 @@ import type {
 import AgentsButton from "@/features/orchestration/AgentsButton";
 import "@/features/orchestration/panelControls.css";
 import { newRequestId } from "@/features/orchestration/approveGroup";
+import type { RulesPlace } from "@/features/orchestration/rules";
 import type {
   DetectedAgent,
   WorkerRequest,
@@ -1898,6 +1899,21 @@ export function App(props: {
     return [...found.values()];
   });
   const localSpace = () => environment()?.kind === "local";
+  const rulesPlace = (): RulesPlace | undefined => {
+    const env = environment();
+    const host = sshHost();
+    return (
+      env && {
+        root: meta()?.root ?? null,
+        env,
+        canWrite: native || hasFullAccess(),
+        blocked:
+          host && sshHosts()[host]?.state !== "ready"
+            ? `SSH host ${host} is not connected`
+            : undefined,
+      }
+    );
+  };
   const approvalWaiting = createMemo(() => {
     const context = panelContext();
     if (!context?.enabled) return false;
@@ -2485,6 +2501,7 @@ export function App(props: {
                     }
                     activePane={activeTerminal()?.activeLeafId}
                     onOpenFile={(path) => openFile(path, true)}
+                    rules={rulesPlace()}
                     send={panelSend}
                     focus={(tabId) => void openTabToType(tabId)}
                     insert={(tabId, text) => void insert(tabId, text)}
