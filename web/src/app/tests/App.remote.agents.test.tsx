@@ -402,6 +402,79 @@ it("shows Can start workers in the launcher on first opening when orchestration 
   expect(listKinds.length).toBeGreaterThan(0);
 });
 
+it("offers no adopt button for a split tab when the host names no pane", async () => {
+  const splitTab = {
+    id: 5,
+    kind: "terminal",
+    title: "docs",
+    activeLeafId: 12,
+    blocks: false,
+    private: false,
+    cold: false,
+    cwd: "/work",
+    tree: {
+      kind: "split",
+      id: 40,
+      dir: "row",
+      ratios: [0.5, 0.5],
+      children: [
+        {
+          kind: "leaf",
+          id: 11,
+          slotId: null,
+          cwd: "/work",
+          session: { agent: "claude", sessionId: "saved" },
+        },
+        { kind: "leaf", id: 12, slotId: null, cwd: "/work" },
+      ],
+    },
+  };
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: true,
+          revision: 4,
+          activationEpoch: 5,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: 5, tabMru: [5], tabs: [splitTab] },
+  });
+  helpers.tabs = [
+    {
+      id: 5,
+      title: "docs",
+      kind: "terminal",
+      spaceId: "a",
+      window: "remote-1",
+      agent: { kind: "claude", state: "idle" },
+      panes: [
+        { leafId: 11, ptyId: 42, active: false },
+        { leafId: 12, ptyId: 43, active: true },
+      ],
+    },
+  ];
+  const bound: unknown[] = [];
+  helpers.worker = (request) => {
+    const action = request.action;
+    if (action.kind === "list")
+      return { runs: [], canStart: true, canManage: true };
+    if (action.kind === "bindCoordinator") {
+      bound.push(request);
+      return { runs: [], tabId: 5, startText: "use terax agents" };
+    }
+    return { runs: [] };
+  };
+  const view = await mount();
+  fireEvent.click(headerAgents(view));
+  await view.findByRole("button", { name: "Start" });
+  expect(view.queryByRole("button", { name: "Let it use workers" })).toBeNull();
+  expect(bound).toEqual([]);
+});
+
 it("adopts an agent in an inactive split pane and pastes into its pane without Enter", async () => {
   const splitTab = {
     id: 5,
@@ -538,7 +611,11 @@ it("sends nothing from adopt when bracketed paste is off in /app", async () => {
       activeId: "a",
       stamp,
       spaces: [
-        space("a", "Project", { enabled: true, revision: 4, activationEpoch: 5 }),
+        space("a", "Project", {
+          enabled: true,
+          revision: 4,
+          activationEpoch: 5,
+        }),
       ],
     },
     "space:a": spaceView,

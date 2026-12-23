@@ -146,7 +146,6 @@ fn tab_of(
     let mut first_cwd: Option<String> = None;
     let mut agent: Option<(Option<String>, Option<String>)> = None;
     let mut agent_kind: Option<String> = None;
-    let mut agent_pane: Option<u32> = None;
     for (index, leaf) in leaves.iter().enumerate() {
         let saved_pty = leaf
             .get("ptyId")
@@ -168,7 +167,6 @@ fn tab_of(
                 if f.agent_state.is_some() {
                     agent_kind = f.agent_kind.clone();
                     agent = Some((f.agent_kind.clone(), f.agent_state.clone()));
-                    agent_pane = Some(index as u32 + 1);
                 }
             }
         }
@@ -215,7 +213,7 @@ fn tab_of(
             silent: false,
             kind: agent_kind.or(view.0),
             state: view.1.unwrap_or_else(|| "idle".into()),
-            pane: agent_pane,
+            pane: None,
         }),
     })
 }
@@ -346,6 +344,7 @@ mod tests {
         let agent = first.agent.as_ref().unwrap();
         assert_eq!(agent.kind.as_deref(), Some("claude"));
         assert_eq!(agent.state, "attention");
+        assert_eq!(agent.pane, None);
     }
 
     #[test]

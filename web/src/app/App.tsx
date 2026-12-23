@@ -1803,14 +1803,11 @@ export function App(props: {
     },
     ...props.registry,
   };
-  type PaneLeaf = {
-    id: number;
-    session?: { agent?: string | null; sessionId?: string } | null;
-  };
+  type PaneLeaf = { id: number };
   function paneLeaves(
     tree: import("@/core/commands").PaneNode_Serialize,
   ): PaneLeaf[] {
-    if (tree.kind === "leaf") return [{ id: tree.id, session: tree.session }];
+    if (tree.kind === "leaf") return [{ id: tree.id }];
     return tree.children.flatMap(paneLeaves);
   }
   const detectedAgents = createMemo<DetectedAgent[]>(() => {
@@ -1832,20 +1829,17 @@ export function App(props: {
         const title = titles.get(tab.id);
         if (title === undefined) continue;
         const spaceTab = spaceTabs.get(tab.id);
-        if (!spaceTab || spaceTab.kind !== "terminal") continue;
+        if (spaceTab?.kind !== "terminal") continue;
         const leaves = paneLeaves(spaceTab.tree);
         const kind = tab.agent.kind ?? "";
-        const agentPane = (
-          tab.agent as typeof tab.agent & { pane?: number }
-        ).pane;
+        const agentPane = tab.agent.pane;
         const pane =
-          (typeof agentPane === "number" &&
+          typeof agentPane === "number" &&
           leaves.some((leaf) => leaf.id === agentPane)
             ? agentPane
-            : undefined) ??
-          leaves.find((leaf) => kind && leaf.session?.agent === kind)?.id ??
-          leaves.find((leaf) => leaf.session)?.id ??
-          (leaves.length === 1 ? leaves[0]?.id : undefined);
+            : leaves.length === 1
+              ? leaves[0]?.id
+              : undefined;
         if (pane === undefined) continue;
         const status =
           tab.agent.silent && tab.agent.state === "idle"
@@ -1873,12 +1867,17 @@ export function App(props: {
         if (!status) continue;
         const provider = session?.agent;
         const tab = spaceTabs.get(tabId);
+        const leaves =
+          tab?.kind === "terminal" ? paneLeaves(tab.tree) : [];
+        const rawPane = leafId ?? managed?.leafId;
         const pane =
-          leafId ??
-          managed?.leafId ??
-          (tab?.kind === "terminal" && tab.tree.kind === "leaf"
-            ? tab.tree.id
-            : null);
+          rawPane != null
+            ? leaves.some((leaf) => leaf.id === rawPane)
+              ? rawPane
+              : null
+            : leaves.length === 1
+              ? leaves[0]?.id
+              : null;
         if (pane == null) continue;
         const key = `${tabId}:${pane}`;
         if (found.has(key) && !provider) continue;
