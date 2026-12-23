@@ -92,6 +92,7 @@ it("reads on mount, renders clients, quotas and explanations, and refreshes or c
             usedPercent: 10,
             resetsAt: null,
             at: 1_700_000_000_000,
+            label: "Fable",
           },
         ],
       },
@@ -108,15 +109,18 @@ it("reads on mount, renders clients, quotas and explanations, and refreshes or c
   await waitFor(() => expect(request).toHaveBeenCalledWith("space-a", "read"));
   expect(await view.findByText("5h window")).toBeTruthy();
   expect(view.getByText(/42\.5% used/)).toBeTruthy();
-  expect(view.getByText(/57\.5% remaining/)).toBeTruthy();
-  expect(view.getByText("7d window")).toBeTruthy();
+  expect(view.getByText("7d window · Fable")).toBeTruthy();
+  expect(view.getByText(/as of/)).toBeTruthy();
   expect(view.getAllByText("Auth: unknown")).toHaveLength(1);
   expect(view.queryByText("Version unavailable")).toBeNull();
   expect(view.getByText("Not installed")).toBeTruthy();
   expect(view.getByText("Partial data")).toBeTruthy();
-  expect(view.getByText(/not for this workspace/i)).toBeTruthy();
-  expect(view.getByText(/not summed across workers/i)).toBeTruthy();
-  expect(view.getByText(/workspace only/i)).toBeTruthy();
+  expect(
+    view.getByText(/recorded spend belongs to this workspace/i),
+  ).toBeTruthy();
+  expect(view.queryByText("Session usage collection")).toBeNull();
+  expect(view.queryByText(/% remaining/)).toBeNull();
+  expect(view.queryByText("Listening on 42.5% used")).toBeNull();
 
   request.mockResolvedValueOnce(snapshot());
   fireEvent.click(view.getByRole("button", { name: "Refresh" }));
@@ -127,7 +131,7 @@ it("reads on mount, renders clients, quotas and explanations, and refreshes or c
   expect(close).toHaveBeenCalledTimes(1);
 });
 
-it("explains why no quota is shown per provider and collection state", async () => {
+it("explains why no quota is shown per provider with one sentence", async () => {
   const clients = [
     {
       provider: "claude",
@@ -135,6 +139,7 @@ it("explains why no quota is shown per provider and collection state", async () 
       version: "2.1.0",
       auth: "Authenticated",
       quotas: [],
+      quotaNote: "Claude's login has expired. Open Claude once to renew it.",
     },
     {
       provider: "codex",
@@ -142,31 +147,26 @@ it("explains why no quota is shown per provider and collection state", async () 
       version: "0.5.0",
       auth: "Authenticated",
       quotas: [],
+      quotaNote: "Codex did not report its quota.",
+    },
+    {
+      provider: "agy",
+      installed: true,
+      version: "1.1.10",
+      auth: "Unknown",
+      quotas: [],
+      quotaNote: "Update agy to see its quota.",
     },
   ];
-  const off = setup(snapshot({ enabled: false, clients }));
+  const { view } = setup(snapshot({ clients }));
   expect(
-    await off.view.findByText(
-      "Claude Code does not record its quota, so Terax cannot show it.",
+    await view.findByText(
+      "Claude's login has expired. Open Claude once to renew it.",
     ),
   ).toBeTruthy();
-  expect(
-    off.view.getByText("Turn on collection to see the Codex quota."),
-  ).toBeTruthy();
-  expect(off.view.queryByText("Quota unavailable")).toBeNull();
-  cleanup();
-
-  const on = setup(snapshot({ enabled: true, clients }));
-  expect(
-    await on.view.findByText(
-      "Claude Code does not record its quota, so Terax cannot show it.",
-    ),
-  ).toBeTruthy();
-  expect(
-    on.view.getByText(
-      "No quota seen yet. It appears after the next Codex reply.",
-    ),
-  ).toBeTruthy();
+  expect(view.getByText("Codex did not report its quota.")).toBeTruthy();
+  expect(view.getByText("Update agy to see its quota.")).toBeTruthy();
+  expect(view.queryByText("Quota unavailable")).toBeNull();
 });
 
 it("shows only Not installed for a missing program", async () => {
@@ -185,14 +185,10 @@ it("shows only Not installed for a missing program", async () => {
     }),
   );
   expect(await view.findByText("Not installed")).toBeTruthy();
-  expect(view.getByText("claude")).toBeTruthy();
+  expect(view.getByText("Claude")).toBeTruthy();
   expect(view.queryByText("Version unavailable")).toBeNull();
   expect(view.queryByText("Auth: unknown")).toBeNull();
-  expect(
-    view.queryByText(
-      "Claude Code does not record its quota, so Terax cannot show it.",
-    ),
-  ).toBeNull();
+  expect(view.queryByText("No quota reported yet.")).toBeNull();
 });
 
 it("keeps client name, version and login state on one line", async () => {
@@ -209,7 +205,7 @@ it("keeps client name, version and login state on one line", async () => {
       ],
     }),
   );
-  const name = await view.findByText("claude");
+  const name = await view.findByText("Claude");
   const line = name.parentElement as HTMLElement;
   expect(line.className).toContain("whitespace-nowrap");
   expect(line.className).not.toContain("flex-wrap");
@@ -392,18 +388,20 @@ it("distinguishes zero estimate from missing estimate", async () => {
   ).toBeTruthy();
 });
 
-it("handles opt-in enable, disable, confirmed clear and desktop-only controls", async () => {
+it("keeps recording controls at the end of recorded spend", async () => {
   const { view, request } = setup(snapshot({ enabled: false }));
-  expect(await view.findByText(/opt-in per workspace/i)).toBeTruthy();
-  expect(view.getByText("Off")).toBeTruthy();
+  expect(await view.findByText("Recorded spend")).toBeTruthy();
+  expect(view.queryByText("Session usage collection")).toBeNull();
+  expect(view.queryByText("Enable collection")).toBeNull();
+  expect(view.getByRole("button", { name: "Start recording" })).toBeTruthy();
 
   request.mockResolvedValueOnce(snapshot({ enabled: true, rows: [row()] }));
-  fireEvent.click(view.getByRole("button", { name: "Enable collection" }));
+  fireEvent.click(view.getByRole("button", { name: "Start recording" }));
   await waitFor(() =>
     expect(request).toHaveBeenLastCalledWith("space-a", "enable"),
   );
   expect(
-    await view.findByRole("button", { name: "Disable collection" }),
+    await view.findByRole("button", { name: "Stop recording" }),
   ).toBeTruthy();
   await waitFor(() =>
     expect(view.getByRole("button", { name: "Clear history" })).toHaveProperty(
@@ -425,31 +423,33 @@ it("handles opt-in enable, disable, confirmed clear and desktop-only controls", 
 
   request.mockResolvedValueOnce(snapshot({ enabled: false }));
   await waitFor(() =>
-    expect(
-      view.getByRole("button", { name: "Disable collection" }),
-    ).toHaveProperty("disabled", false),
+    expect(view.getByRole("button", { name: "Stop recording" })).toHaveProperty(
+      "disabled",
+      false,
+    ),
   );
-  fireEvent.click(view.getByRole("button", { name: "Disable collection" }));
+  fireEvent.click(view.getByRole("button", { name: "Stop recording" }));
   await waitFor(() =>
     expect(request).toHaveBeenLastCalledWith("space-a", "disable"),
   );
   expect(
-    await view.findByRole("button", { name: "Enable collection" }),
+    await view.findByRole("button", { name: "Start recording" }),
   ).toBeTruthy();
 });
 
-it("hides enable, disable and clear in a limited browser and asks for full access", async () => {
+it("hides recording controls in a limited browser and asks for full access", async () => {
   const { view, request } = setup(snapshot({ enabled: false }), true);
   expect(
-    await view.findByText("Changing collection needs full access."),
+    await view.findByText("Changing recording needs full access."),
   ).toBeTruthy();
   expect(view.queryByText(/host desktop app/i)).toBeNull();
-  expect(view.queryByRole("button", { name: "Enable collection" })).toBeNull();
+  expect(view.queryByRole("button", { name: "Start recording" })).toBeNull();
+  expect(view.queryByRole("button", { name: "Stop recording" })).toBeNull();
   expect(view.queryByRole("button", { name: "Clear history" })).toBeNull();
   expect(request).toHaveBeenCalledWith("space-a", "read");
 });
 
-it("shows collection controls in a browser with full access", async () => {
+it("shows recording controls in a browser with full access", async () => {
   setRemoteContext({
     session: { id: "browser", label: "remote" },
     grant: { input: true, tabs: true, app: true },
@@ -457,9 +457,9 @@ it("shows collection controls in a browser with full access", async () => {
   });
   const { view, request } = setup(snapshot({ enabled: false }), true);
   const enable = await view.findByRole("button", {
-    name: "Enable collection",
+    name: "Start recording",
   });
-  expect(view.queryByText("Changing collection needs full access.")).toBeNull();
+  expect(view.queryByText("Changing recording needs full access.")).toBeNull();
   expect(view.queryByText(/host desktop app/i)).toBeNull();
   request.mockResolvedValueOnce(snapshot({ enabled: true }));
   fireEvent.click(enable);
@@ -467,9 +467,138 @@ it("shows collection controls in a browser with full access", async () => {
     expect(request).toHaveBeenLastCalledWith("space-a", "enable"),
   );
   expect(
-    await view.findByRole("button", { name: "Disable collection" }),
+    await view.findByRole("button", { name: "Stop recording" }),
   ).toBeTruthy();
   expect(view.getByRole("button", { name: "Clear history" })).toBeTruthy();
+});
+
+async function flushAll() {
+  await Promise.resolve();
+  flush();
+  await Promise.resolve();
+  flush();
+}
+
+function pendingClient() {
+  return {
+    provider: "claude",
+    installed: true,
+    version: "2.1.0",
+    auth: "Authenticated",
+    quotaPending: true,
+    quotas: [],
+  };
+}
+
+function readyClient() {
+  return {
+    provider: "claude",
+    installed: true,
+    version: "2.1.0",
+    auth: "Authenticated",
+    quotaPending: false,
+    quotas: [
+      {
+        windowMinutes: 300,
+        usedPercent: 25,
+        resetsAt: now() + 3_600_000,
+        at: now(),
+      },
+    ],
+  };
+}
+
+it("polls while a provider is still reading and stops once filled in", async () => {
+  vi.useFakeTimers();
+  const request = vi
+    .fn<Request>()
+    .mockResolvedValueOnce(snapshot({ clients: [pendingClient()] }))
+    .mockResolvedValueOnce(snapshot({ clients: [readyClient()] }));
+  const view = render(() => (
+    <UsagePanel
+      spaceId="space-a"
+      remote={false}
+      close={vi.fn()}
+      request={request}
+    />
+  ));
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(view.getByText("Reading quota…")).toBeTruthy();
+
+  vi.advanceTimersByTime(1000);
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(view.getByText(/25% used/)).toBeTruthy();
+  expect(view.queryByText("Reading quota…")).toBeNull();
+
+  vi.advanceTimersByTime(5000);
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("reads once when the panel closes while a provider is pending", async () => {
+  vi.useFakeTimers();
+  const request = vi
+    .fn<Request>()
+    .mockResolvedValue(snapshot({ clients: [pendingClient()] }));
+  const view = render(() => (
+    <UsagePanel
+      spaceId="space-a"
+      remote={false}
+      close={vi.fn()}
+      request={request}
+    />
+  ));
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(1);
+  view.unmount();
+  vi.advanceTimersByTime(60 * 60 * 1000);
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("refreshes every 15 minutes while open and visible, not while hidden", async () => {
+  vi.useFakeTimers();
+  const request = vi.fn<Request>().mockResolvedValue(snapshot({ clients: [] }));
+  const view = render(() => (
+    <UsagePanel
+      spaceId="space-a"
+      remote={false}
+      close={vi.fn()}
+      request={request}
+    />
+  ));
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(15 * 60 * 1000);
+  await flushAll();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith("space-a", "read");
+  view.unmount();
+
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => "hidden",
+  });
+  const hiddenRequest = vi
+    .fn<Request>()
+    .mockResolvedValue(snapshot({ clients: [] }));
+  const hiddenView = render(() => (
+    <UsagePanel
+      spaceId="space-a"
+      remote={false}
+      close={vi.fn()}
+      request={hiddenRequest}
+    />
+  ));
+  await flushAll();
+  expect(hiddenRequest).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(15 * 60 * 1000);
+  await flushAll();
+  expect(hiddenRequest).toHaveBeenCalledTimes(1);
+  hiddenView.unmount();
+  Reflect.deleteProperty(document, "visibilityState");
 });
 
 it("shows a denied state without exposing rows", async () => {

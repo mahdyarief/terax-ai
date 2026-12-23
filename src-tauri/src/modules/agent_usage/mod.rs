@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 mod adapters;
 mod inventory;
 mod ledger;
+mod quota;
 mod rate;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -146,8 +147,12 @@ pub(crate) fn execute_in(
     execute_inner(path, root, Some(home), bindings, action, false, at, &|_| Vec::new()).unwrap()
 }
 
-/// Cheap outside-lock check before spawning a background finish scan.
+/// Cheap outside-lock check before spawning a background finish scan. A
+/// workspace with no saved choice records by default.
 pub(crate) fn is_enabled(path: &Path) -> bool {
+    if !path.exists() {
+        return true;
+    }
     path.is_file()
         && ledger::Ledger::load(path)
             .map(|ledger| ledger.enabled_since.is_some())
@@ -165,97 +170,171 @@ fn execute_inner(
     now: u64,
     clients_fn: &dyn Fn(bool) -> Vec<Value>,
 ) -> Result<Value, String> {
-    let lock = path_lock(path);
-    let _guard = lock
-        .lock()
-        .map_err(|_| "Usage store is unavailable".to_string())?;
-    let mut ledger = ledger::Ledger::load(path)?;
-    let mut scan = false;
-    let mut refresh_clients = false;
-    let mut save = false;
-    let mut background = false;
+    let refresh_clients = action == "refresh";
+    let ledger = {
+        let lock = path_lock(path);
+        let _guard = lock
+            .lock()
+            .map_err(|_| "Usage store is unavailable".to_string())?;
+        let existed = path.exists();
+        let mut ledger = ledger::Ledger::load(path)?;
+        // No saved choice means recording is on by default; a saved "off"
+        // (a ledger with no start time) stays off.
+        if !existed && ledger.enabled_since.is_none() {
+            ledger.enabled_since = Some(now);
+        }
+        let mut scan = false;
+        let mut save = false;
+        let mut background = false;
 
-    match action {
-        "read" => {}
-        "refresh" => {
-            refresh_clients = true;
-            if ledger.enabled_since.is_some() {
-                open_missing(&mut ledger, &bindings, now);
-                scan = true;
-                save = true;
-            }
-        }
-        "enable" => {
-            // Open the live leaves now, so tokens before the first refresh count.
-            if ledger.enabled_since.is_none() {
-                ledger.enabled_since = Some(now);
-                ledger.reset_progress();
-            }
-            open_missing(&mut ledger, &bindings, now);
-            save = true;
-        }
-        "disable" => {
-            ledger.enabled_since = None;
-            ledger.reset_progress();
-            clear_quotas(path);
-            save = true;
-        }
-        "clear" => {
-            let was_enabled = ledger.enabled_since.is_some();
-            ledger = ledger::Ledger::default();
-            ledger.enabled_since = if was_enabled { Some(now) } else { None };
-            if was_enabled {
-                open_missing(&mut ledger, &bindings, now);
-            }
-            clear_quotas(path);
-            save = true;
-        }
-        // Leaf changes. Each carries its own time, so they may run in any order.
-        // Nothing is written when usage is off for this workspace.
-        "bind" | "rebind" | "finish" | "drop" => {
-            background = true;
-            if ledger.enabled_since.is_some() {
-                for (provider, session) in owners(&bindings) {
-                    let key = ledger::owner_key(&provider, &session);
-                    match action {
-                        // A repeated report of the same session changes nothing.
-                        "rebind" if ledger.open_at(&key, now) => continue,
-                        "bind" | "rebind" => {
-                            ledger.open_window(&provider, &session, now);
-                            // Its finish ran first and left the reading to us.
-                            scan |= ledger.closed_after(&key, now);
-                        }
-                        "finish" => {
-                            // Not open means its bind is still queued: do not
-                            // move the cursor past samples that bind will own.
-                            scan |= ledger.open_at(&key, now);
-                            // Close before scanning, or the last read takes the
-                            // next owner's samples.
-                            ledger.close_window(&provider, &session, now);
-                        }
-                        _ => ledger.drop_window(&provider, &session, now),
-                    }
+        match action {
+            "read" => {}
+            "refresh" => {
+                if ledger.enabled_since.is_some() {
+                    open_missing(&mut ledger, &bindings, now);
+                    scan = true;
                     save = true;
                 }
             }
+            "enable" => {
+                // Open the live leaves now, so tokens before the first refresh count.
+                if ledger.enabled_since.is_none() {
+                    ledger.enabled_since = Some(now);
+                    ledger.reset_progress();
+                }
+                open_missing(&mut ledger, &bindings, now);
+                save = true;
+            }
+            "disable" => {
+                ledger.enabled_since = None;
+                ledger.reset_progress();
+                clear_quotas(path);
+                save = true;
+            }
+            "clear" => {
+                let was_enabled = ledger.enabled_since.is_some();
+                ledger = ledger::Ledger::default();
+                ledger.enabled_since = if was_enabled { Some(now) } else { None };
+                if was_enabled {
+                    open_missing(&mut ledger, &bindings, now);
+                }
+                clear_quotas(path);
+                save = true;
+            }
+            // Leaf changes. Each carries its own time, so they may run in any order.
+            // Nothing is written when usage is off for this workspace.
+            "bind" | "rebind" | "finish" | "drop" => {
+                background = true;
+                if ledger.enabled_since.is_some() {
+                    for (provider, session) in owners(&bindings) {
+                        let key = ledger::owner_key(&provider, &session);
+                        match action {
+                            // A repeated report of the same session changes nothing.
+                            "rebind" if ledger.open_at(&key, now) => continue,
+                            "bind" | "rebind" => {
+                                ledger.open_window(&provider, &session, now);
+                                // Its finish ran first and left the reading to us.
+                                scan |= ledger.closed_after(&key, now);
+                            }
+                            "finish" => {
+                                // Not open means its bind is still queued: do not
+                                // move the cursor past samples that bind will own.
+                                scan |= ledger.open_at(&key, now);
+                                // Close before scanning, or the last read takes the
+                                // next owner's samples.
+                                ledger.close_window(&provider, &session, now);
+                            }
+                            _ => ledger.drop_window(&provider, &session, now),
+                        }
+                        save = true;
+                    }
+                }
+            }
+            _ => return Err("Unknown usage action".to_string()),
         }
-        _ => return Err("Unknown usage action".to_string()),
-    }
 
-    if scan {
-        if let Some(home) = home {
-            scan_bindings(&mut ledger, path, home, root, &bindings);
+        if scan {
+            if let Some(home) = home {
+                scan_bindings(&mut ledger, path, home, root, &bindings);
+            }
         }
+        if save {
+            ledger.save(path, now)?;
+        }
+        if background {
+            // Background completion has no snapshot caller; never probe CLI versions here.
+            return Ok(Value::Null);
+        }
+        ledger
+    };
+
+    // Outside the ledger lock: quota providers may wait on the network or a CLI.
+    let mut clients = clients_fn(refresh_clients);
+    attach_quotas(&mut clients, path, show_quota, refresh_clients, home, now);
+    snapshot(&ledger, clients, now)
+}
+
+fn attach_quotas(
+    clients: &mut [Value],
+    ledger_path: &Path,
+    show_quota: bool,
+    force: bool,
+    home: Option<&Path>,
+    now: u64,
+) {
+    for client in clients.iter_mut() {
+        let Some(object) = client.as_object_mut() else {
+            continue;
+        };
+        if !show_quota {
+            object.insert("quotas".to_string(), json!([]));
+            object.insert("auth".to_string(), json!("Unknown"));
+            object.insert("quotaNote".to_string(), Value::Null);
+            object.insert("quotaPending".to_string(), json!(false));
+            continue;
+        }
+        let provider = object
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let installed = object
+            .get("installed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reading = if installed && matches!(provider.as_str(), "claude" | "codex" | "agy") {
+            quota::reading(&provider, force, home, now)
+        } else {
+            quota::Reading {
+                quotas: Vec::new(),
+                note: None,
+                pending: false,
+            }
+        };
+        let live = !reading.quotas.is_empty();
+        let quotas = if live {
+            Value::Array(reading.quotas)
+        } else {
+            let cached = cached_quotas(ledger_path, &provider);
+            if cached.is_empty() {
+                json!([])
+            } else {
+                serde_json::to_value(cached).unwrap_or_else(|_| json!([]))
+            }
+        };
+        let has_numbers = quotas.as_array().is_some_and(|list| !list.is_empty());
+        object.insert("quotas".to_string(), quotas);
+        object.insert(
+            "quotaNote".to_string(),
+            if has_numbers {
+                Value::Null
+            } else {
+                reading.note.map(Value::String).unwrap_or(Value::Null)
+            },
+        );
+        object.insert("quotaPending".to_string(), json!(reading.pending));
     }
-    if save {
-        ledger.save(path, now)?;
-    }
-    if background {
-        // Background completion has no snapshot caller; never probe CLI versions here.
-        return Ok(Value::Null);
-    }
-    let clients = clients_fn(refresh_clients);
-    snapshot(&ledger, path, clients, show_quota, now)
 }
 
 /// Codex rollouts are discovered by session id alone; verify the rollout's own
@@ -503,29 +582,9 @@ fn cached_quotas(ledger_path: &Path, provider: &str) -> Vec<Quota> {
 
 fn snapshot(
     ledger: &ledger::Ledger,
-    ledger_path: &Path,
-    mut clients: Vec<Value>,
-    show_quota: bool,
+    clients: Vec<Value>,
     now: u64,
 ) -> Result<Value, String> {
-    for client in clients.iter_mut() {
-        let Some(object) = client.as_object_mut() else {
-            continue;
-        };
-        let provider = object
-            .get("provider")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let quotas = if show_quota {
-            serde_json::to_value(cached_quotas(ledger_path, &provider))
-                .unwrap_or_else(|_| json!([]))
-        } else {
-            json!([])
-        };
-        object.insert("quotas".to_string(), quotas);
-    }
     let mut rows = serde_json::to_value(&ledger.rows).map_err(|_| "Invalid usage snapshot")?;
     if let Some(rows) = rows.as_array_mut() {
         for row in rows {
@@ -823,7 +882,7 @@ mod tests {
     }
 
     #[test]
-    fn refresh_when_disabled_does_not_read_logs() {
+    fn saved_off_stays_off_without_reading_logs() {
         let dir = temp_dir("disabled");
         let home = dir.join("home");
         let root = dir.join("root");
@@ -831,20 +890,123 @@ mod tests {
         let file = claude_path(&home, &root, SESSION);
         fs::write(&file, format!("{}\n", claude_line(SESSION, "m1", SAMPLE_AT, 10, 5))).unwrap();
         let ledger_path = dir.join("ledger.json");
+        let bindings = vec![binding("claude", SESSION, None)];
 
-        let snap = call(
-            &ledger_path,
-            &root,
-            &home,
-            vec![binding("claude", SESSION, None)],
-            "refresh",
-            false,
-            ACTIVATION,
-        );
+        call(&ledger_path, &root, &home, bindings.clone(), "disable", false, ACTIVATION);
+        assert!(ledger_path.exists());
+        let snap = call(&ledger_path, &root, &home, bindings, "refresh", false, ACTIVATION + 1);
         assert_eq!(snap["enabled"], json!(false));
         assert_eq!(snap["rows"].as_array().unwrap().len(), 0);
-        assert!(!ledger_path.exists());
         assert!(cached_quotas(&ledger_path, "claude").is_empty());
+    }
+
+    #[test]
+    fn default_collection_is_on_without_a_saved_choice() {
+        let dir = temp_dir("default-on");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let file = claude_path(&home, &root, SESSION);
+        fs::write(&file, format!("{}\n", claude_line(SESSION, "m1", SAMPLE_AT, 10, 5))).unwrap();
+        let ledger_path = dir.join("ledger.json");
+        let bindings = vec![binding("claude", SESSION, None)];
+
+        let read = call(&ledger_path, &root, &home, bindings.clone(), "read", false, ACTIVATION);
+        assert_eq!(read["enabled"], json!(true));
+        let snap = call(&ledger_path, &root, &home, bindings, "refresh", false, ACTIVATION + 1);
+        assert_eq!(snap["enabled"], json!(true));
+        assert_eq!(snap["rows"].as_array().unwrap().len(), 1);
+        assert!(ledger_path.exists());
+    }
+
+    #[test]
+    fn device_without_quota_right_causes_no_request_and_hides_login() {
+        let dir = temp_dir("no-quota-right");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let ledger_path = dir.join("ledger.json");
+        let mut cfg = quota::Deps::for_home(Some(&home));
+        cfg.claude_endpoint = "http://127.0.0.1:9/unused".to_string();
+        cfg.claude_timeout = std::time::Duration::from_millis(100);
+        quota::set_test_deps(cfg);
+        let clients = |_: bool| {
+            vec![json!({
+                "provider": "claude",
+                "installed": true,
+                "version": "2.1.0",
+                "auth": "Authenticated",
+                "quotas": []
+            })]
+        };
+        let denied = execute_inner(
+            &ledger_path,
+            &root,
+            Some(&home),
+            vec![],
+            "read",
+            false,
+            ACTIVATION,
+            &clients,
+        )
+        .unwrap();
+        assert_eq!(denied["clients"][0]["quotas"], json!([]));
+        assert_eq!(denied["clients"][0]["auth"], json!("Unknown"));
+        assert_eq!(denied["clients"][0]["quotaNote"], Value::Null);
+        assert_eq!(denied["clients"][0]["quotaPending"], json!(false));
+
+        let allowed = execute_inner(
+            &ledger_path,
+            &root,
+            Some(&home),
+            vec![],
+            "read",
+            true,
+            ACTIVATION,
+            &clients,
+        )
+        .unwrap();
+        assert_eq!(allowed["clients"][0]["quotaPending"], json!(true));
+        quota::clear_test_deps();
+    }
+
+    #[test]
+    fn background_leaf_changes_read_no_quota() {
+        let dir = temp_dir("no-panel-panel");
+        let home = dir.join("home");
+        let root = dir.join("root");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        let ledger_path = dir.join("ledger.json");
+        let mut cfg = quota::Deps::for_home(Some(&home));
+        cfg.claude_endpoint = "http://127.0.0.1:9/unused".to_string();
+        quota::set_test_deps(cfg);
+        let probes = AtomicU64::new(0);
+        let clients = |_: bool| {
+            probes.fetch_add(1, Ordering::SeqCst);
+            vec![json!({
+                "provider": "claude",
+                "installed": true,
+                "version": "2.1.0",
+                "auth": "Authenticated",
+                "quotas": []
+            })]
+        };
+        let result = execute_inner(
+            &ledger_path,
+            &root,
+            Some(&home),
+            vec![binding("claude", SESSION, None)],
+            "bind",
+            true,
+            ACTIVATION,
+            &clients,
+        )
+        .unwrap();
+        assert!(result.is_null());
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        quota::clear_test_deps();
     }
 
     #[test]
@@ -856,6 +1018,7 @@ mod tests {
         let file = claude_path(&home, &root, SESSION);
         fs::write(&file, format!("{}\n", claude_line(SESSION, "m1", SAMPLE_AT, 10, 5))).unwrap();
         let ledger_path = dir.join("ledger.json");
+        call(&ledger_path, &root, &home, vec![], "disable", false, ACTIVATION - 10);
         let refresh_flag = AtomicBool::new(false);
         let probe = |refresh: bool| {
             refresh_flag.store(refresh, Ordering::SeqCst);
@@ -875,7 +1038,7 @@ mod tests {
         assert!(refresh_flag.load(Ordering::SeqCst));
         assert_eq!(snap["enabled"], json!(false));
         assert_eq!(snap["rows"].as_array().unwrap().len(), 0);
-        assert!(!ledger_path.exists());
+        assert!(ledger_path.exists());
     }
 
     #[test]

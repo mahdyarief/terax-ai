@@ -23,7 +23,10 @@ export type UsageSnapshot = {
       usedPercent: number;
       resetsAt: number | null;
       at: number;
+      label?: string | null;
     }[];
+    quotaNote?: string | null;
+    quotaPending?: boolean;
   }[];
   rows: {
     at: number;
@@ -97,15 +100,40 @@ function authLabel(auth: string) {
   return !value || /unknown/i.test(value) ? "Auth: unknown" : `Auth: ${value}`;
 }
 
-function quotaNotice(provider: string, collectionEnabled: boolean) {
-  const name = provider.trim().toLowerCase();
-  if (name === "claude")
-    return "Claude Code does not record its quota, so Terax cannot show it.";
-  if (name === "codex")
-    return collectionEnabled
-      ? "No quota seen yet. It appears after the next Codex reply."
-      : "Turn on collection to see the Codex quota.";
-  return "Quota unavailable";
+function providerName(provider: string) {
+  const id = provider.trim().toLowerCase();
+  if (id === "claude") return "Claude";
+  if (id === "codex") return "Codex";
+  if (id === "agy") return "agy";
+  return provider;
+}
+
+function windowLabel(quota: { windowMinutes: number; label?: string | null }) {
+  const base = `${formatWindow(quota.windowMinutes)} window`;
+  const label = quota.label?.trim();
+  return label ? `${base} · ${label}` : base;
+}
+
+function quotaSentence(client: {
+  provider: string;
+  quotaNote?: string | null;
+}) {
+  const note = client.quotaNote?.trim();
+  if (note) return note;
+  return "No quota reported yet.";
+}
+
+function quotaAsOf(quotas: { at: number }[]) {
+  return Math.max(...quotas.map((quota) => quota.at));
+}
+
+const POLL_MS = 1000;
+const REFRESH_MS = 15 * 60 * 1000;
+
+function pageVisible() {
+  return (
+    typeof document === "undefined" || document.visibilityState !== "hidden"
+  );
 }
 
 function isDenied(error: unknown) {
@@ -178,21 +206,70 @@ export default function UsagePanel(props: UsagePanelProps) {
   const [confirmClear, setConfirmClear] = createSignal(false);
 
   let generation = 0;
-  onCleanup(() => {
-    generation++;
-  });
+  let mounted = true;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let quiet = false;
+
+  function clearPoll() {
+    if (pollTimer !== undefined) {
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+  }
+
+  function hasPending() {
+    return snapshot()?.clients.some((client) => client.quotaPending) ?? false;
+  }
+
+  function schedulePoll(known?: UsageSnapshot) {
+    clearPoll();
+    const pending = known
+      ? known.clients.some((client) => client.quotaPending)
+      : hasPending();
+    if (!mounted || !pageVisible() || !pending) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined;
+      void quietLoad();
+    }, POLL_MS);
+  }
+
+  async function quietLoad() {
+    if (!mounted || quiet || busy() || denied()) return;
+    const id = generation;
+    quiet = true;
+    try {
+      const next = await props.request(props.spaceId, "read");
+      if (id !== generation || !mounted) return;
+      setSnapshot(next);
+      setError("");
+      schedulePoll(next);
+    } catch (caught) {
+      if (id !== generation || !mounted) return;
+      if (isDenied(caught)) {
+        setSnapshot(undefined);
+        setDenied(true);
+        setError("");
+        clearPoll();
+      }
+    } finally {
+      quiet = false;
+    }
+  }
 
   async function load(spaceId: string, action: Action) {
     const id = ++generation;
+    clearPoll();
     setBusy(action);
     try {
       const next = await props.request(spaceId, action);
-      if (id !== generation) return;
+      if (id !== generation || !mounted) return;
       setSnapshot(next);
       setDenied(false);
       setError("");
+      schedulePoll(next);
     } catch (caught) {
-      if (id !== generation) return;
+      if (id !== generation || !mounted) return;
+      clearPoll();
       if (isDenied(caught)) {
         setSnapshot(undefined);
         setDenied(true);
@@ -204,6 +281,28 @@ export default function UsagePanel(props: UsagePanelProps) {
       if (id === generation) setBusy(null);
     }
   }
+
+  const onVisibility = () => {
+    if (!mounted) return;
+    if (pageVisible()) void quietLoad();
+    else clearPoll();
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+  const refreshTimer = setInterval(() => {
+    if (mounted && pageVisible() && !denied()) void quietLoad();
+  }, REFRESH_MS);
+
+  onCleanup(() => {
+    generation++;
+    mounted = false;
+    clearPoll();
+    clearInterval(refreshTimer);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibility);
+    }
+  });
 
   createEffect(
     () => props.spaceId,
@@ -352,8 +451,7 @@ export default function UsagePanel(props: UsagePanelProps) {
     at: number;
   }) => {
     if (quota.resetsAt == null) return "Reset time unavailable";
-    if (quota.resetsAt <= Date.now())
-      return `Reset time passed (${formatDateTime(quota.resetsAt)}) — data may be stale`;
+    if (quota.resetsAt <= Date.now()) return "Reset time passed";
     return `Resets ${formatDateTime(quota.resetsAt)}`;
   };
 
@@ -389,9 +487,8 @@ export default function UsagePanel(props: UsagePanelProps) {
       </header>
 
       <p class="text-koma-dim">
-        Account quotas are provider limits for the signed-in account, not for
-        this workspace, and are not summed across workers or derived from token
-        counts. Recorded spend below belongs to this workspace only.
+        Quotas come from each provider's own login; recorded spend belongs to
+        this workspace.
       </p>
 
       <Show when={error()}>
@@ -437,106 +534,19 @@ export default function UsagePanel(props: UsagePanelProps) {
             </div>
 
             <section
-              aria-label="Collection"
-              class="flex flex-col gap-2 border-t border-koma-border pt-2"
-            >
-              <div class="flex flex-wrap items-center gap-2">
-                <strong class="flex-1">Session usage collection</strong>
-                <span>{snap.enabled ? "On" : "Off"}</span>
-              </div>
-              <p class="text-koma-dim">
-                Collection is opt-in per workspace and off by default. While it
-                is off, no session logs are read.
-              </p>
-              <Show
-                when={canCollect()}
-                fallback={
-                  <p class="text-koma-dim">
-                    Changing collection needs full access.
-                  </p>
-                }
-              >
-                <div class="flex flex-wrap items-center gap-2">
-                  <Show
-                    when={snap.enabled}
-                    fallback={
-                      <button
-                        type="button"
-                        class={button}
-                        disabled={!!busy()}
-                        onClick={() => void act("enable")}
-                      >
-                        Enable collection
-                      </button>
-                    }
-                  >
-                    <button
-                      type="button"
-                      class={button}
-                      disabled={!!busy()}
-                      onClick={() => void act("disable")}
-                    >
-                      Disable collection
-                    </button>
-                  </Show>
-                  <Show when={!confirmClear()}>
-                    <button
-                      type="button"
-                      class={button}
-                      disabled={!!busy()}
-                      onClick={() => setConfirmClear(true)}
-                    >
-                      Clear history
-                    </button>
-                  </Show>
-                </div>
-                <Show when={confirmClear()}>
-                  <div
-                    role="group"
-                    aria-label="Confirm clear history"
-                    class="flex flex-col gap-2 border border-koma-border p-2"
-                  >
-                    <span>
-                      Clear all local usage history for this workspace? This
-                      cannot be undone.
-                    </span>
-                    <div class="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        class={button}
-                        disabled={!!busy()}
-                        onClick={() => void act("clear")}
-                      >
-                        Confirm clear
-                      </button>
-                      <button
-                        type="button"
-                        class={button}
-                        onClick={() => setConfirmClear(false)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                </Show>
-              </Show>
-            </section>
-
-            <section
               aria-label="CLI clients"
               class="flex flex-col gap-2 border-t border-koma-border pt-2"
             >
-              <strong>CLI clients and quotas</strong>
               <Show
                 when={snap.clients.length > 0}
                 fallback={<p class="text-koma-dim">No CLI clients detected.</p>}
               >
                 <For each={snap.clients}>
                   {(client) => (
-                    <div class="flex flex-col gap-2 border border-koma-border p-2">
+                    <div class="flex min-w-0 flex-col gap-2 border border-koma-border p-2">
                       <div class="flex min-w-0 items-center gap-x-2 whitespace-nowrap">
                         <strong class="min-w-0 flex-1 truncate">
-                          {client.provider}
+                          {providerName(client.provider)}
                         </strong>
                         <Show
                           when={client.installed}
@@ -550,52 +560,59 @@ export default function UsagePanel(props: UsagePanelProps) {
                           </span>
                         </Show>
                       </div>
-                      <For each={client.quotas}>
-                        {(quota) => {
-                          const used = Math.min(
-                            100,
-                            Math.max(
-                              0,
-                              Number.isFinite(quota.usedPercent)
-                                ? quota.usedPercent
-                                : 0,
-                            ),
-                          );
-                          const remaining = Math.max(0, 100 - used);
-                          return (
-                            <div class="flex flex-col gap-1">
-                              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span>
-                                  {formatWindow(quota.windowMinutes)} window
+                      <Show when={client.installed}>
+                        <For each={client.quotas}>
+                          {(quota) => {
+                            const used = Math.min(
+                              100,
+                              Math.max(
+                                0,
+                                Number.isFinite(quota.usedPercent)
+                                  ? quota.usedPercent
+                                  : 0,
+                              ),
+                            );
+                            return (
+                              <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span class="min-w-0 max-w-full truncate">
+                                  {windowLabel(quota)}
                                 </span>
-                                <span>{formatPercent(used)}% used</span>
-                                <span>
-                                  {formatPercent(remaining)}% remaining
-                                </span>
-                              </div>
-                              <div
-                                class="h-1.5 w-full bg-koma-border"
-                                role="presentation"
-                              >
                                 <div
-                                  class="h-full bg-koma-accent"
-                                  style={{ width: `${used}%` }}
-                                />
+                                  class="h-1.5 min-w-16 flex-1 basis-16 bg-koma-border"
+                                  role="presentation"
+                                >
+                                  <div
+                                    class="h-full bg-koma-accent"
+                                    style={{ width: `${used}%` }}
+                                  />
+                                </div>
+                                <span class="shrink-0 tabular-nums">
+                                  {formatPercent(used)}% used
+                                </span>
+                                <span class="min-w-0 truncate text-koma-dim">
+                                  {quotaReset(quota)}
+                                </span>
                               </div>
+                            );
+                          }}
+                        </For>
+                        <Show when={client.quotas.length > 0}>
+                          <span class="text-koma-dim">
+                            as of {formatDateTime(quotaAsOf(client.quotas))}
+                          </span>
+                        </Show>
+                        <Show when={client.quotas.length === 0}>
+                          <Show
+                            when={client.quotaPending}
+                            fallback={
                               <span class="text-koma-dim">
-                                {quotaReset(quota)} · as of{" "}
-                                {formatDateTime(quota.at)}
+                                {quotaSentence(client)}
                               </span>
-                            </div>
-                          );
-                        }}
-                      </For>
-                      <Show
-                        when={client.quotas.length === 0 && client.installed}
-                      >
-                        <span class="text-koma-dim">
-                          {quotaNotice(client.provider, snap.enabled)}
-                        </span>
+                            }
+                          >
+                            <span class="text-koma-dim">Reading quota…</span>
+                          </Show>
+                        </Show>
                       </Show>
                     </div>
                   )}
@@ -715,11 +732,6 @@ export default function UsagePanel(props: UsagePanelProps) {
                 <strong class="flex-1">Recorded spend</strong>
                 <span class="text-koma-dim">{filtered().length} records</span>
               </div>
-              <Show when={!snap.enabled}>
-                <p class="text-koma-dim">
-                  Collection is off, so no new session usage is recorded.
-                </p>
-              </Show>
               <Show
                 when={filtered().length > 0}
                 fallback={<p class="text-koma-dim">No usage in this range.</p>}
@@ -769,6 +781,66 @@ export default function UsagePanel(props: UsagePanelProps) {
                     )}
                   </For>
                 </ul>
+              </Show>
+              <div class="flex flex-wrap items-center gap-2 border-t border-koma-border pt-2">
+                <Show
+                  when={canCollect()}
+                  fallback={
+                    <span class="text-koma-dim">
+                      Changing recording needs full access.
+                    </span>
+                  }
+                >
+                  <Show when={!confirmClear()}>
+                    <button
+                      type="button"
+                      class={button}
+                      disabled={!!busy()}
+                      onClick={() =>
+                        void act(snap.enabled ? "disable" : "enable")
+                      }
+                    >
+                      {snap.enabled ? "Stop recording" : "Start recording"}
+                    </button>
+                    <button
+                      type="button"
+                      class={button}
+                      disabled={!!busy()}
+                      onClick={() => setConfirmClear(true)}
+                    >
+                      Clear history
+                    </button>
+                  </Show>
+                </Show>
+              </div>
+              <Show when={confirmClear() && canCollect()}>
+                <div
+                  role="group"
+                  aria-label="Confirm clear history"
+                  class="flex flex-col gap-2 border border-koma-border p-2"
+                >
+                  <span>
+                    Clear all local usage history for this workspace? This
+                    cannot be undone.
+                  </span>
+                  <div class="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      class={button}
+                      disabled={!!busy()}
+                      onClick={() => void act("clear")}
+                    >
+                      Confirm clear
+                    </button>
+                    <button
+                      type="button"
+                      class={button}
+                      onClick={() => setConfirmClear(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
               </Show>
             </section>
           </>

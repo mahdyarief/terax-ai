@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-const PROVIDERS: [&str; 2] = ["claude", "codex"];
+const PROVIDERS: [&str; 3] = ["claude", "codex", "agy"];
 const VERSION_TIMEOUT: Duration = Duration::from_millis(1500);
 const AUTH_TIMEOUT: Duration = Duration::from_millis(2000);
 const MAX_VERSION_BYTES: usize = 512;
@@ -191,7 +191,7 @@ fn is_world_writable(path: &Path) -> bool {
 /// Absolute PATH entry only when it resolves to an approved bin directory and
 /// is not world-writable. The working directory plays no part: a folder
 /// qualifies only by equalling one of the fixed approved bin locations.
-fn trusted_paths(env_path: Option<OsString>, home: Option<&Path>) -> Vec<PathBuf> {
+pub(super) fn trusted_paths(env_path: Option<OsString>, home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let approved = approved_bin_dirs(home);
     let mut push = |candidate: PathBuf| {
@@ -230,7 +230,7 @@ fn candidate_names(name: &str) -> Vec<String> {
     }
 }
 
-fn find_tool(name: &str, dirs: &[PathBuf], home: Option<&Path>) -> Option<PathBuf> {
+pub(super) fn find_tool(name: &str, dirs: &[PathBuf], home: Option<&Path>) -> Option<PathBuf> {
     let approved = approved_bin_dirs(home);
     let roots = approved_roots(home);
     for dir in dirs {
@@ -319,15 +319,19 @@ fn read_bounded(mut pipe: impl Read, max_bytes: usize) -> Vec<u8> {
 
 /// Bounded stdout/stderr capture with a wait timeout and process-group kill,
 /// so a descendant holding a pipe cannot pin a drain thread or read forever.
-fn run_bounded(
+pub(super) fn run_command(
     path: &Path,
     dirs: &[PathBuf],
     args: &[&str],
     timeout: Duration,
     max_bytes: usize,
-) -> Option<(String, String)> {
+    env: &[(&str, &str)],
+) -> Option<(i32, String, String)> {
     let mut cmd = cli_command(path, dirs)?;
     cmd.args(args).stderr(Stdio::piped());
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -358,11 +362,11 @@ fn run_bounded(
     }
     drop(sender);
     let deadline = Instant::now() + timeout;
-    let mut finished = false;
+    let mut status = None;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                finished = true;
+            Ok(Some(exit)) => {
+                status = Some(exit);
                 break;
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
@@ -373,7 +377,7 @@ fn run_bounded(
     unsafe {
         libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
     }
-    if !finished {
+    if status.is_none() {
         let _ = child.kill();
     }
     let _ = child.wait();
@@ -386,13 +390,22 @@ fn run_bounded(
             Err(_) => break,
         }
     }
-    if !finished {
-        return None;
-    }
+    let status = status?;
     Some((
+        status.code().unwrap_or(-1),
         String::from_utf8_lossy(&stdout).into_owned(),
         String::from_utf8_lossy(&stderr).into_owned(),
     ))
+}
+
+fn run_bounded(
+    path: &Path,
+    dirs: &[PathBuf],
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Option<(String, String)> {
+    run_command(path, dirs, args, timeout, max_bytes, &[]).map(|(_, out, err)| (out, err))
 }
 
 fn probe_version(path: &Path, dirs: &[PathBuf]) -> Option<String> {
@@ -465,7 +478,7 @@ fn parse_codex_auth(text: &str) -> &'static str {
 }
 
 /// User-visible version is numeric only (`2.1.3`, `0.5.0`); anything else is dropped.
-fn parse_version(text: &str) -> Option<String> {
+pub(super) fn parse_version(text: &str) -> Option<String> {
     for line in text.lines() {
         let line = line.trim();
         let bytes = line.as_bytes();
@@ -725,6 +738,8 @@ mod tests {
             &codex,
             "if [ \"$1\" = \"login\" ]; then echo 'Not logged in'; else echo 'codex-cli 0.5.0'; fi",
         );
+        let agy = bin.join("agy");
+        write_script(&agy, "echo 'agy 1.5.22'");
         let dirs = vec![canonical(&bin)];
         let claude_path = find_tool("claude", &dirs, Some(&home)).unwrap();
         assert_eq!(probe_version(&claude_path, &dirs), Some("2.1.3".to_string()));
@@ -732,6 +747,9 @@ mod tests {
         let codex_path = find_tool("codex", &dirs, Some(&home)).unwrap();
         assert_eq!(probe_version(&codex_path, &dirs), Some("0.5.0".to_string()));
         assert_eq!(probe_auth_status("codex", &codex_path, &dirs), "NotAuthenticated");
+        let agy_path = find_tool("agy", &dirs, Some(&home)).unwrap();
+        assert_eq!(probe_version(&agy_path, &dirs), Some("1.5.22".to_string()));
+        assert_eq!(probe_auth_status("agy", &agy_path, &dirs), "Unknown");
 
         let noisy = bin.join("noisy");
         write_script(
@@ -846,6 +864,6 @@ mod tests {
         let missing = client("codex", None, Some(false), None);
         assert_eq!(missing["installed"], json!(false));
         assert_eq!(missing["version"], Value::Null);
-        assert_eq!(fallback().len(), 2);
+        assert_eq!(fallback().len(), 3);
     }
 }
