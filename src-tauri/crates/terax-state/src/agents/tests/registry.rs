@@ -42,7 +42,11 @@ fn attention_ranking_and_latest_waiting_shortcut_follow_session_transitions() {
     assert_eq!(model.summary().next_waiting, Some(2));
     assert_eq!(model.summary().attention_queue, [1, 2]);
     assert_eq!(model.summary().waiting_count, 2);
-    assert_eq!(model.tab_activity(&[2]), Some((Activity::Attention, None)));
+    // The browser's lists have no other source for the name of the agent that asks.
+    assert_eq!(
+        model.tab_activity(&[2]),
+        Some((Activity::Attention, Some("codex")))
+    );
     signal(&mut model, 1, Working, 300);
     assert!(signal(&mut model, 1, Working, 301)
         .entities
@@ -64,7 +68,7 @@ fn tab_activity_selects_only_supplied_ptys_and_retains_acknowledged_agent_identi
     signal(&mut model, 3, Attention, 30);
     assert_eq!(
         model.tab_activity(&[1, 2, 3]),
-        Some((Activity::Attention, None))
+        Some((Activity::Attention, Some("codex")))
     );
     // Started is not working: nothing has said what it does.
     assert_eq!(
@@ -72,8 +76,9 @@ fn tab_activity_selects_only_supplied_ptys_and_retains_acknowledged_agent_identi
         Some((Activity::Idle, Some("codex")))
     );
     assert!(model.silent(&[1], "codex") && !model.silent(&[1], "claude"));
-    assert_eq!(model.tab_activity(&[1, 2]), Some((Activity::Finished, None)));
-    assert_eq!(model.tab_activity(&[2]), Some((Activity::Finished, None)));
+    let finished = Some((Activity::Finished, Some("codex")));
+    assert_eq!(model.tab_activity(&[1, 2]), finished);
+    assert_eq!(model.tab_activity(&[2]), finished);
     assert!(model.tab_activity(&[4]).is_none());
     let changes = model.acknowledge(&[1, 3, 3, 999], 40);
     assert_eq!(changes.entities.upsert.len(), 1);
@@ -89,6 +94,8 @@ fn tab_activity_selects_only_supplied_ptys_and_retains_acknowledged_agent_identi
         .entities
         .upsert
         .is_empty());
+    // Neither an activity nor a name outlives the agent, also not one that waited.
+    signal(&mut model, 3, Attention, 45);
     signal(&mut model, 3, Exited, 50);
     assert!(model.tab_activity(&[3]).is_none());
     assert!(model.close(3).entities.upsert.is_empty());

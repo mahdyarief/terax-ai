@@ -406,19 +406,18 @@ impl WindowAgents {
         Some((&agent.agent, state))
     }
 
+    /// The most urgent activity in `ids` and whose it is. Every live agent keeps its
+    /// name: a tab that needs you must say which agent asks. One that exited has none.
     pub fn tab_activity(&self, ids: &[u32]) -> Option<(Activity, Option<&str>)> {
         let mut best = None;
         for terminal in ids.iter().filter_map(|id| self.terminals.get(id)) {
             let Some(activity) = terminal.activity() else {
                 continue;
             };
-            let name = match activity {
-                Activity::Working | Activity::Idle => terminal
-                    .live()
-                    .map(|a| a.agent.as_str())
-                    .filter(|name| !name.is_empty() && *name != "agent"),
-                _ => None,
-            };
+            let name = terminal
+                .live()
+                .map(|a| a.agent.as_str())
+                .filter(|name| !name.is_empty() && *name != "agent");
             if activity == Activity::Idle && name.is_none() {
                 continue;
             }
