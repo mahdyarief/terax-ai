@@ -547,12 +547,12 @@ it("keeps Advanced closed, then holds model, start text, bind, commands and Team
   });
 });
 
-it("gives the agent select a touch height", async () => {
+it("leaves the size of the agent select to panelControls.css", async () => {
   const { view } = await mount({
     initial: { runs: [], canStart: true, lastProvider: "claude" },
   });
   const select = view.getByRole("combobox", { name: "Coordinator agent" });
-  expect(select.className).toContain("pointer-coarse:min-h-11");
+  expect(select.className).not.toMatch(/pointer-coarse|text-xs|p-2/);
 });
 
 it("shows no approval mode on an old host", async () => {

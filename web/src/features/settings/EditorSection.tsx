@@ -111,7 +111,7 @@ export function EditorSection() {
               label="Formatter"
               value={prefs().editorFormatter}
               choices={FORMATTERS}
-              class="h-9 w-40"
+              class="w-40"
               onChange={(editorFormatter) =>
                 settings.update({ editorFormatter })
               }
@@ -158,7 +158,7 @@ function FormatterOverrides() {
         <button
           type="button"
           disabled={unused().length === 0}
-          class="h-8 rounded-md border border-border px-3 text-[12px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          class="h-7 rounded-md border border-border px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
           onClick={() => {
             const first = unused()[0];
             if (first)
@@ -174,7 +174,7 @@ function FormatterOverrides() {
             <PreferenceSelect
               label={`Language for ${lang} override`}
               value={lang}
-              class="h-9 w-44"
+              class="w-44"
               choices={EXPOSED_LANGUAGES.filter(
                 ({ ext }) => ext === lang || !(ext in byLang()),
               ).map(({ ext, name }) => [ext, name])}
@@ -189,7 +189,7 @@ function FormatterOverrides() {
             <PreferenceSelect
               label={`Formatter for ${lang}`}
               value={byLang()[lang]}
-              class="h-9 w-40"
+              class="w-40"
               choices={FORMATTERS}
               onChange={(formatter) =>
                 update({ ...byLang(), [lang]: formatter })

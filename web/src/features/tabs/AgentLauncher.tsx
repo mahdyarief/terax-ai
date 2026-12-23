@@ -252,7 +252,7 @@ export function AgentLauncher(props: {
           type="button"
           variant="ghost"
           size="icon-xs"
-          class="rounded-md text-muted-foreground"
+          class="text-muted-foreground"
           onClick={props.onBack}
           aria-label="Back to new tab menu"
         >
@@ -274,7 +274,7 @@ export function AgentLauncher(props: {
           No agents are turned on. Turn one on, or add your own, in Settings.
         </div>
       </Show>
-      <div class="mt-1 grid grid-cols-2 gap-1 border-t border-border/60 pt-1.5">
+      <div class="mt-1 grid grid-cols-2 gap-1 border-t border-border/60 pt-1.5 pointer-coarse:gap-y-4 pointer-coarse:pt-2.5">
         <For each={agents()}>
           {(option) => (
             <button
@@ -287,7 +287,7 @@ export function AgentLauncher(props: {
                 setPicked(option.id);
               }}
               class={[
-                "flex min-w-0 items-center gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:pointer-events-none disabled:opacity-50",
+                "hit-area relative flex h-7 min-w-0 items-center gap-2 rounded-md border px-2.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:pointer-events-none disabled:opacity-50",
                 option.id === agent()?.id
                   ? "border-primary/35 bg-primary/10 text-foreground"
                   : "border-transparent bg-foreground/[0.035] text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -321,7 +321,7 @@ export function AgentLauncher(props: {
                 aria-pressed={count === instances() ? "true" : "false"}
                 onClick={() => setInstances(count)}
                 class={[
-                  "flex h-9 items-center justify-center gap-1.5 rounded-xl border text-xs font-medium transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:pointer-events-none disabled:opacity-50",
+                  "hit-area relative flex h-7 items-center justify-center gap-1.5 rounded-md border text-xs font-medium transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:pointer-events-none disabled:opacity-50",
                   instances() === count
                     ? "border-primary/35 bg-primary/10 text-foreground"
                     : "border-border/60 bg-background/30 text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -378,7 +378,7 @@ export function AgentLauncher(props: {
             // By keyboard; a press on the button never takes the focus.
             if (event.relatedTarget !== keepButton) persist(value());
           }}
-          class="h-8 rounded-xl bg-input/40 px-2.5 font-mono text-xs"
+          class="bg-input/40 font-mono"
           placeholder={defaultCommand()}
         />
         <div
@@ -452,7 +452,7 @@ export function AgentLauncher(props: {
       <Button
         type="submit"
         size="sm"
-        class="mt-1 w-full rounded-xl"
+        class="mt-1 w-full"
         disabled={unavailable() || !agent() || !validation().ok}
       >
         <Icon icon={PlayIcon} size={13} strokeWidth={2} />
@@ -461,7 +461,7 @@ export function AgentLauncher(props: {
       <button
         type="button"
         onClick={() => props.onManageAgents?.()}
-        class="mt-1.5 flex w-full items-center justify-center gap-1 rounded-md py-1 text-[10px] text-muted-foreground transition-colors hover:text-foreground"
+        class="mt-1.5 pointer-coarse:mt-2.5 flex w-full items-center justify-center gap-1 rounded-md py-1 text-[10px] text-muted-foreground transition-colors hover:text-foreground"
       >
         <Icon icon={Settings01Icon} size={11} strokeWidth={1.75} />
         Manage agents…

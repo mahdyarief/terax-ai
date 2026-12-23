@@ -74,22 +74,12 @@ export function TransferToast(props: {
         <Show
           when={running()}
           fallback={
-            <Button
-              variant="ghost"
-              size="sm"
-              class="h-6 shrink-0 px-1.5 text-[11px]"
-              onClick={() => props.onDismiss()}
-            >
+            <Button variant="ghost" size="xs" onClick={() => props.onDismiss()}>
               Close
             </Button>
           }
         >
-          <Button
-            variant="ghost"
-            size="sm"
-            class="h-6 shrink-0 px-1.5 text-[11px]"
-            onClick={() => props.onCancel()}
-          >
+          <Button variant="ghost" size="xs" onClick={() => props.onCancel()}>
             Cancel
           </Button>
         </Show>

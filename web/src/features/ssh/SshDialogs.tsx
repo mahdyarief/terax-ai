@@ -256,7 +256,7 @@ function FolderPicker(props: { host: string }) {
           value={typed()}
           onInput={(e) => setTyped(e.currentTarget.value)}
           placeholder="/home/me/project"
-          class="font-mono text-xs"
+          class="font-mono"
           disabled={listing().phase === "connecting"}
           aria-label="Folder path"
         />

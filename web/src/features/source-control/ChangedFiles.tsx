@@ -291,7 +291,7 @@ export function ChangedFiles(props: Props) {
         }
       }}
       before={
-        <div class="group flex h-7 items-center gap-2 px-1">
+        <div class="group hit-dense [--hit-height:100%] flex h-7 items-center gap-2 px-1">
           <span class="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
             Changes
           </span>
@@ -403,7 +403,7 @@ function FileRow(props: {
       aria-selected={props.selected ? "true" : "false"}
       title={`${file().path} — ${state()}, ${file().statusLabel}`}
       class={[
-        "group relative flex h-[30px] items-center gap-1 rounded-md px-2 hover:bg-accent/30",
+        "group hit-dense [--hit-height:100%] relative flex h-[30px] items-center gap-1 rounded-md px-2 hover:bg-accent/30",
         (props.focused || props.selected) && "bg-accent/60",
       ]}
       onContextMenu={(event) => {

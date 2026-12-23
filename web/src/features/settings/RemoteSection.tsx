@@ -272,7 +272,7 @@ export function RemoteSection() {
                 (id) => ({ value: id, label: BIND_LABEL[id] }),
               )}
               onChange={setBind}
-              class="h-8 w-48 text-[12px]"
+              class="w-48"
               itemClass="text-[12px]"
             />
           </Show>
@@ -289,7 +289,7 @@ export function RemoteSection() {
             disabled={locked()}
             aria-label="Port"
             onChange={(e) => setPort(Number(e.currentTarget.value) || 7681)}
-            class="h-8 w-24 text-[12px]"
+            class="w-24"
           />
         </SettingRow>
         <Show when={bind() === "tailscale"}>

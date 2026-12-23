@@ -61,7 +61,7 @@ export function SearchInline(props: {
             <Button
               variant="ghost"
               size="icon"
-              class="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+              class="text-muted-foreground hover:bg-accent hover:text-foreground"
               onClick={focus}
               title={label()}
               aria-label={label()}
@@ -90,7 +90,7 @@ export function SearchInline(props: {
             value={query()}
             placeholder={label()}
             aria-label={label()}
-            class="h-7 w-full bg-muted/80 pr-7 pl-7 text-xs md:text-xs placeholder:text-muted-foreground/70 focus-visible:ring-0"
+            class="bg-muted/80 pr-7 pl-7 placeholder:text-muted-foreground/70 focus-visible:ring-0"
             onInput={(event) => {
               const next = event.currentTarget.value;
               setQuery(next);

@@ -70,7 +70,7 @@ export function EmptyRepositoryHeader(props: {
 }) {
   return (
     <>
-      <header class="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 pb-2.5 pt-3">
+      <header class="hit-dense [--hit-height:36px] flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 pb-2.5 pt-3">
         <span class="inline-flex min-w-0 items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[11.5px] font-medium leading-none">
           <Icon
             icon={FolderGitTwoIcon}
@@ -114,7 +114,7 @@ export function EmptyRepositoryHeader(props: {
         {(open) => (
           <button
             type="button"
-            class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-2 text-left text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
+            class="flex h-7 shrink-0 items-center gap-2 border-b border-border/40 px-3 text-left text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
             onClick={() => open()()}
           >
             <Icon icon={GitBranchIcon} size={13} />
@@ -513,7 +513,7 @@ function RepositoryPanel(props: {
 
   return (
     <>
-      <header class="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 pb-2.5 pt-3">
+      <header class="hit-dense [--hit-height:36px] flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 pb-2.5 pt-3">
         <div class="flex min-w-0 items-center gap-1.5">
           <DropdownMenu
             class="w-56"
@@ -758,7 +758,7 @@ function RepositoryPanel(props: {
         {(open) => (
           <button
             type="button"
-            class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-2 text-left text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
+            class="flex h-7 shrink-0 items-center gap-2 border-b border-border/40 px-3 text-left text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
             onClick={() =>
               void Promise.resolve(open()()).catch(reportOpenError)
             }
@@ -846,8 +846,8 @@ function RepositoryPanel(props: {
                 side="bottom"
                 wide
                 type="button"
-                size="xs"
-                class="h-7 text-[11.5px] font-semibold shadow-sm"
+                size="sm"
+                class="font-semibold shadow-sm"
                 disabled={!canCommit()}
                 onClick={commit}
               >
@@ -863,9 +863,8 @@ function RepositoryPanel(props: {
                 wide
                 wrap
                 type="button"
-                size="xs"
+                size="sm"
                 variant="secondary"
-                class="h-7 text-[11.5px]"
                 disabled={
                   !!busy() ||
                   !hasUpstream() ||

@@ -1059,7 +1059,7 @@ describe("RemoteTerminal text selection", () => {
     const input = await ready(view);
     drag(input, [16, 8], [48, 8]);
     const button = await view.findByLabelText("Copy selection");
-    expect(button.className).toContain("pointer-coarse:min-h-11");
+    expect(button.className).toContain("hit-area");
     expect(viewportOf(input).contains(button)).toBe(false);
     button.click();
     await vi.waitFor(() => expect(setData).toHaveBeenCalledWith(

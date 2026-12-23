@@ -284,7 +284,7 @@ export default function ResumePalette(props: Props) {
     >
       <div class="flex flex-col overflow-hidden rounded-4xl p-1">
         <div class="p-1 pb-0">
-          <div class="relative flex h-9 w-full items-center rounded-4xl border border-transparent bg-input/50 pl-3">
+          <div class="relative flex h-7 w-full items-center rounded-md border border-transparent bg-input/50 pl-3">
             <Icon
               icon={SearchIcon}
               size={16}
@@ -309,7 +309,7 @@ export default function ResumePalette(props: Props) {
                 setQuery(event.currentTarget.value);
                 setSelected(undefined);
               }}
-              class="w-full text-sm outline-hidden"
+              class="w-full text-xs outline-hidden pointer-coarse:text-base"
             />
           </div>
         </div>

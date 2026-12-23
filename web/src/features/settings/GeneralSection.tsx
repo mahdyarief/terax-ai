@@ -249,7 +249,7 @@ export function GeneralSection() {
             onKeyDown={(e) => {
               if (e.key === "Enter") e.currentTarget.blur();
             }}
-            class="h-8 w-24 rounded-md border border-border bg-background px-2.5 text-right text-[12px] tabular-nums outline-none focus:border-foreground/40 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            class="h-7 w-24 rounded-md border border-border bg-background px-2.5 text-right text-xs pointer-coarse:text-base tabular-nums outline-none focus:border-foreground/40 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
           />
         </SettingRow>
       </SettingGroup>
@@ -261,7 +261,7 @@ export function GeneralSection() {
         >
           <PreferenceSelect
             label="Terminal renderer"
-            class="h-9 w-36"
+            class="w-36"
             value={prefs().terminalRenderer}
             choices={[
               ["auto", "Automatic"],
@@ -292,7 +292,6 @@ export function GeneralSection() {
         >
           <PreferenceSelect
             label="Cursor style"
-            class="h-9"
             value={prefs().terminalCursorStyle}
             choices={[
               ["bar", "Bar"],
@@ -325,7 +324,6 @@ export function GeneralSection() {
         >
           <PreferenceSelect
             label="Font weight"
-            class="h-9"
             value={prefs().terminalFontWeight}
             choices={[
               ["normal", "Normal"],
@@ -349,7 +347,7 @@ export function GeneralSection() {
         >
           <PreferenceSelect
             label="Integrated terminal shell"
-            class="h-9 w-40"
+            class="w-40"
             value={prefs().terminalShell}
             choices={[
               ["", "Auto"],
@@ -369,7 +367,7 @@ export function GeneralSection() {
           >
             <PreferenceSelect
               label="Workspace environment"
-              class="h-9 w-40"
+              class="w-40"
               value={prefs().defaultWorkspaceEnv}
               choices={workspaceChoices()}
               onChange={(defaultWorkspaceEnv) =>

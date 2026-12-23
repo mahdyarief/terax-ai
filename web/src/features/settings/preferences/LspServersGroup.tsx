@@ -97,8 +97,7 @@ export function LspServersGroup() {
         <Button
           type="button"
           variant="outline"
-          size="sm"
-          class="h-6 px-2 text-[11px]"
+          size="xs"
           onClick={() => setAdding(true)}
         >
           Add custom server
@@ -286,7 +285,6 @@ function AddCustomServerDialog(props: { open: boolean; onClose: () => void }) {
                       setDraft((previous) => ({ ...previous, [field]: value }));
                     }}
                     placeholder={placeholder}
-                    class="h-7 text-xs"
                   />
                 </label>
               )}

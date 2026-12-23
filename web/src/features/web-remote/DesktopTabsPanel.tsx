@@ -102,9 +102,8 @@ export function DesktopTabsPanel(props: {
                       </button>
                       <Show when={hasPty}>
                         <Button
-                          size="sm"
+                          size="xs"
                           variant="outline"
-                          class="h-6 shrink-0 px-2 text-[11px]"
                           onClick={() => takeOver(entry)}
                         >
                           Take over
@@ -126,9 +125,8 @@ export function DesktopTabsPanel(props: {
                     <div class="flex items-center justify-between gap-2 rounded px-2 py-1">
                       <span class="truncate">{t.title}</span>
                       <Button
-                        size="sm"
+                        size="xs"
                         variant="ghost"
-                        class="h-6 shrink-0 px-2 text-[11px]"
                         onClick={() =>
                           void emitTo("main", "remote:take-over-tab", {
                             tabId: t.id,
@@ -155,17 +153,15 @@ export function DesktopTabsPanel(props: {
             </span>
             <div class="flex items-center gap-1">
               <Button
-                size="sm"
+                size="xs"
                 variant="outline"
-                class="h-6 px-2 text-[11px]"
                 onClick={() => takeOver(selected()!)}
               >
                 Take over
               </Button>
               <Button
-                size="sm"
+                size="xs"
                 variant="ghost"
-                class="h-6 px-2 text-[11px]"
                 onClick={() => setSelected(null)}
               >
                 Close

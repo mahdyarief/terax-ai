@@ -236,7 +236,6 @@ function ManualUpdate(props: {
             type="button"
             variant="ghost"
             size="sm"
-            class="h-7 px-2 text-[11px]"
             onClick={() => void copy()}
           >
             {copied() ? "Copied" : "Copy"}

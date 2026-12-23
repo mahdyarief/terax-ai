@@ -65,14 +65,14 @@ export function PreviewAddressBar(props: {
 
   return (
     <div class="shrink-0 border-b border-border/60">
-      <div class="flex h-9 items-center gap-1 bg-card/40 px-1.5">
+      <div class="hit-dense [--hit-height:36px] flex h-9 items-center gap-1 bg-card/40 px-1.5">
         <Button
           type="button"
           variant="ghost"
           size="icon"
           onClick={props.onReload}
           title="Reload"
-          class="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          class="text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <Icon icon={ArrowReloadHorizontalIcon} size={14} strokeWidth={1.75} />
         </Button>
@@ -92,7 +92,7 @@ export function PreviewAddressBar(props: {
               id={trigger.triggerId}
               onKeyDown={trigger.onKeyDown}
               onClick={trigger.toggle}
-              class="h-7 shrink-0 gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              class="px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <Icon icon={Globe02Icon} size={13} strokeWidth={1.75} />
               <span class="hidden sm:inline">Ports</span>
@@ -121,7 +121,7 @@ export function PreviewAddressBar(props: {
             placeholder="http://localhost:3000"
             spellcheck={false}
             autocomplete="off"
-            class="h-7 w-full bg-muted/60 px-2 text-xs placeholder:text-muted-foreground/70 focus-visible:ring-0"
+            class="bg-muted/60 placeholder:text-muted-foreground/70 focus-visible:ring-0"
             onInput={(e) => setDraft(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -144,7 +144,7 @@ export function PreviewAddressBar(props: {
               void openUrl(props.url).catch(console.error);
           }}
           title="Open in system browser"
-          class="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          class="text-muted-foreground hover:bg-accent hover:text-foreground"
           disabled={!isAllowedPreviewUrl(props.url)}
         >
           <Icon icon={LinkSquare02Icon} size={14} strokeWidth={1.75} />

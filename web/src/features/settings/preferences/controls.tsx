@@ -76,8 +76,8 @@ export function PreferenceSelect<T extends string | number>(props: {
       options={props.choices.map((choice) =>
         "value" in choice ? choice : { value: choice[0], label: choice[1] },
       )}
-      class={cn("w-28 text-[12px]", props.class)}
-      itemClass={props.itemClass ?? "text-[12px]"}
+      class={cn("w-28", props.class)}
+      itemClass={props.itemClass}
       onChange={change}
     />
   );
@@ -113,7 +113,7 @@ export function PreferenceInput(props: {
       step={props.step}
       placeholder={props.placeholder}
       class={cn(
-        "h-8 rounded-md border border-border bg-background px-2.5 text-[12px] outline-none focus:border-foreground/40",
+        "h-7 rounded-md border border-border bg-background px-2.5 text-xs pointer-coarse:text-base outline-none focus:border-foreground/40",
         props.class,
       )}
       onKeyDown={(event) => {

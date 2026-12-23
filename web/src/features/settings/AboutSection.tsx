@@ -133,7 +133,7 @@ export function AboutSection() {
       </dl>
 
       <div class="flex flex-col gap-1.5">
-        <div class="flex gap-2">
+        <div class="flex flex-wrap gap-2">
           <Button
             size="sm"
             onClick={onUpdateClick}

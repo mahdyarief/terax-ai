@@ -113,7 +113,7 @@ export function AgentOrchestrationSection() {
       <label class="flex flex-col gap-1.5 text-xs">
         Workspace
         <select
-          class="h-8 rounded border border-border bg-background px-2"
+          class="h-7 rounded-md border border-border bg-background px-2"
           value={selected() ?? ""}
           disabled={saving() || !snapshot()?.spaces.length}
           onChange={(event) => {

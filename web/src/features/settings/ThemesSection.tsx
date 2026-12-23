@@ -169,7 +169,6 @@ export function ThemesSection() {
               type="button"
               variant="outline"
               size="sm"
-              class="h-7 gap-1.5 px-2 text-[11px]"
               disabled={busy()}
               onClick={() => edit({ action: "create" })}
             >
@@ -185,7 +184,6 @@ export function ThemesSection() {
               type="button"
               variant="outline"
               size="sm"
-              class="h-7 px-2 text-[11px]"
               disabled={busy()}
               onClick={() => themeInput.click()}
             >

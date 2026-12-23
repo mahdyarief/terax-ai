@@ -35,7 +35,7 @@ export default function RailSettings(props: {
           const label = props.items.find((item) => item.id === id)?.label ?? id;
           const index = () => order().indexOf(id);
           return (
-            <div class="flex h-10 items-center border-t border-koma-border">
+            <div class="flex h-10 items-center border-t border-koma-border pointer-coarse:h-11 pointer-coarse:gap-4">
               <label class="flex flex-1 items-center gap-2">
                 <input
                   type="checkbox"
@@ -53,7 +53,7 @@ export default function RailSettings(props: {
               </label>
               <button
                 type="button"
-                class="size-9 hover:bg-koma-hover disabled:opacity-25"
+                class="hit-area relative size-7 hover:bg-koma-hover disabled:opacity-25"
                 aria-label={`Move ${label} up`}
                 disabled={index() <= 0}
                 onClick={() => move(id, -1)}
@@ -62,7 +62,7 @@ export default function RailSettings(props: {
               </button>
               <button
                 type="button"
-                class="size-9 hover:bg-koma-hover disabled:opacity-25"
+                class="hit-area relative size-7 hover:bg-koma-hover disabled:opacity-25"
                 aria-label={`Move ${label} down`}
                 disabled={index() < 0 || index() === order().length - 1}
                 onClick={() => move(id, 1)}
@@ -86,7 +86,7 @@ export default function RailSettings(props: {
         </button>
         <button
           type="button"
-          class="rounded bg-koma-accent px-3 py-2 text-koma-bg"
+          class="h-7 rounded-md bg-koma-accent px-2.5 text-koma-bg"
           onClick={() => props.onSave(order())}
         >
           Save

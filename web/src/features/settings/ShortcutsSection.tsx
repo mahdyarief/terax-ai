@@ -110,7 +110,6 @@ export function ShortcutsSection() {
           type="button"
           variant="outline"
           size="sm"
-          class="h-8 gap-1.5 px-2.5 text-[11px]"
           disabled={saving()}
           ref={resetTrigger}
           onClick={() => setResetOpen(true)}
@@ -137,7 +136,7 @@ export function ShortcutsSection() {
           placeholder="Search shortcuts..."
           value={search()}
           onInput={(event) => setSearch(event.currentTarget.value)}
-          class="h-9 pl-9 text-[12.5px] md:text-[12.5px]"
+          class="pl-9"
         />
       </div>
       <div class="flex flex-col gap-8">
@@ -234,7 +233,7 @@ export function ShortcutsSection() {
                                       type="button"
                                       variant="ghost"
                                       size="icon"
-                                      class="size-7 text-muted-foreground hover:text-foreground"
+                                      class="text-muted-foreground hover:text-foreground"
                                       disabled={saving()}
                                       onClick={() => {
                                         const next = {
@@ -257,7 +256,7 @@ export function ShortcutsSection() {
                                     type="button"
                                     variant="ghost"
                                     size="icon"
-                                    class="size-7 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-destructive"
+                                    class="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-destructive"
                                     disabled={saving()}
                                     onClick={() =>
                                       void save({

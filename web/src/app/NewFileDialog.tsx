@@ -68,7 +68,7 @@ export function NewFileDialog(props: {
         return input;
       }}
     >
-      <form onSubmit={create} class="flex flex-col gap-6">
+      <form onSubmit={create} class="flex min-w-0 flex-col gap-6">
         <Input
           id="shell-filename"
           aria-label="Filename"

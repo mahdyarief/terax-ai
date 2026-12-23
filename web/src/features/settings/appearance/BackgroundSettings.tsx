@@ -58,7 +58,7 @@ export function BackgroundSettings() {
               type="button"
               variant="ghost"
               size="sm"
-              class="h-7 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+              class="text-muted-foreground hover:text-destructive"
               disabled={busy()}
               onClick={() => changeImage()}
             >
@@ -69,7 +69,6 @@ export function BackgroundSettings() {
             type="button"
             variant="outline"
             size="sm"
-            class="h-7 px-2 text-[11px]"
             disabled={busy()}
             onClick={() => input.click()}
           >

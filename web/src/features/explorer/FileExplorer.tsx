@@ -1415,7 +1415,7 @@ function Explorer(props: ExplorerProps) {
 
   return (
     <div ref={container} class="flex h-full flex-col outline-none">
-      <div class="flex h-9 shrink-0 items-center gap-0.5 border-b border-koma-border bg-koma-panel px-1.5">
+      <div class="hit-dense [--hit-height:36px] flex h-9 shrink-0 items-center gap-0.5 border-b border-koma-border bg-koma-panel px-1.5">
         <span
           class="@container flex min-w-0 flex-1 items-center text-[11px] font-medium text-koma-dim"
           title={root()}

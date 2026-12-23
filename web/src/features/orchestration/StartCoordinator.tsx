@@ -64,7 +64,7 @@ export function ApprovalMode(props: {
           Worker approval
           <select
             aria-label="Worker approval"
-            class="min-w-0 max-w-full border border-koma-border bg-koma-bg p-2 text-xs pointer-coarse:min-h-11"
+            class="min-w-0 max-w-full border border-koma-border bg-koma-bg"
             value={value()}
             disabled={readOnly() || pending()}
             onChange={(e) =>
@@ -174,7 +174,6 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
           />
           <Button
             size="sm"
-            class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             disabled={frozen() || !selectedId()}
             onClick={() => void onStart()}
           >
@@ -205,7 +204,6 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
                 <Button
                   size="sm"
                   variant="outline"
-                  class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                   disabled={frozen()}
                   onClick={() => void onAdopt(agent.tabId, agent.pane)}
                 >

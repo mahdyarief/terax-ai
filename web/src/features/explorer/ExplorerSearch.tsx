@@ -134,7 +134,7 @@ export function ExplorerSearch(props: {
           }}
           placeholder="Search files…"
           aria-label="Search files"
-          class="h-7 pr-7 pl-6.5 text-xs md:text-xs"
+          class="pr-7 pl-6.5"
         />
         <Show when={props.query}>
           <button

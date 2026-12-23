@@ -117,7 +117,6 @@ export function CliAgentsSection() {
           <Button
             size="sm"
             variant="outline"
-            class="h-7 gap-1.5 px-2 text-[11px]"
             disabled={
               readOnly ||
               agentSettings().builtins.length === 0 ||
@@ -231,7 +230,7 @@ function IconButton(props: {
       size="icon"
       variant="ghost"
       class={[
-        "size-7 text-muted-foreground",
+        "text-muted-foreground",
         props.danger && "hover:text-destructive",
       ]}
       onClick={props.onClick}
@@ -268,14 +267,14 @@ function AgentRow(props: {
   return (
     <li
       class={[
-        "flex items-center gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2",
+        "flex items-center gap-2 rounded-lg border border-border/60 bg-card/60 px-3 py-2 max-sm:flex-wrap max-sm:justify-end",
         !props.agent.enabled && "opacity-60",
       ]}
     >
       <div class="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted/40">
         <AgentGlyph agent={props.agent.icon} size={14} />
       </div>
-      <div class="flex min-w-0 flex-1 flex-col">
+      <div class="flex min-w-0 flex-1 flex-col max-sm:basis-[calc(100%-3.5rem)]">
         <span class="flex items-center gap-1.5 text-[12px] font-medium">
           <span class="truncate">{props.agent.label}</span>
           <Show when={props.agent.builtin}>
@@ -500,7 +499,6 @@ function AgentDialog(props: {
               setDraft({ ...draft(), label: e.currentTarget.value })
             }
             placeholder="e.g. Aider"
-            class="h-8 text-[12px]"
             autofocus
           />
         </div>
@@ -516,7 +514,7 @@ function AgentDialog(props: {
             autocapitalize="off"
             autocorrect="off"
             aria-invalid={commandError() ? "true" : undefined}
-            class="h-8 font-mono text-[12px]"
+            class="font-mono"
           />
           <span
             class={[
@@ -541,7 +539,7 @@ function AgentDialog(props: {
               value={briefChoice()}
               options={briefChoices()}
               onChange={changeBrief}
-              class="pointer-coarse:min-h-11 h-8 w-48 max-w-full text-[12px]"
+              class="w-48 max-w-full"
               itemClass="text-[12px]"
             />
             <Show when={briefFlag() !== null}>
@@ -559,7 +557,7 @@ function AgentDialog(props: {
                 autocorrect="off"
                 aria-label="Task option"
                 aria-invalid={briefOk() ? undefined : "true"}
-                class="h-8 min-w-32 flex-1 font-mono text-[12px]"
+                class="min-w-32 flex-1 font-mono"
               />
             </Show>
           </div>
@@ -598,7 +596,7 @@ function AgentDialog(props: {
             autocorrect="off"
             aria-label="Model option"
             aria-invalid={modelOk() ? undefined : "true"}
-            class="h-8 font-mono text-[12px]"
+            class="font-mono"
           />
           <span
             class={[
@@ -638,7 +636,7 @@ function AgentDialog(props: {
                       : (value as AgentIntegration),
                 })
               }
-              class="h-8 w-full text-[12px]"
+              class="w-full"
               itemClass="text-[12px]"
             />
             <span class="text-[10.5px] text-muted-foreground">
@@ -652,17 +650,11 @@ function AgentDialog(props: {
             type="button"
             variant="ghost"
             size="sm"
-            class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             onClick={props.onClose}
           >
             Cancel
           </Button>
-          <Button
-            type="submit"
-            size="sm"
-            class="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            disabled={!canSave()}
-          >
+          <Button type="submit" size="sm" disabled={!canSave()}>
             {props.isNew ? "Add" : "Save"}
           </Button>
         </div>
@@ -716,7 +708,7 @@ function WorkspaceCommandsField(props: {
                 validateAgentLaunchCommand(command).ok ? undefined : "true"
               }
               aria-label={`Command in ${workspaceName(key)}`}
-              class="h-7 font-mono text-[11.5px]"
+              class="font-mono"
             />
             <IconButton
               label={`Use the start command in ${workspaceName(key)}`}
@@ -741,14 +733,13 @@ function WorkspaceCommandsField(props: {
               label: workspaceName(key),
             }))}
             onChange={setPick}
-            class="h-7 w-48 text-[11.5px]"
+            class="w-48"
             itemClass="text-[11.5px]"
           />
           <Button
             type="button"
             size="sm"
             variant="outline"
-            class="h-7 gap-1 px-2 text-[11px]"
             disabled={!chosen()}
             onClick={() =>
               props.onChange({ ...props.value, [chosen()]: props.fallback })

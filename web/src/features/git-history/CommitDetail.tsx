@@ -103,7 +103,7 @@ export function CommitDetail(props: {
           <Button
             size="xs"
             variant="ghost"
-            class="h-6 cursor-pointer gap-1.5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            class="cursor-pointer gap-1.5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
             onClick={() => void copySha()}
           >
             <Icon icon={Copy01Icon} size={11} strokeWidth={1.9} />
@@ -114,7 +114,7 @@ export function CommitDetail(props: {
               <Button
                 size="xs"
                 variant="ghost"
-                class="h-6 cursor-pointer gap-1.5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                class="cursor-pointer gap-1.5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
                 onClick={() => {
                   const { baseUrl, host } = remote();
                   setActionError(undefined);
