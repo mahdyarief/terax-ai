@@ -83,22 +83,142 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_request: "That request was not understood. Try again.",
   spawn_not_recorded:
     "The start was not recorded. Check the worker list and try again.",
+  forbidden: "You do not have permission to do that here.",
+  "permission denied": "You do not have permission to do that here.",
+  "not granted": "This device may not use this Space.",
+  "manage permission required":
+    "This device may not change the team here. Allow it in Settings on the computer running Terax.",
+  "assign and approve required":
+    "This device may not start workers here. Allow it in Settings on the computer running Terax.",
+  approval_denied: "This start was declined. Review the workers again.",
+  approval_expired: "This review expired. Review the workers again.",
+  expired: "This request expired. Check the list again.",
+  "already claimed":
+    "Someone else is already answering this. Check the list again.",
+  conflict:
+    "Too many workers are running, or something else changed first. Check the worker list, then try again.",
+  cancelled: "This start was canceled. Review the workers again.",
+  invalid_input:
+    "That title or note is empty, too long or has characters that are not allowed.",
+  "invalid brief":
+    "The task text is empty, too long, or has characters that are not allowed.",
+  "Missing task": "Write a task for each worker first.",
+  "missing member": "This review no longer fits. Review the workers again.",
+  "Too many workers": "You can start one to three workers at a time.",
+  "expected one to three workers":
+    "You can start one to three workers at a time.",
+  "invalid or duplicate tab name":
+    "Each worker needs its own short name. Change the names and try again.",
+  "invalid worker name": "That worker name is not allowed. Choose another.",
+  "CLI unavailable":
+    "This agent's program was not found on the computer running Terax. Install it, or check Settings > CLI Agents.",
+  "missing program":
+    "This agent has no program to start. Check Settings > CLI Agents.",
+  "MCP disabled":
+    "The connection between agents and Terax is off in Team settings. Turn it on first.",
+  "ineligible terminal":
+    "That terminal cannot be the coordinator. Choose another one.",
+  "not a terminal": "That tab is not a terminal.",
+  "worker exited": "This worker has already ended.",
+  unavailable: "Terax is not reachable right now. Try again.",
+  "PTY state is unavailable": "Terax could not open a terminal. Try again.",
+  "worker registry unavailable":
+    "The worker list is not available. Restart Terax.",
+  "workspace has not booted": "Terax is still loading. Try again in a moment.",
+  workspace_unavailable: "Terax is still loading. Try again in a moment.",
+  "unknown space": "This Space is no longer there.",
+  "unknown workspace": "This Space is no longer there.",
+  "wrong workspace window":
+    "This Space is open in another window. Use it there.",
+  "local workspace root required":
+    "Agents need a Space with a folder on the computer running Terax.",
+  "worker requires a local workspace":
+    "Agents need a Space with a folder on the computer running Terax.",
+  "worker requires an absolute workspace root":
+    "Agents need a Space with a folder on the computer running Terax.",
+  "workspace root is not an absolute directory":
+    "The folder of this Space was not found.",
+  "Cannot access workspace": "The folder of this Space was not found.",
+  "workspace root is no longer authorized":
+    "The folder of this Space changed. Review the workers again.",
+  "Cannot read skills directory":
+    "The skills folder of this Space could not be read.",
+  "Cannot open skill": "A skill file of this Space could not be read.",
+  "Cannot read skill": "A skill file of this Space could not be read.",
+  skill_not_utf8: "A skill file of this Space is not plain text.",
+  skill_too_large: "A skill file of this Space is too large.",
+  skills_too_large: "The skills of this Space are too large together.",
+  "Cannot open team settings": "The team settings could not be read.",
+  "Cannot read team settings": "The team settings could not be read.",
+  "Invalid team settings": "The team settings file is damaged.",
+  "Invalid team": "These team settings could not be saved.",
+  "Cannot save team settings":
+    "The team settings could not be saved. Check that the disk is not full.",
+  "Team settings are too large":
+    "The team settings are too large. Shorten the texts.",
+  config_too_large: "The team settings are too large. Shorten the texts.",
+  "revision overflow": "The team settings changed too often to save them.",
+  invalid_config: "These team settings could not be saved.",
+  text_too_large: "A text in the team settings is too long. Shorten it.",
+  invalid_text:
+    "A text in the team settings has characters that are not allowed.",
+  too_many_roles: "There are too many roles. Remove one first.",
+  too_many_skills: "There are too many skills. Remove one first.",
+  too_many_models: "There are too many models. Remove one first.",
+  invalid_provider: "That agent name is not allowed.",
+  invalid_model: "That model name is not allowed.",
+  invalid_role_id: "That role name is not allowed.",
+  invalid_skill_id: "That skill name is not allowed.",
+  duplicate_id: "Two roles or skills have the same name. Rename one.",
+  unknown_skill: "That skill is no longer there. Check Team settings.",
+  "No proposals returned":
+    "Those workers no longer wait for an answer. Check the list again.",
+  "No approval returned": "The review did not start. Try again.",
+  "Failed to fetch": "Terax is not reachable right now. Try again.",
+  "Load failed": "Terax is not reachable right now. Try again.",
+  "NetworkError when attempting to fetch resource.":
+    "Terax is not reachable right now. Try again.",
 };
-const CODE_PATTERN = /^[a-z][a-z0-9_]*$/;
+for (const place of [
+  "no worker tab",
+  "missing worker tab",
+  "worker tab is not in the target workspace",
+  "worker leaf is missing from the staged tab",
+  "worker leaf does not belong to the target workspace tab",
+  "worker pane has a partial terminal target",
+  "worker pane is already bound to a different terminal",
+  "worker leaf is not writable",
+])
+  ERROR_TEXT[place] = "Terax could not open a tab for the worker. Try again.";
 
-/** Plain words for a failed decision, never an internal code. */
+/** A sentence the host wrote for a person, not a code or a system error. */
+const isSentence = (text: string) =>
+  /^[A-Z].*[.!?]$/s.test(text) && !/os error|::|[{}`]/.test(text);
+const known = (text: string | undefined) =>
+  text !== undefined && Object.hasOwn(ERROR_TEXT, text)
+    ? ERROR_TEXT[text]
+    : undefined;
+
+/** Plain words for a failed decision, never a code or raw technical text. */
 export function errorText(error: unknown): string {
   const message = errorMessage(error);
-  const raw =
-    typeof error === "object" &&
-    error !== null &&
-    typeof (error as { code?: unknown }).code === "string"
-      ? (error as { code: string }).code
-      : CODE_PATTERN.test(message)
-        ? message
-        : undefined;
-  if (raw === undefined) return message;
-  return ERROR_TEXT[raw] ?? "That did not work. Try again.";
+  // The host may put its code before the sentence.
+  const [, prefix, rest] = /^([a-z][a-z0-9_]*): (.+)$/s.exec(message) ?? [];
+  const sentence = [message, rest].find((text) => text && isSentence(text));
+  const code =
+    typeof error === "object" && error !== null
+      ? (error as { code?: unknown }).code
+      : undefined;
+  return (
+    known(message) ??
+    sentence ??
+    known(prefix) ??
+    // A browser gets every refusal of the host as "forbidden".
+    (typeof code === "string" && code !== "forbidden"
+      ? known(code)
+      : undefined) ??
+    "That did not work. Try again."
+  );
 }
 
 function isStaleContext(error: unknown) {

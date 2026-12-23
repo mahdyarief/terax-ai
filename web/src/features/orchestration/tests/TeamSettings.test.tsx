@@ -135,11 +135,11 @@ it("keeps drafts intact after a failed save and can retry", async () => {
   }) as HTMLTextAreaElement;
   fireEvent.input(instructions, { target: { value: "Draft text" } });
   flush();
-  save.mockRejectedValueOnce(new Error("disk full"));
+  save.mockRejectedValueOnce(new Error("Cannot save team settings"));
   fireEvent.click(view.getByRole("button", { name: "Save" }));
   flush();
   const alert = await view.findByRole("alert");
-  expect(alert.textContent).toContain("disk full");
+  expect(alert.textContent).toContain("The team settings could not be saved.");
   expect(instructions.value).toBe("Draft text");
   expect(
     (view.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled,
@@ -659,10 +659,12 @@ it("retains discover errors without dropping manual edits and disables while dis
   fireEvent.click(button);
   flush();
   expect(button.disabled).toBe(true);
-  rejectDiscover(new Error("scan failed"));
+  rejectDiscover(new Error("Cannot read skills directory"));
   flush();
   const alert = await view.findByRole("alert");
-  expect(alert.textContent).toContain("scan failed");
+  expect(alert.textContent).toContain(
+    "The skills folder of this Space could not be read.",
+  );
   expect(instructions.value).toBe("Typed");
   expect(button.disabled).toBe(false);
 });

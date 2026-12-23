@@ -1,6 +1,6 @@
-import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { errorText } from "./approveGroup";
 import AgentSelect, { AGENT_ID_PATTERN } from "./AgentSelect";
 
 export type Team = {
@@ -76,7 +76,7 @@ export default function TeamSettings(props: Props) {
     try {
       await props.save(cloneTeam(draft()));
     } catch (e) {
-      setError(errorMessage(e));
+      setError(errorText(e));
     } finally {
       pending = false;
       setBusy(false);
@@ -164,7 +164,7 @@ export default function TeamSettings(props: Props) {
     try {
       setDiscovered(await props.discover());
     } catch (e) {
-      setDiscoverError(errorMessage(e));
+      setDiscoverError(errorText(e));
     } finally {
       discoverPending = false;
       setDiscovering(false);

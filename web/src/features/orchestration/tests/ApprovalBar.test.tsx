@@ -517,7 +517,7 @@ it("leaves the claimed draft when reserve fails", async () => {
       if (request.kind === "list") return initial;
       if (request.kind === "claimProposals")
         return { runs: [], members: shown };
-      if (request.kind === "reserve") throw new Error("worker limit");
+      if (request.kind === "reserve") throw new Error("conflict");
       return { runs: [] };
     },
   );
@@ -527,7 +527,9 @@ it("leaves the claimed draft when reserve fails", async () => {
   flush();
   await settle();
   fireEvent.click(bar.getByRole("button", { name: "Approve 1" }));
-  expect((await bar.findByRole("alert")).textContent).toContain("worker limit");
+  expect((await bar.findByRole("alert")).textContent).toContain(
+    "Too many workers are running",
+  );
   expect(kinds(send)).not.toContain("approve");
   bar.unmount();
   const panel = render(() => (
@@ -578,7 +580,7 @@ it("drops a group someone else took and reads the list again, keeping the error"
   await settle();
   expect(view.queryByRole("button", { name: "Approve 2" })).toBeNull();
   expect((await view.findByRole("alert")).textContent).toContain(
-    "already claimed",
+    "Someone else is already answering this.",
   );
 });
 
@@ -612,7 +614,9 @@ it("shows a new proposal after a failed claim and keeps the error", async () => 
   fireEvent.click(view.getByRole("button", { name: "Approve 1" }));
   flush();
   await waitFor(() => expect(view.getByText("fresh (Claude)")).toBeTruthy());
-  expect(view.getByRole("alert").textContent).toContain("already claimed");
+  expect(view.getByRole("alert").textContent).toContain(
+    "Someone else is already answering this.",
+  );
   fireEvent.click(view.getByRole("button", { name: "Details" }));
   flush();
   expect(view.getByText("Do fresh")).toBeTruthy();

@@ -1,8 +1,8 @@
-import { errorMessage } from "@/core/errorMessage";
 import { agentSettings, enabledAgentProfiles } from "@/features/agents";
 import { Button } from "@/ui/button";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { errorText } from "./approveGroup";
 import AgentSelect from "./AgentSelect";
 import type { DetectedAgent } from "./WorkerPanel";
 
@@ -51,7 +51,7 @@ export function ApprovalMode(props: {
         await props.onChange(next);
       } catch (e) {
         setOptimistic(previous);
-        setError(errorMessage(e));
+        setError(errorText(e));
       } finally {
         setPending(false);
       }
@@ -131,7 +131,7 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
     try {
       await props.start(selectedId(), command());
     } catch (e) {
-      setError(errorMessage(e));
+      setError(errorText(e));
     } finally {
       setStarting(false);
     }
@@ -143,7 +143,7 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
     try {
       await props.adopt(tabId, pane);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(errorText(e));
     } finally {
       setAdopting(undefined);
     }

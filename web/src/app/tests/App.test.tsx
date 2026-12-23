@@ -935,14 +935,14 @@ it("keeps an approval error readable when waiting is 0 on the desktop", async ()
       setWaiting(0);
       return { runs: [], members: approvalShown };
     }
-    if (action.kind === "reserve") throw new Error("worker limit");
+    if (action.kind === "reserve") throw new Error("conflict");
     return { runs: [] };
   });
   render(() => <App registry={{ explorer: () => null }} />);
   await vi.dynamicImportSettled();
   fireEvent.click(await screen.findByRole("button", { name: "Approve 1" }));
   const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain("worker limit");
+  expect(alert.textContent).toContain("Too many workers are running");
   expect(waiting()).toBe(0);
   expect(screen.getByText("coordinator wants 1 worker")).toBeTruthy();
 });

@@ -960,7 +960,7 @@ it("shows the error when switching on fails and leaves the Space as it is", asyn
   const start = await view.findByRole("button", { name: "Start" });
   fireEvent.click(start);
   expect((await view.findByRole("alert")).textContent).toContain(
-    "stale_context",
+    "This task changed meanwhile.",
   );
   expect(commands.workspaceCommand).toHaveBeenCalledTimes(1);
   expect(commands.workspaceCommand).toHaveBeenCalledWith({
@@ -1092,13 +1092,15 @@ it("keeps an approval error readable when waiting is 0 in /app", async () => {
       });
       return { runs: [], members: [barMember] };
     }
-    if (action.kind === "reserve") throw new Error("worker limit");
+    if (action.kind === "reserve") throw new Error("conflict");
     return { runs: [] };
   };
   const view = await mount();
   await vi.dynamicImportSettled();
   fireEvent.click(await view.findByRole("button", { name: "Approve 1" }));
   const alert = await view.findByRole("alert");
-  expect(alert.textContent).toContain("worker limit");
+  expect(alert.textContent).toContain(
+    "Too many workers are running",
+  );
   expect(view.getByText("coordinator wants 1 worker")).toBeTruthy();
 });

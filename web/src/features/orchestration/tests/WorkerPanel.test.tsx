@@ -309,7 +309,7 @@ it("returns the approval mode to the old value on an error", async () => {
     initial,
     handle: (request) =>
       request.kind === "setApproval"
-        ? Promise.reject(new Error("disk full"))
+        ? Promise.reject(new Error("Cannot save team settings"))
         : request.kind === "list"
           ? initial
           : { runs: [] },
@@ -318,7 +318,9 @@ it("returns the approval mode to the old value on an error", async () => {
     name: "Worker approval",
   }) as HTMLSelectElement;
   fireEvent.change(mode, { target: { value: "always" } });
-  expect((await view.findByRole("alert")).textContent).toContain("disk full");
+  expect((await view.findByRole("alert")).textContent).toContain(
+    "The team settings could not be saved.",
+  );
   expect(mode.value).toBe("ask");
   expect(kinds(send).filter((kind) => kind === "setApproval")).toHaveLength(1);
 });

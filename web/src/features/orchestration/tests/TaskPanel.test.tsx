@@ -1387,7 +1387,7 @@ describe("error words", () => {
       "That did not work. Try again.",
     );
     expect(errorText(new Error("No proposals returned"))).toBe(
-      "No proposals returned",
+      "Those workers no longer wait for an answer. Check the list again.",
     );
   });
 });
