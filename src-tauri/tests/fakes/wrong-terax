@@ -1,0 +1,8 @@
+#!/bin/sh
+# Another program called `terax` first on the login shell's PATH: the installed
+# desktop binary without the CLI verbs, run without a display. It prints the
+# GTK message, exits 1 and leaves a marker file.
+printf '%s\n' "wrong-terax: GdkDisplay not found. This usually means gtk_init hasn't been called yet." >&2
+: > "${HOME:?}/wrong-terax.marker"
+printf '%s\n' "$@" >>"${HOME:?}/wrong-terax.calls"
+exit 1
