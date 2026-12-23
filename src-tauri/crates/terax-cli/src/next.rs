@@ -14,6 +14,7 @@ pub(crate) enum Way {
 
 const KEEP_WAITING: &str = "Call agent_wait now and again with the latest cursor until every worker has reported; do not end your turn before.";
 const STILL_OPEN: &str = "Workers still run or wait for approval.";
+const PASTE: &str = "A worker waits until the person copies its task from the Agents panel and pastes it into that worker's tab: tell them once; you cannot do it for them.";
 const DONE: &str = "A worker reported done: check its result, then call task_complete with its name and revision from agent_list.";
 const QUESTION: &str = "A worker asks something: answer with task_send to its runId, or set its task to needs_you with a note when the person must decide.";
 const FAILED: &str = "A worker reported failed: read why, then call agent_assign with a new brief, or close its task with task_update.";
@@ -67,7 +68,9 @@ pub(crate) fn after_wait(state: &WaitState) -> Option<String> {
             parts.push(text);
         }
     }
-    if look.busy {
+    if look.paste {
+        parts.push(PASTE);
+    } else if look.busy {
         parts.push(STILL_OPEN);
     }
     if look.busy || look.question {
@@ -89,6 +92,7 @@ struct Look {
     done: bool,
     question: bool,
     failed: bool,
+    paste: bool,
     busy: bool,
     idle: bool,
 }
@@ -115,6 +119,11 @@ impl Look {
                 Some("failed") => look.failed |= !answered,
                 Some("reported") if run["reportState"] == "done" => look.done |= !answered,
                 Some("complete" | "done" | "ended" | "stopped") => {}
+                // While Terax types the task itself, nobody has to paste it.
+                Some("waiting_paste") if run["pasteState"] != "typing" => {
+                    look.paste = true;
+                    look.busy = true;
+                }
                 _ => look.busy = true,
             }
         }
@@ -199,7 +208,7 @@ mod tests {
     #[test]
     fn running_work_and_open_proposals_ask_for_another_wait() {
         let waiting = Some(format!("{STILL_OPEN} {KEEP_WAITING}"));
-        for state in ["running", "waiting_paste", "reported"] {
+        for state in ["running", "reported"] {
             assert_eq!(next(json!([run(state, Value::Null)]), json!([task("in_progress")])), waiting);
         }
         let mut proposed = task("planned");
@@ -209,6 +218,17 @@ mod tests {
         for (status, state) in [("reported", "done"), ("failed", "failed")] {
             assert_eq!(next(json!([run(status, json!(state))]), json!([proposed])), waiting);
         }
+    }
+
+    #[test]
+    fn a_task_the_person_must_paste_is_said_once_and_waited_for() {
+        let paste = run("waiting_paste", Value::Null);
+        let text = next(json!([paste, paste, run("running", Value::Null)]), json!([task("in_progress")]));
+        assert_eq!(text, Some(format!("{PASTE} {KEEP_WAITING}")));
+        let mut typing = run("waiting_paste", Value::Null);
+        typing["pasteState"] = json!("typing");
+        let text = next(json!([typing]), json!([task("in_progress")]));
+        assert_eq!(text, Some(format!("{STILL_OPEN} {KEEP_WAITING}")));
     }
 
     #[test]
@@ -261,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_cli_gets_command_names_and_only_objects_get_the_field() {
-        for text in [KEEP_WAITING, DONE, QUESTION, FAILED, IDLE, SENT, ASKED] {
+        for text in [KEEP_WAITING, PASTE, DONE, QUESTION, FAILED, IDLE, SENT, ASKED] {
             let mut tools = json!({"status":"x"});
             add(Way::Tools, &mut tools, Some(text.into()));
             assert_eq!(tools["next"], text);
