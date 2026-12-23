@@ -7,7 +7,7 @@ import type {
 import { FileIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
 import {
-  AiBrowserIcon,
+  BotIcon,
   ChatGptIcon,
   CheckmarkCircle01Icon,
   ClaudeIcon,
@@ -87,7 +87,7 @@ function brand(name: string | null) {
   if (value.includes("opencode")) return CodeIcon;
   if (value.includes("grok")) return Grok02Icon;
   if (/codex|gpt|openai/.test(value)) return ChatGptIcon;
-  return value ? AiBrowserIcon : ComputerTerminal02Icon;
+  return value ? BotIcon : ComputerTerminal02Icon;
 }
 
 export function TabIcon(props: { tab: Tab_Serialize; agents?: TabAgents }) {

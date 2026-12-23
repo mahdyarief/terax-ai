@@ -1,6 +1,6 @@
 import { useTopic } from "@/core/state";
 import { Icon } from "@/ui/Icon";
-import { AiBrowserIcon } from "@hugeicons/core-free-icons";
+import { BotIcon } from "@hugeicons/core-free-icons";
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { WorkerRequest } from "./WorkerPanel";
 
@@ -38,12 +38,7 @@ export default function AgentsButton(props: AgentsButtonProps) {
       title="Agents"
       onClick={() => props.toggle()}
     >
-      <Icon
-        icon={AiBrowserIcon}
-        size={16}
-        strokeWidth={1.75}
-        class="shrink-0"
-      />
+      <Icon icon={BotIcon} size={16} strokeWidth={1.75} class="shrink-0" />
       <span class={props.compact?.() ? "sr-only" : undefined}>Agents</span>
       <Show when={waiting()}>
         <Show keyed when={props.key}>

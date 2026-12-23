@@ -1,6 +1,6 @@
 import { Icon } from "@/ui/Icon";
 import {
-  AiBrowserIcon,
+  BotIcon,
   Flowchart01Icon,
   Settings01Icon,
   Alert02Icon,
@@ -16,7 +16,7 @@ const views = [
   { id: "explorer", label: "Files", icon: FolderTreeIcon },
   { id: "source-control", label: "Git", icon: FolderGitTwoIcon },
   { id: "problems", label: "Problems", icon: Alert02Icon },
-  { id: "agents", label: "Agents", icon: AiBrowserIcon },
+  { id: "agents", label: "Agents", icon: BotIcon },
   { id: "diagrams", label: "Diagrams", icon: Flowchart01Icon },
   { id: "desktop", label: "Desktop", icon: ComputerIcon },
 ] as const;
