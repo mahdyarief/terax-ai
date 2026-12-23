@@ -7,6 +7,7 @@
 use super::super::worker_request::{Member, WORKER_SCOPE};
 use super::delegation::Coordinator;
 use super::*;
+use crate::modules::agent_adapters::Launch;
 use crate::modules::pty::worker::Ended;
 use crate::modules::{agent_command, agent_resume};
 use terax_control_protocol::hook::AgentEvent;
@@ -20,6 +21,13 @@ pub(super) const END_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 pub(super) const STILL_RUNNING: &str = "The old worker's process did not end, so its follow-up was not \
     started. Review the task again to start it as a new conversation.";
 
+const CANNOT: &str = "this agent, or its command in Settings, cannot continue a conversation";
+const NOT_KNOWN: &str = "the old worker's session is not known: its hooks are off, it changed \
+    session, or it was already continued or taken over";
+const BUSY: &str = "the old worker is still busy";
+const OTHER_FOLDER: &str = "the old worker ran in another folder";
+const OPEN_ELSEWHERE: &str = "the session is open in another tab";
+
 /// The agent conversation of one run, known only from the authenticated hook
 /// events of its own terminal. The id is never shown, logged or sent.
 #[derive(Clone, Default)]
@@ -30,11 +38,22 @@ pub(super) struct Talk {
     /// Agents find a session only from the folder it was made in.
     root: String,
     ended: Ended,
+    /// The name its hooks report under, when that is not the agent's id.
+    reports_as: Option<String>,
 }
 
 impl Talk {
     pub(super) fn new(root: &str, ended: Ended) -> Self {
         Self { root: root.into(), ended, ..Self::default() }
+    }
+    /// A custom agent's hooks carry the name of the program it runs.
+    pub(super) fn run_by(mut self, provider: &str, launch: &Launch) -> Self {
+        let name = launch.argv.first().map(|program| agent_resume::hook_name(provider, program));
+        self.reports_as = name.filter(|name| *name != provider).map(str::to_owned);
+        self
+    }
+    pub(super) fn is_from(&self, provider: &str, agent: &str) -> bool {
+        self.reports_as.as_deref().unwrap_or(provider) == agent
     }
     pub(super) fn seen(&mut self, id: &str) {
         self.lost |= !agent_resume::valid_session_id(id)
@@ -109,18 +128,34 @@ impl Past {
         })
     }
 
-    fn session(&self, model: &Workspace, root: &str) -> Option<String> {
-        let id = self.talk.proven()?;
-        (!self.busy && self.talk.root == root && !open_elsewhere(model, id, self.pty))
-            .then(|| id.to_owned())
+    /// The session a follow-up may continue, or why it may not, in words.
+    fn session(&self, model: &Workspace, root: &str) -> Result<&str, &'static str> {
+        let id = self.talk.proven().ok_or(NOT_KNOWN)?;
+        if self.busy {
+            Err(BUSY)
+        } else if self.talk.root != root {
+            Err(OTHER_FOLDER)
+        } else if open_elsewhere(model, id, self.pty) {
+            Err(OPEN_ELSEWHERE)
+        } else {
+            Ok(id)
+        }
     }
 
-    /// Whether a follow-up reviewed now would continue this conversation.
-    pub(super) fn continues(&self, settings: &Settings, model: &Workspace, root: &str) -> bool {
-        self.session(model, root).is_some_and(|id| {
-            agent_command::resolve(settings, &self.provider, WORKER_SCOPE)
-                .is_ok_and(|agent| agent_resume::continue_args(&self.provider, &agent, &id).is_some())
-        })
+    /// Why a follow-up reviewed now would start a new conversation; `None` when
+    /// it would continue this one.
+    pub(super) fn why_new(
+        &self,
+        settings: &Settings,
+        model: &Workspace,
+        root: &str,
+    ) -> Option<&'static str> {
+        let able = agent_command::resolve(settings, &self.provider, WORKER_SCOPE)
+            .is_ok_and(|agent| agent_resume::can_continue(&self.provider, &agent));
+        if !able {
+            return Some(CANNOT);
+        }
+        self.session(model, root).err()
     }
 }
 
@@ -284,7 +319,7 @@ impl Workers {
             && past.coordinator.is_some()
             && past.coordinator == at.coordinator
             && past.provider == member.provider;
-        same.then(|| past.session(at.model, at.root)).flatten()
+        same.then(|| past.session(at.model, at.root).ok().map(str::to_owned)).flatten()
     }
 
     /// The session each member may continue. The first of two follow-ups to one
@@ -337,7 +372,9 @@ impl Workers {
 
     /// Another agent started by the worker does not change its conversation.
     fn session_seen(&mut self, pane: u32, pty: u32, agent: &str, id: &str) {
-        let own = |r: &&mut Live| r.pty == pty && r.pane == pane && r.provider == agent;
+        let own = |r: &&mut Live| {
+            r.pty == pty && r.pane == pane && r.talk.is_from(&r.provider, agent)
+        };
         if let Some(run) = self.live.values_mut().find(own) {
             run.talk.seen(id);
         }
@@ -521,6 +558,138 @@ mod tests {
             let new = look(&other, Some("s-0"));
             assert_eq!(new.continues, [false]);
             assert!(!new.launches[0].argv.iter().any(|a| a == "s-0"));
+        }
+    }
+
+    #[test]
+    fn a_new_conversation_says_why_without_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut workers, mut model, _, [a, _]) = rig();
+        let safe = codex(dir.path(), "");
+        let why = |w: &Workers, m: &Workspace, s: &Settings, root: &str| {
+            w.past(&a).unwrap().why_new(s, m, root)
+        };
+        assert_eq!(why(&workers, &model, &safe, ROOT), None);
+        assert_eq!(why(&workers, &model, &codex(dir.path(), "exec"), ROOT), Some(CANNOT));
+        assert_eq!(why(&workers, &model, &safe, "/moved"), Some(OTHER_FOLDER));
+        workers.live.get_mut(&a).unwrap().report = None;
+        assert_eq!(why(&workers, &model, &safe, ROOT), Some(BUSY));
+        workers.live.get_mut(&a).unwrap().set_report("done", None);
+        let TabKind::Terminal(terminal) = &mut model.spaces_mut()[0].tabs.last_mut().unwrap().kind
+        else {
+            panic!("not a terminal")
+        };
+        let PaneNode::Leaf { pty_id, session, .. } = &mut terminal.tree else { panic!("split") };
+        *pty_id = Some(77);
+        *session = Some(AgentSessionRef { agent: "codex".into(), session_id: "s-0".into() });
+        assert_eq!(why(&workers, &model, &safe, ROOT), Some(OPEN_ELSEWHERE));
+        workers.live.get_mut(&a).unwrap().talk.lose();
+        assert_eq!(why(&workers, &model, &safe, ROOT), Some(NOT_KNOWN));
+        for text in [CANNOT, NOT_KNOWN, BUSY, OTHER_FOLDER, OPEN_ELSEWHERE] {
+            assert!(!text.contains("s-0"));
+        }
+    }
+
+    /// Stand-ins for the programs write down their arguments and what their
+    /// hook sends; the hook then goes through the real CLI, socket and pane
+    /// credential.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_and_agy_get_their_own_session_back_for_a_follow_up() {
+        use crate::modules::control::tests::hook_end_to_end::{environment, invoke, serve};
+        use std::os::unix::fs::PermissionsExt;
+
+        let cases = [
+            ("opencode", "opencode", "opencode", "UserPromptSubmit",
+                json!({"session_id":"ses_one"}), json!({"session_id":"ses_two"}),
+                ["--session", "ses_one", "--prompt"]),
+            ("antigravity", "agy", "antigravity", "PreInvocation",
+                json!({"conversationId":"ses_one"}), json!({"conversationId":"ses_two"}),
+                ["--conversation", "ses_one", "--prompt-interactive"]),
+            // A custom agent is known by its program, here opencode.
+            ("custom-abcd", "opencode", "opencode", "UserPromptSubmit",
+                json!({"session_id":"ses_one"}), json!({"session_id":"ses_two"}),
+                ["--session", "ses_one", "--prompt"]),
+        ];
+        for (id, name, hook, event, payload, other, resume) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join(name);
+            let (seen, sent) = (dir.path().join("argv"), dir.path().join("hook"));
+            let script = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s' '{payload}' > '{}'\n",
+                seen.display(),
+                sent.display()
+            );
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut settings = Settings::default();
+            let command = program.display().to_string();
+            let stored = if id.starts_with("custom-") {
+                json!({"custom":[{"id":id,"label":"Mine","command":command,"enabled":true,
+                    "integration":null,"icon":"agent","brief":{"kind":"flag","flag":"--prompt"},
+                    "modelFlag":null}]})
+            } else {
+                json!({"overrides":{id:{"command":command}}})
+            };
+            let patch = json!({"cliAgents":{"stored":stored}});
+            settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+
+            let (mut workers, model, scope, [a, _]) = rig();
+            let at = place(&model, &scope.space_id);
+            let review_scope =
+                ReviewScope { root: ROOT, session: "s", epoch: 5, coordinator: Some(2), cli: None };
+            let start = |brief: &str, origin: Option<&str>, session: Option<String>| {
+                let member = Member {
+                    provider: id.into(),
+                    tab_name: "worker".into(),
+                    brief: brief.into(),
+                    origin: origin.map(str::to_owned),
+                    ..Member::default()
+                };
+                let mut reviewed =
+                    review(&review_scope, &Default::default(), &settings, &[member], &[session])
+                        .unwrap();
+                let launch = reviewed.launches.remove(0);
+                let status = std::process::Command::new(&launch.argv[0])
+                    .args(&launch.argv[1..])
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                let argv = std::fs::read_to_string(&seen).unwrap();
+                (launch, argv.lines().map(str::to_owned).collect::<Vec<_>>())
+            };
+
+            let (launch, argv) = start("first", None, None);
+            assert_eq!(argv, [resume[2], "first"], "{id}");
+            let run = workers.live.get_mut(&a).unwrap();
+            (run.pane, run.pty, run.provider) = (3, 9, id.into());
+            run.talk = Talk::new(ROOT, Ended::fake(true)).run_by(id, &launch);
+
+            let server = serve();
+            let deliver = |workers: &mut Workers, token: &str, payload: Value| {
+                invoke(&environment(&server, token), hook, event, payload);
+                for event in server.host.events.lock().unwrap().drain(..) {
+                    let session = event.facts.session_id.as_deref().unwrap();
+                    workers.session_seen(event.pane_id, event.pty_id, event.agent.as_str(), session);
+                }
+            };
+            let follow = Member { provider: id.into(), ..next(&a) };
+            let session = |w: &Workers| w.resumes(&at, std::slice::from_ref(&follow)).remove(0);
+            let said: Value = serde_json::from_slice(&std::fs::read(&sent).unwrap()).unwrap();
+            deliver(&mut workers, &"0".repeat(64), said.clone());
+            assert_eq!(session(&workers), None, "{id}: a hook without the pane's credential");
+            assert_eq!(workers.past(&a).unwrap().why_new(&settings, &model, ROOT), Some(NOT_KNOWN));
+            deliver(&mut workers, &server.token, said);
+            assert_eq!(workers.past(&a).unwrap().why_new(&settings, &model, ROOT), None, "{id}");
+
+            let (_, argv) = start("second", Some(&a), session(&workers));
+            assert_eq!(argv, [resume[0], resume[1], resume[2], "second"], "{id}");
+
+            // `/new` in the same terminal: neither session is continued.
+            deliver(&mut workers, &server.token, other);
+            assert_eq!(session(&workers), None, "{id}");
+            let (_, argv) = start("third", Some(&a), session(&workers));
+            assert_eq!(argv, [resume[2], "third"], "{id}");
         }
     }
 

@@ -1610,4 +1610,4 @@ mod reach_contact_tests {
 
 #[cfg(test)]
 #[path = "tests/control.rs"]
-mod tests;
+pub(crate) mod tests;

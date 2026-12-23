@@ -49,7 +49,14 @@ pub(crate) fn after_call(
             "starting" => "The worker is starting.",
             _ => return None,
         };
-        return Some(format!("{first} Propose your other workers, if any. {KEEP_WAITING}"));
+        let fresh = match answer["conversationReason"].as_str() {
+            Some(why) => format!(
+                " It starts a new conversation ({why}), so its brief must say everything the \
+                 worker needs to know."
+            ),
+            None => String::new(),
+        };
+        return Some(format!("{first}{fresh} Propose your other workers, if any. {KEEP_WAITING}"));
     }
     match (op, status) {
         ("task_send" | "task_artifact", "delivered") => Some(SENT.into()),
@@ -253,6 +260,19 @@ mod tests {
         let mut declined = task("planned");
         declined["setBy"] = json!("person");
         assert_eq!(next(json!([]), json!([declined])), None);
+    }
+
+    #[test]
+    fn a_follow_up_that_starts_anew_says_why() {
+        let answer = |extra: Value| {
+            let mut answer = json!({"status":"pending_review","proposalId":"p"});
+            answer.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            call("agent_assign", answer).unwrap()
+        };
+        let fresh = answer(json!({"conversation":"new","conversationReason":"the old worker is still busy"}));
+        assert!(fresh.contains("new conversation (the old worker is still busy)"), "{fresh}");
+        assert!(fresh.ends_with(KEEP_WAITING), "{fresh}");
+        assert!(!answer(json!({"conversation":"continues"})).contains("new conversation"));
     }
 
     #[test]

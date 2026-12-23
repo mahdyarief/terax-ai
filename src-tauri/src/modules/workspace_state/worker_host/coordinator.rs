@@ -334,7 +334,8 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
             by_hand: false,
             reach_tools,
             ended_at: None,
-            talk: continuation::Talk::new(&root_path.to_string_lossy(), ended),
+            talk: continuation::Talk::new(&root_path.to_string_lossy(), ended)
+                .run_by(ctx.provider, &launch),
             paste: launch.manual.then(|| text.clone()),
             paste_state: launch.auto.then_some("typing"),
             allow: None,

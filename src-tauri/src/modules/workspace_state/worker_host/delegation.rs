@@ -278,7 +278,7 @@ impl Coordinator {
         if self.provider.is_none() {
             self.provider = Some(agent.to_owned());
         }
-        if self.provider.as_deref() == Some(agent) {
+        if self.provider.as_deref().is_some_and(|provider| self.talk.is_from(provider, agent)) {
             self.talk.seen(id);
         }
     }
@@ -1547,9 +1547,13 @@ fn dispatch_scoped(
             if result["status"] == "limit_reached" {
                 return Ok(result);
             }
-            let continues = past.continues(&settings, model, root);
+            let why_new = past.why_new(&settings, model, root);
+            let continues = why_new.is_none();
             result["delivery"] = json!("new_run_requires_review");
             result["conversation"] = json!(conversation(continues));
+            if let Some(reason) = why_new {
+                result["conversationReason"] = json!(reason);
+            }
             if fresh {
                 if let Some(id) = result["proposalId"].as_str() {
                     let live_process = live

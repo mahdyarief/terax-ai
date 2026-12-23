@@ -197,7 +197,7 @@ fn descriptor_cleanup_preserves_a_newer_instance() {
     assert!(!path.exists());
 }
 
-mod hook_end_to_end {
+pub(crate) mod hook_end_to_end {
     use super::*;
     use crate::modules::agent_events::test_host::FakeHost;
     use serde_json::json;
@@ -208,14 +208,14 @@ mod hook_end_to_end {
 
     const TOKEN: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
-    struct Server {
+    pub(crate) struct Server {
         state: ControlState,
-        host: Arc<FakeHost>,
+        pub(crate) host: Arc<FakeHost>,
         address: String,
-        token: String,
+        pub(crate) token: String,
     }
 
-    fn serve() -> Server {
+    pub(crate) fn serve() -> Server {
         let state = ControlState::default();
         assert!(state
             .0
@@ -253,7 +253,7 @@ mod hook_end_to_end {
         }
     }
 
-    fn environment(server: &Server, token: &str) -> HookEnvironment {
+    pub(crate) fn environment(server: &Server, token: &str) -> HookEnvironment {
         HookEnvironment {
             pane_id: 3,
             address: server.address.clone(),
@@ -264,7 +264,12 @@ mod hook_end_to_end {
         }
     }
 
-    fn invoke(environment: &HookEnvironment, agent: &str, event: &str, payload: Value) -> String {
+    pub(crate) fn invoke(
+        environment: &HookEnvironment,
+        agent: &str,
+        event: &str,
+        payload: Value,
+    ) -> String {
         let args: Vec<OsString> = vec![agent.into(), event.into()];
         let mut out = Vec::new();
         run(
