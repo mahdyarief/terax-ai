@@ -6,7 +6,10 @@
 //   C  codex hands commands and MCP to a shared daemon (foreign-daemon) unless
 //      argv excludes it with a non-feature `-c` or `--no-daemon`
 // Switches are the env vars REACH_FAKE_A/B/C (or files in $HOME/reach-fake/a,
-// b, c); REACH_FAKE_SCENARIO is "two" (default) or "one". REACH_FAKE_SILENT
+// b, c); REACH_FAKE_SCENARIO is "two" (default), "one" or "tasks" (the task
+// list end to end: tasks, a question answered in its terminal, a done worker
+// completed by the coordinator, a person's cancel seen by the wait, a second
+// worker stopped with its task). REACH_FAKE_SILENT
 // starts without contacting Terax and REACH_FAKE_EXIT exits at once.
 // No token value is ever written to stdout, stderr or the event log.
 
@@ -454,10 +457,237 @@ function checkClaudeAllowed(allowed, names) {
   }
 }
 
+const STOP_TEXT = "Use a semicolon delimiter.";
+
+function pollInbox(session, timeoutMs) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    const step = async () => {
+      const inbox = await session.callTool("task_inbox", {}).catch(() => ({ ok: false }));
+      if (inbox.ok && Array.isArray(inbox.json) && inbox.json.length > 0) return resolve(inbox.json);
+      if (Date.now() > deadline) return resolve(null);
+      setTimeout(step, 500);
+    };
+    void step();
+  });
+}
+
+async function tasksCoordinator(session) {
+  checkToolPolicy(session.tools, [
+    "agent_spawn", "agent_wait", "task_create", "task_update", "task_list", "task_complete",
+  ]);
+  if (NAME === "claude") {
+    checkClaudeAllowed(p.allowedTools, ["agent_spawn", "agent_wait", "task_create", "task_update", "task_list", "task_complete"]);
+  }
+  const tool = async (name, args, timeoutMs = 15_000) => {
+    const response = await session.callTool(name, args, timeoutMs);
+    return response;
+  };
+  const alive = (parse) => {
+    if (!parse.ok) {
+      event("tool-error", { role, tool: "task_create", reason: safe(parse.text).slice(0, 300) });
+      session.close();
+      process.exit(1);
+    }
+  };
+
+  // Step 1 and step 6: two tasks, with tags and a link as plain text; control
+  // and direction characters refused.
+  const first = await tool("task_create", {
+    title: "Fix <b>CSV</b> import",
+    note: "See https://example.test/csv and <b>bold</b>",
+    requestId: "tasks-1",
+  });
+  alive(first);
+  event("created", { role, id: first.json?.task, title: "Fix <b>CSV</b> import" });
+  const second = await tool("task_create", { title: "Add tests.", requestId: "tasks-2" });
+  alive(second);
+  event("created", { role, id: second.json?.task, title: "Add tests." });
+  const t1 = first.json?.task;
+  const t2 = second.json?.task;
+  const refused = [
+    ["task_create", { title: "Bad \u202E title", requestId: "tasks-bad-1" }],
+    ["task_create", { title: "Bad note", note: "note \u200E text", requestId: "tasks-bad-2" }],
+    ["task_update", { task: t1, revision: 1, note: "note \u2066 text" }],
+  ];
+  for (const [name, args] of refused) {
+    const response = await tool(name, args);
+    if (response.ok) event("refused-missed", { role, tool: name });
+    else event("refused", { role, tool: name, reason: safe(response.text).slice(0, 200) });
+  }
+
+  // Give both windows time to show the planned tasks before a proposal.
+  await sleep(3000);
+  // Step 2: propose one worker for task 1.
+  const spawn1 = await tool("agent_spawn", {
+    name: "backend", provider: "claude", title: "Fix CSV import", brief: "Fix the import.",
+    requestId: "tasks-spawn-1", task: t1,
+  });
+  if (!spawn1.ok) {
+    event("tool-error", { role, tool: "agent_spawn", name: "backend", reason: safe(spawn1.text).slice(0, 300) });
+    session.close();
+    process.exit(1);
+  }
+  event("proposed", { role, name: "backend", provider: "claude", status: spawn1.json?.status ?? null });
+
+  let since;
+  let answered = false;
+  let completed = false;
+  let answeredCancel = false;
+  let spawnedSecond = false;
+  let secondTask = null;
+  let ready = false;
+  const agents = new Map();
+  const changedTasks = new Map();
+  for (let round = 0; round < 140; round++) {
+    const args = { seconds: 10 };
+    if (since) args.since = since;
+    const response = await tool("agent_wait", args, 25_000);
+    if (!response.ok) {
+      event("tool-error", { role, tool: "agent_wait", reason: safe(response.text).slice(0, 300) });
+      session.close();
+      process.exit(1);
+    }
+    const data = response.json ?? {};
+    if (data.cursor) since = data.cursor;
+    for (const agent of data.agents ?? []) agents.set(agent.runId ?? agent.name, agent);
+    for (const task of data.tasks ?? []) changedTasks.set(task.id, task);
+    event("wait-return", {
+      role,
+      changed: data.changed ?? null,
+      seen: [...agents.values()].map((a) => ({ name: a.name, status: a.status, report: a.report ?? null })),
+      changedTasks: [...changedTasks.values()].map((t) => ({ id: t.id, status: t.status, revision: t.revision })),
+    });
+    const backend = [...agents.values()].find((a) => a.name === "backend");
+    if (backend && backend.status === "question" && !answered) {
+      event("question-seen", { role, name: "backend", report: backend.report });
+      const sent = await tool("task_send", {
+        id: backend.runId, requestId: "tasks-answer-1", message: STOP_TEXT,
+      });
+      if (sent.ok) {
+        answered = true;
+        event("answered", { role, name: "backend", report: backend.report });
+      } else {
+        event("answer-refused", { role, reason: safe(sent.text).slice(0, 200) });
+      }
+    }
+    if (backend && backend.report === "CSV import fixed." && !completed) {
+      const response2 = await tool("task_complete", { name: "backend", revision: backend.revision });
+      if (response2.ok) {
+        completed = true;
+        event("completed", { role, name: "backend", task: t1 });
+      } else {
+        event("complete-refused", { role, reason: safe(response2.text).slice(0, 200) });
+      }
+    }
+    // Step 4: the person canceled task 2; the wait woke with it; an agent
+    // update on the closed task is refused.
+    if (completed && !answeredCancel && changedTasks.has(t2)) {
+      const canceled = changedTasks.get(t2);
+      if (canceled.status === "canceled") {
+        answeredCancel = true;
+        const attempt = await tool("task_update", { task: t2, revision: canceled.revision, status: "waiting" });
+        event("update-after-cancel", {
+          role, task: t2, ok: attempt.ok, reason: attempt.ok ? null : safe(attempt.text).slice(0, 120),
+        });
+      }
+    }
+    // Step 5: a second worker runs; its task is canceled by the person.
+    if (answeredCancel && !spawnedSecond) {
+      spawnedSecond = true;
+      const third = await tool("task_create", { title: "Build the front end", requestId: "tasks-3" });
+      alive(third);
+      secondTask = third.json?.task;
+      event("created", { role, id: secondTask, title: "Build the front end" });
+      const spawn2 = await tool("agent_spawn", {
+        name: "frontend", provider: "claude", title: "Build the front end", brief: "Build the front end.",
+        requestId: "tasks-spawn-2", task: third.json?.task,
+      });
+      if (!spawn2.ok) {
+        event("tool-error", { role, tool: "agent_spawn", name: "frontend", reason: safe(spawn2.text).slice(0, 300) });
+        session.close();
+        process.exit(1);
+      }
+      event("proposed", { role, name: "frontend", provider: "claude", status: spawn2.json?.status ?? null });
+    }
+    if (spawnedSecond && !ready && [...changedTasks.values()].some((t) => t.title === "Build the front end" && t.status === "canceled")) {
+      ready = true;
+      // Step 7 needs a running task when the service restarts.
+      const fourth = await tool("task_create", { title: "Write the docs", requestId: "tasks-4" });
+      alive(fourth);
+      const updated = await tool("task_update", { task: fourth.json?.task, revision: 1, status: "in_progress" });
+      event("ready-for-restart", { role, task: fourth.json?.task, ok: updated.ok, reason: updated.ok ? null : safe(updated.text).slice(0, 120) });
+      fs.writeFileSync(path.join(LOG_DIR, "ready-for-restart.json"), safe(JSON.stringify({
+        tasks: [t1, t2, secondTask, fourth.json?.task], worker: "backend",
+      })));
+      await sleep(300_000);
+      process.exit(0);
+    }
+    if (ready) break;
+    if (data.changed === true) await sleep(300);
+  }
+  event("error", { role, reason: "tasks scenario did not reach the end" });
+  session.close();
+  process.exit(1);
+}
+
+async function tasksWorker(session) {
+  checkToolPolicy(session.tools, ["task_report", "task_inbox"]);
+  if (NAME === "claude") checkClaudeAllowed(p.allowedTools, ["task_report", "task_inbox"]);
+  const briefHead = reportHead();
+  if (/front end/i.test(briefHead)) {
+    const sent = await session.callTool("task_report", { message: "Building the front end.", state: "progress" });
+    if (!sent.ok) {
+      event("tool-error", { role, tool: "task_report", reason: safe(sent.text).slice(0, 300) });
+      session.close();
+      process.exit(1);
+    }
+    event("reported", { role, task: briefHead, via: "mcp", state: "progress" });
+    fs.writeFileSync(path.join(LOG_DIR, "frontend.pid"), `${process.pid}\n`);
+    // Runs until the person cancels the task and the host stops this terminal.
+    await sleep(300_000);
+    process.exit(0);
+  }
+  const question = await session.callTool("task_report", {
+    message: "Which delimiter should the CSV import use?", state: "question",
+  });
+  if (!question.ok) {
+    event("tool-error", { role, tool: "task_report", reason: safe(question.text).slice(0, 300) });
+    session.close();
+    process.exit(1);
+  }
+  event("reported", { role, task: briefHead, via: "mcp", state: "question" });
+  // The answer arrives in the worker's inbox, the ordinary way.
+  const messages = await pollInbox(session, 120_000);
+  if (!messages) {
+    event("error", { role, reason: "no answer arrived in the inbox" });
+    session.close();
+    process.exit(1);
+  }
+  event("answered", { role, messages: messages.length });
+  await session.callTool("task_report", { message: "Using the answer; importing.", state: "progress" });
+  event("reported", { role, task: briefHead, via: "mcp", state: "progress" });
+  await sleep(900);
+  const done = await session.callTool("task_report", { message: "CSV import fixed.", state: "done" });
+  if (!done.ok) {
+    event("tool-error", { role, tool: "task_report", reason: safe(done.text).slice(0, 300) });
+    session.close();
+    process.exit(1);
+  }
+  event("reported", { role, task: briefHead, via: "mcp", state: "done" });
+  // Stay open so the coordinator can complete the run it just read.
+  await sleep(240_000);
+  process.exit(0);
+}
+
 async function runMcp() {
   const session = await mcpSession(server);
   const toolNames = session.tools.map((tool) => tool.name).sort();
   event("mcp-tools", { role, tools: toolNames });
+  if (scenario() === "tasks") {
+    if (role === "coordinator") await tasksCoordinator(session);
+    else await tasksWorker(session);
+  }
   if (role === "coordinator") {
     checkToolPolicy(session.tools, ["agent_spawn", "agent_wait"]);
     if (NAME === "claude") checkClaudeAllowed(p.allowedTools, ["agent_spawn", "agent_wait"]);
