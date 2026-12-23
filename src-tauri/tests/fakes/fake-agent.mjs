@@ -739,6 +739,43 @@ async function namesCoordinator(session) {
   await sleep(300_000);
 }
 
+// Two workers at a time, one that reports its result and one that does not. The
+// test says when each is stopped by this coordinator or ends by itself.
+async function stoppedCoordinator(session) {
+  const call = async (name, args) => {
+    const response = await session.callTool(name, args, 15_000);
+    if (!response.ok) event("tool-error", { role, tool: name, reason: safe(response.text).slice(0, 300) });
+    return response.json ?? {};
+  };
+  for (const by of ["coordinator", "person", "itself"]) {
+    await gate(`spawn-${by}`, 240_000);
+    for (const kind of ["reported", "silent"]) {
+      const name = `${by}-${kind}`;
+      const spawned = await call("agent_spawn", {
+        name, provider: "codex", title: name, brief: name, requestId: `st-${name}`,
+      });
+      event("proposed", { role, label: name, status: spawned.status ?? null });
+    }
+    if (by !== "coordinator") continue;
+    for (const kind of ["reported", "silent"]) {
+      await gate(`stop-${kind}`, 240_000);
+      const stopped = await call("agent_stop", { name: `${by}-${kind}`, requestId: `st-stop-${kind}` });
+      event("stopped", { role, label: kind, status: stopped.status ?? null });
+    }
+  }
+  await sleep(300_000);
+}
+
+async function stoppedWorker(session) {
+  const name = /(coordinator|person|itself)-(reported|silent)/.exec(reportHead())?.[0];
+  console.log(`Last screen of ${name}`);
+  if (name?.endsWith("reported"))
+    await session.callTool("task_report", { message: `Result of ${name}`, state: "done" });
+  event("ready", { role, label: name });
+  await gate(`exit-${name}`, 300_000);
+  process.exit(0);
+}
+
 async function tasksWorker(session) {
   checkToolPolicy(session.tools, ["task_report", "task_inbox"]);
   if (NAME === "claude") checkClaudeAllowed(p.allowedTools, ["task_report", "task_inbox"]);
@@ -798,6 +835,7 @@ async function runMcp() {
   if (scenario() === "freebuff" && role === "coordinator") await freebuffCoordinator(session);
   if (scenario() === "monitor" && role === "coordinator") await monitorCoordinator(session);
   if (scenario() === "names" && role === "coordinator") await namesCoordinator(session);
+  if (scenario() === "stopped") await (role === "coordinator" ? stoppedCoordinator : stoppedWorker)(session);
   if (scenario() === "tasks") {
     if (role === "coordinator") await tasksCoordinator(session);
     else await tasksWorker(session);
