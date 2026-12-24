@@ -50,6 +50,8 @@ struct Session {
 struct Inner {
     session: Mutex<Option<Session>>,
     last_write: Mutex<Option<Vec<u8>>>,
+    /// Id and root of every Space in the saved file.
+    saved_spaces: Mutex<Vec<(String, String)>>,
     invalidation: watch::Sender<u64>,
 }
 
@@ -59,6 +61,7 @@ impl Default for Inner {
         Self {
             session: Mutex::new(None),
             last_write: Mutex::new(None),
+            saved_spaces: Mutex::default(),
             invalidation,
         }
     }
@@ -841,7 +844,7 @@ impl WorkspaceService {
 
     pub(crate) fn flush(&self) -> Result<(), String> {
         let mut last_write = self.0.last_write.lock().unwrap();
-        let (path, generation, bytes, active_tabs) = {
+        let (path, generation, bytes, active_tabs, spaces) = {
             let slot = self.0.session.lock().unwrap();
             let Some(session) = slot.as_ref() else {
                 return Ok(());
@@ -854,11 +857,19 @@ impl WorkspaceService {
                 session.generation,
                 persistence::save_workspace(&session.model).map_err(|e| e.to_string())?,
                 persistence::active_tab_ids(&session.model),
+                space_roots(&session.model),
             )
         };
         if last_write.as_ref() != Some(&bytes) {
             write_workspace(&path, &bytes)?;
             *last_write = Some(bytes);
+        }
+        // Only now is a deleted Space gone for good, so its files may go too.
+        let before = std::mem::replace(&mut *self.0.saved_spaces.lock().unwrap(), spaces.clone());
+        for (id, root) in before {
+            if !spaces.iter().any(|(kept, _)| *kept == id) {
+                worker_host::remove_space_files(&path, &id, &root);
+            }
         }
         self.with_session(|session| {
             session.saved = generation;
@@ -866,6 +877,14 @@ impl WorkspaceService {
             Ok(())
         })
     }
+}
+
+fn space_roots(model: &Workspace) -> Vec<(String, String)> {
+    model
+        .spaces()
+        .iter()
+        .map(|space| (space.meta.id.clone(), space.meta.root.clone().unwrap_or_default()))
+        .collect()
 }
 
 fn terminal_leaf(
@@ -1224,6 +1243,7 @@ fn boot(app: &AppHandle) -> Result<(), String> {
         .iter()
         .map(|s| s.meta.id.clone())
         .collect::<Vec<_>>();
+    *service.0.saved_spaces.lock().unwrap() = space_roots(&model);
     let session = slot.insert(Session {
         model,
         path,

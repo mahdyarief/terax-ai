@@ -57,6 +57,8 @@ pub struct Meta {
     pub root: String,
     pub expanded: BTreeSet<String>,
     pub preferences: Preferences,
+    /// The root itself holds a `.git`; pages look for the repository again when it appears.
+    pub repository: bool,
 }
 
 pub struct Explorer {
@@ -72,6 +74,7 @@ impl Explorer {
                 root,
                 expanded: BTreeSet::new(),
                 preferences,
+                repository: false,
             },
             nodes: BTreeMap::new(),
             git: BTreeMap::new(),

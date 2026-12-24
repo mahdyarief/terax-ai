@@ -100,6 +100,8 @@ type Props = {
   register?(handle: FileExplorerHandle | undefined): void;
   onError?(error: unknown): void;
   onPickFolder?(): void;
+  /** The shown folder holds a `.git`: at the first look, or since `git init`. */
+  onRepository?(): void;
   /** The Space's folder, shown when `rootPath` below it cannot be opened. */
   spaceRoot?: string | null;
   /** Row 112: I's scoped transfer bridge (browser/SSH). Unset = unavailable. */
@@ -293,6 +295,10 @@ function Explorer(props: ExplorerProps) {
     },
     reportError,
   );
+  const repository = createMemo(() => !!explorer.meta()?.repository);
+  createEffect(repository, (present) => {
+    if (present) props.onRepository?.();
+  });
   const token = useStateStreamToken();
   const placeKey = `${spaceId}|${envKey(workspace)}|${rootPath}`;
   let place = places.get(placeKey);

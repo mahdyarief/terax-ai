@@ -145,6 +145,13 @@ impl Tasks {
         self.finished.insert(space.to_owned(), entries);
     }
 
+    pub(super) fn forget(&mut self, space: &str) {
+        self.finished.remove(space);
+        self.paths.remove(space);
+        self.loaded.remove(space);
+        self.dirty.remove(space);
+    }
+
     pub(super) fn finished(&self, space: &str) -> &[Task] {
         self.finished
             .get(space)
@@ -317,8 +324,9 @@ impl Workers {
                 at: run.started_at,
             })
             .collect();
+        let coordinator_live = self.coordinators.get(space).is_some_and(|c| c.live);
         self.tasklists
-            .ensure(space, path, &finished, &live, clock());
+            .ensure(space, path, &finished, &live, coordinator_live, clock());
         self.prune_finished_reach();
     }
 
@@ -408,6 +416,7 @@ impl TaskLists {
         path: PathBuf,
         finished: &[Task],
         live: &[RunRecord],
+        coordinator_live: bool,
         now: u64,
     ) {
         if self.spaces.get(space).is_some_and(|s| s.path == path) {
@@ -421,7 +430,7 @@ impl TaskLists {
         self.blocked.remove(space);
         let mut dirty = false;
         let live_ids: Vec<String> = live.iter().map(|record| record.run_id.clone()).collect();
-        if task_list::after_restart(&mut list, &live_ids, now) > 0 {
+        if task_list::after_restart(&mut list, &live_ids, coordinator_live, now) > 0 {
             dirty = true;
         }
         let mut records: Vec<RunRecord> = finished
@@ -446,6 +455,11 @@ impl TaskLists {
                 ..Default::default()
             },
         );
+    }
+
+    pub(super) fn forget(&mut self, space: &str) {
+        self.spaces.remove(space);
+        self.blocked.remove(space);
     }
 
     fn space_mut(&mut self, space: &str) -> &mut SpaceTasks {

@@ -2314,6 +2314,8 @@ export type Meta = {
 	root: string,
 	expanded: string[],
 	preferences: Preferences,
+	/**  The root itself holds a `.git`; pages look for the repository again when it appears. */
+	repository: boolean,
 };
 
 export type MoveItem = {

@@ -608,11 +608,18 @@ pub fn remote_device_set_spaces(
 #[tauri::command]
 #[specta::specta]
 pub fn remote_device_update(
+    app: tauri::AppHandle,
     state: tauri::State<'_, WebRemoteState>,
     id: String,
     grant: Grant,
 ) -> Result<(), String> {
-    match state.devices().update_checked(&id, grant) {
+    let all_spaces = app
+        .state::<crate::modules::workspace_state::WorkspaceService>()
+        .remote_inventory()?
+        .into_iter()
+        .map(|space| space.id)
+        .collect();
+    match state.devices().update_checked(&id, grant, &all_spaces) {
         Ok(true) => {
             if !grant.app {
                 if let Some(relay) = state.relay_sessions() {

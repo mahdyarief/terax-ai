@@ -674,3 +674,18 @@ it("shows one reach notice for the coordinator in its state and none while waiti
   expect(unknown.view.queryByText(MISSING_NOTICE)).toBeNull();
   expect(unknown.view.queryByText(TAKEN_OVER_NOTICE)).toBeNull();
 });
+
+it("says that permission is missing only once the host has said so", async () => {
+  let answer: (result: WorkerResult) => void = () => {};
+  const reply = new Promise<WorkerResult>((resolve) => {
+    answer = resolve;
+  });
+  const { view } = await mount({
+    initial: {},
+    handle: (request) => (request.kind === "list" ? reply : undefined),
+  });
+  const refusal = /You need permission to manage this Space/;
+  expect(view.queryByText(refusal)).toBeNull();
+  answer({ runs: [], canStart: false });
+  expect(await view.findByText(refusal)).toBeTruthy();
+});

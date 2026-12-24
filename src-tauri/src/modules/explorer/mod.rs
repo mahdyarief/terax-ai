@@ -61,10 +61,21 @@ struct Session {
     active: bool,
     repo: Option<String>,
     tried_repo: bool,
-    git_marker_present: bool,
 }
 
 impl Session {
+    /// The root's `.git` came or went: discovery starts over. Returns the
+    /// repository whose decorations are no longer wanted.
+    fn note_repository(&mut self, present: bool, delta: &mut Entities) -> Option<String> {
+        if present == self.tree.meta.repository {
+            return None;
+        }
+        self.tree.meta.repository = present;
+        self.tried_repo = false;
+        self.tree.set_git(BTreeMap::new(), delta);
+        self.repo.take()
+    }
+
     fn finish_repo_discovery(&mut self, needed: bool, repo: Option<String>) -> Option<String> {
         if needed {
             self.repo = repo;
@@ -338,6 +349,21 @@ pub(crate) fn update_git(
     }
 }
 
+/// Publishes, then wakes the browsers that show these topics. The registry is
+/// released first: a subscribing browser holds its documents and waits for it.
+fn send(
+    stream: &StateStream,
+    registry: MutexGuard<'_, Registry>,
+    changes: impl IntoIterator<Item = (String, Change)>,
+) {
+    let (topics, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+    stream.publish_batch(topics.iter().map(String::as_str).zip(changes));
+    drop(registry);
+    for topic in &topics {
+        stream.touch_remote_topic(topic);
+    }
+}
+
 impl Root {
     fn new(
         id: String,
@@ -361,7 +387,6 @@ impl Root {
                 active: false,
                 repo: None,
                 tried_repo: false,
-                git_marker_present: false,
             }),
         }
     }
@@ -448,17 +473,10 @@ impl Root {
                 }
                 self.refresh_dirs(app, &mut session, dirs, &mut delta);
             }
-            if session.tree.meta.preferences.git_decorations
-                && (resync || touched.contains(&to_canon(&self.canonical)))
-            {
-                let marker = self.canonical.join(".git").exists();
-                if marker != session.git_marker_present {
-                    session.git_marker_present = marker;
-                    session.tried_repo = false;
-                    if let Some(repo) = session.repo.take() {
-                        super::scm::unsubscribe_decorations(app, &repo, &self.owner);
-                    }
-                    session.tree.set_git(BTreeMap::new(), &mut delta);
+            if resync || touched.contains(&to_canon(&self.canonical)) {
+                let present = self.canonical.join(".git").exists();
+                if let Some(repo) = session.note_repository(present, &mut delta) {
+                    super::scm::unsubscribe_decorations(app, &repo, &self.owner);
                 }
             }
             let mut git = git;
@@ -484,19 +502,17 @@ impl Root {
             return;
         }
         let stream = app.state::<StateStream>();
-        let topic = self.topic();
-        let meta_topic = self.meta_topic();
         let entries = (!delta.upsert.is_empty() || !delta.remove.is_empty())
-            .then_some((topic.as_str(), Change::Entities(delta)));
+            .then(|| (self.topic(), Change::Entities(delta)));
         let meta = meta.then(|| {
             (
-                meta_topic.as_str(),
+                self.meta_topic(),
                 Change::Replace(
                     serde_json::to_value(&session.tree.meta).expect("Explorer meta serializes"),
                 ),
             )
         });
-        stream.publish_batch(entries.into_iter().chain(meta));
+        send(&stream, registry, entries.into_iter().chain(meta));
     }
 
     fn sync_repo(&self, app: &AppHandle, refresh_git: bool) {

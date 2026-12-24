@@ -974,7 +974,18 @@ it.each([
   },
 );
 
-it("a device without manage sees the reason and cannot start", async () => {
+// As `list_off` of the host answers while agents are off, and as it refuses without the right to view.
+it.each([
+  [
+    "answers",
+    async () => ({ runs: [], canManage: false, canStart: false, added: {} }),
+  ],
+  [
+    "refuses",
+    () => Promise.reject(new Error("View permission is missing")),
+  ],
+])("a device without manage sees the reason and cannot start when the host %s", async (_name, list) => {
+  helpers.worker = list;
   publish({
     workspace: {
       activeId: "a",

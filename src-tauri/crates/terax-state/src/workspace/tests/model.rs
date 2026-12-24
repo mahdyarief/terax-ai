@@ -961,3 +961,22 @@ fn warm_editor_follows_its_space_and_cannot_move_a_dirty_buffer_to_another_envir
     );
     assert_eq!(ws.view().open_editors[0].space_id, a);
 }
+
+#[test]
+fn an_id_of_a_deleted_space_never_comes_back_after_a_restart() {
+    let make = |ws: &mut Workspace, now: f64| {
+        let command = WorkspaceCommand::CreateSpace {
+            name: "New".into(),
+            root: None,
+            env: WorkspaceEnv::Local,
+        };
+        ws.apply(command, now).unwrap();
+        ws.active_id().unwrap().to_owned()
+    };
+    // Each start of Terax begins with a fresh counter over the saved Spaces.
+    let deleted = make(&mut Workspace::default(), 1000.0);
+    let mut restarted = Workspace::default();
+    let first = make(&mut restarted, 2000.0);
+    assert_ne!(first, deleted);
+    assert_ne!(make(&mut restarted, 2000.0), first, "two in one millisecond");
+}

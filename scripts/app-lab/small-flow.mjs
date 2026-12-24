@@ -27,7 +27,8 @@ export async function smallFlow(run, check) {
     await run.wait(`${name}: the task of the lost request waits`, 10_000, async () => (await run.status(page, 1)) === "Waiting");
     const note = await run.noteText(page, 1);
     check(`${name}: the task says that the request expired`, note === "Approval request expired", note);
-    check(`${name}: the real question still asks`, (await run.status(page, 2)) === "Needs you");
+    const question = await run.noteText(page, 2);
+    check(`${name}: the question waits too, with its text`, (await run.status(page, 2)) === "Waiting" && question === "Needs an answer 2", question);
   }
   await run.shot("small-2-expired");
 
