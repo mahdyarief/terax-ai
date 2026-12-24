@@ -4,6 +4,7 @@ import type {
   ShortcutId,
   SpaceMeta_Serialize,
   Tab_Serialize,
+  TabGroup_Serialize as TabGroup,
   WorkspaceEnv,
 } from "@/core/commands";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
@@ -12,6 +13,7 @@ import {
   type TabPointerGesture,
   tabDragStarted,
 } from "@/features/tabs/tabPointerGesture";
+import { FolderIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
 import { defaultShellPath } from "@/features/terminal/lib/shells";
 import { type MenuAction, MenuActions } from "@/ui/menu-items";
@@ -32,6 +34,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import {
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   For,
@@ -41,11 +44,25 @@ import {
 } from "solid-js";
 import { InlineRename } from "../../ui/InlineRename";
 import {
+  createMainTabNames,
+  isPrivate,
+  type MainTab,
+  mainTabAgent,
+  mainTabs,
+} from "./groupStrip";
+import {
   ALL_LANGUAGES,
   EXPOSED_LANGUAGES,
   resolveDisplayName,
 } from "./languageCatalog";
-import { type TabAgents, TabIcon, tabLabel } from "./tabPresentation";
+import {
+  AgentGlyph,
+  type TabAgents,
+  TabDot,
+  TabIcon,
+  tabLabel,
+  tabsMark,
+} from "./tabPresentation";
 import { tabWheelPixels } from "./tabWheel";
 import { workspaceAction } from "./workspaceAction";
 
@@ -56,8 +73,18 @@ type Popup = {
   actions: () => readonly MenuAction[];
 };
 
+/**
+ * One strip in two roles. With `groups` it is the top strip, an entry per main
+ * tab; without, it is the row of sub tabs of one card.
+ */
 export function TabBar(props: {
+  /** The sub tabs of the card; with `groups`, every tab of the Space. */
   tabs: readonly Tab_Serialize[];
+  /** `groupStrip(view)`: draws main tabs. */
+  groups?: readonly TabGroup[];
+  /** The + of the top strip: a new main tab. */
+  onNewGroup?: () => void;
+  /** The tab in front. The top strip finds its main tab by itself. */
   activeId: number | null;
   spaceId: string | null;
   spaces: readonly SpaceMeta_Serialize[];
@@ -67,7 +94,7 @@ export function TabBar(props: {
   /** Remote mode: create a terminal through POST /api/tabs. */
   onNewTab?: (mode: "terminal" | "blocks" | "private") => void;
   onFocusTab?: (tabId: number) => void;
-  /** Set when the Space shows cards: this strip then holds the tabs of one. */
+  /** For the row of a card: what reaches outside it. */
   cards?: {
     many: boolean;
     /** Tabs of the whole Space: the last one stays. */
@@ -105,6 +132,26 @@ export function TabBar(props: {
 }) {
   const remote = isRemoteWorkspace();
   const menuId = createUniqueId();
+  const mains = createMemo(
+    () => props.groups && mainTabs(props.groups, props.tabs),
+  );
+  const names = createMainTabNames(
+    mains,
+    () => props.spaces.find(({ id }) => id === props.spaceId)?.env,
+  );
+  const tabs = createMemo(
+    () => mains()?.map((main) => main.tabs[0]) ?? props.tabs,
+  );
+  const mainOf = (id: number) => mains()?.find((main) => main.id === id);
+  const activeId = createMemo(() =>
+    props.groups
+      ? (mains()?.find((main) =>
+          main.tabs.some((tab) => tab.id === props.activeId),
+        )?.id ?? null)
+      : props.activeId,
+  );
+  const labelOf = (tab: Tab_Serialize) => names().get(tab.id) ?? tabLabel(tab);
+  const addLabel = () => (props.groups ? "New main tab" : "New tab");
   let newTabButton!: HTMLButtonElement;
   let scroll!: HTMLDivElement;
   let list!: HTMLDivElement;
@@ -142,7 +189,7 @@ export function TabBar(props: {
   }
 
   createEffect(
-    () => ({ active: props.activeId, ids: props.tabs.map((tab) => tab.id) }),
+    () => ({ active: activeId(), ids: tabs().map((tab) => tab.id) }),
     ({ ids }) => {
       measure();
       if (!initialTabsPlaced && ids.length > 0) {
@@ -152,7 +199,7 @@ export function TabBar(props: {
     },
   );
   createEffect(
-    () => props.activeId,
+    activeId,
     (id) => {
       scroll
         .querySelector<HTMLElement>(`[data-tab-id="${id}"]`)
@@ -199,7 +246,7 @@ export function TabBar(props: {
     };
   });
   createEffect(
-    () => ({ tabs: props.tabs, editingId: editing() }),
+    () => ({ tabs: tabs(), editingId: editing() }),
     ({ tabs, editingId }) => {
       const current = drag;
       if (
@@ -214,7 +261,8 @@ export function TabBar(props: {
     if (drag) endDrag(drag.pointerId);
   });
 
-  function activate(tabId: number) {
+  function activate(id: number) {
+    const tabId = mainOf(id)?.activeTabId ?? id;
     if (props.onSelectTab) {
       props.onSelectTab(tabId);
       return;
@@ -313,23 +361,24 @@ export function TabBar(props: {
       activate(commit.tabId);
       return;
     }
-    const index = props.tabs.findIndex((tab) => tab.id === commit.tabId);
+    const index = tabs().findIndex((tab) => tab.id === commit.tabId);
     if (index < 0 || gap === index || gap === index + 1) return;
-    if (props.cards?.many) {
-      const next = props.tabs[gap];
-      const target = next ?? props.tabs[gap - 1];
+    // The gap of `reorderTabByGap` counts all tabs of the Space, not this row's.
+    if (props.cards) {
+      const next = tabs()[gap];
+      const target = next ?? tabs()[gap - 1];
       if (target)
         props.cards.place(commit.tabId, target.id, next ? "before" : "after");
     } else
       void workspaceAction({
-        kind: "reorderTabByGap",
+        kind: props.groups ? "reorderWorkspaceByGap" : "reorderTabByGap",
         tabId: commit.tabId,
         gap,
       });
   }
   function focusRelative(event: KeyboardEvent, id: number) {
-    const index = props.tabs.findIndex((tab) => tab.id === id);
-    const size = props.tabs.length;
+    const index = tabs().findIndex((tab) => tab.id === id);
+    const size = tabs().length;
     const next =
       event.key === "Home"
         ? 0
@@ -342,7 +391,7 @@ export function TabBar(props: {
               : null;
     if (next === null) return;
     event.preventDefault();
-    const target = props.tabs[(next + size) % size];
+    const target = tabs()[(next + size) % size];
     if (target) {
       activate(target.id);
       list
@@ -408,9 +457,36 @@ export function TabBar(props: {
       itemClass: "terax-new-tab-item",
     });
   }
-  const total = () => props.cards?.total ?? props.tabs.length;
+  const total = () => props.cards?.total ?? tabs().length;
+  // As the state: only these may leave a Space without tabs.
+  const leavesEmpty = (tab: Tab_Serialize) =>
+    tab.kind === "git-history" || tab.kind === "review";
+  const canClose = (tab: Tab_Serialize) =>
+    (mainOf(tab.id)?.tabs.length ?? 1) === 1 &&
+    (total() > 1 || leavesEmpty(tab));
+  function mainActions(main: MainTab): MenuAction[] {
+    const closeAll: MenuAction = {
+      label: "Close all",
+      icon: CancelCircleIcon,
+      disabled: tabs().length < 2 && !main.tabs.every(leavesEmpty),
+      select: () => props.onClose({ kind: "group", tabId: main.id }),
+    };
+    return main.tabs[0].kind === "terminal" && !mainTabAgent(main)
+      ? [
+          {
+            label: "Rename",
+            icon: PencilEdit02Icon,
+            select: () => setEditing(main.id),
+          },
+          { label: "Close actions", kind: "separator" },
+          closeAll,
+        ]
+      : [closeAll];
+  }
   function actionsFor(tab: Tab_Serialize): MenuAction[] {
-    const index = props.tabs.findIndex((entry) => entry.id === tab.id);
+    const main = mainOf(tab.id);
+    if (main) return mainActions(main);
+    const index = tabs().findIndex((entry) => entry.id === tab.id);
     const actions: MenuAction[] = [];
     if (tab.kind === "terminal") {
       actions.push({
@@ -418,16 +494,15 @@ export function TabBar(props: {
         icon: PencilEdit02Icon,
         select: () => setEditing(tab.id),
       });
-      if (total() > 1)
-        actions.push(
-          { label: "Close actions", kind: "separator" },
-          {
-            label: "Close",
-            icon: Cancel01Icon,
-            select: () => closeTab(tab.id),
-          },
-        );
+      if (canClose(tab))
+        actions.push({ label: "Close actions", kind: "separator" });
     }
+    if (canClose(tab))
+      actions.push({
+        label: "Close",
+        icon: Cancel01Icon,
+        select: () => closeTab(tab.id),
+      });
     const cards = props.cards;
     if (cards) {
       actions.push(
@@ -456,13 +531,13 @@ export function TabBar(props: {
       {
         label: "Close tabs to the right",
         icon: ArrowRight01Icon,
-        disabled: index >= props.tabs.length - 1,
+        disabled: index >= tabs().length - 1,
         select: () => props.onClose({ kind: "tabsToRight", anchorId: tab.id }),
       },
       {
         label: "Close other tabs",
         icon: CancelCircleIcon,
-        disabled: props.tabs.length <= 1,
+        disabled: tabs().length <= 1,
         select: () => props.onClose({ kind: "otherTabs", anchorId: tab.id }),
       },
     );
@@ -594,7 +669,7 @@ export function TabBar(props: {
   const showGap = (gap: number) => {
     const target = drop();
     if (target?.gap !== gap) return false;
-    const index = props.tabs.findIndex((tab) => tab.id === target.id);
+    const index = tabs().findIndex((tab) => tab.id === target.id);
     return gap !== index && gap !== index + 1;
   };
 
@@ -608,13 +683,18 @@ export function TabBar(props: {
         <div
           ref={list}
           role="tablist"
-          aria-label="Workspace tabs"
+          aria-label={props.groups ? "Main tabs" : "Workspace tabs"}
           class="relative inline-flex h-7 w-max items-center gap-0.5 p-0"
         >
           <span
             aria-hidden="true"
             data-tab-pill=""
-            class="pointer-events-none absolute left-0 top-1/2 h-7 rounded-none border-t-2 border-koma-accent bg-koma-active"
+            class={[
+              "pointer-events-none absolute left-0 top-1/2 h-7 bg-koma-active",
+              props.groups
+                ? "rounded-md"
+                : "rounded-none border-t-2 border-koma-accent",
+            ]}
             style={
               pill()
                 ? {
@@ -629,23 +709,23 @@ export function TabBar(props: {
                 : { opacity: 0 }
             }
           />
-          <For each={props.tabs} keyed={(tab) => tab.id}>
+          <For each={tabs()} keyed={(tab) => tab.id}>
             {(tab, index) => {
-              const active = () => tab().id === props.activeId;
-              const canClose = () =>
-                total() > 1 ||
-                tab().kind === "git-history" ||
-                tab().kind === "review";
+              const active = () => tab().id === activeId();
+              const main = () => mainOf(tab().id);
               const preview = () => {
                 const item = tab();
                 return (
+                  !main() &&
                   (item.kind === "editor" || item.kind === "git-diff") &&
                   item.preview
                 );
               };
               const dirty = () => {
                 const item = tab();
-                return item.kind === "editor" && item.dirty;
+                return (main()?.tabs ?? [item]).some(
+                  (each) => each.kind === "editor" && each.dirty,
+                );
               };
               return (
                 <>
@@ -669,7 +749,7 @@ export function TabBar(props: {
                       when={editing() === tab().id}
                       fallback={
                         <>
-                          <Show when={tab().kind === "editor"}>
+                          <Show when={!main() && tab().kind === "editor"}>
                             <button
                               type="button"
                               aria-label="Editor language"
@@ -716,7 +796,7 @@ export function TabBar(props: {
                             aria-selected={active() ? "true" : "false"}
                             tabindex={
                               active() ||
-                              (props.activeId === null && index() === 0)
+                              (activeId() === null && index() === 0)
                                 ? 0
                                 : -1
                             }
@@ -742,7 +822,7 @@ export function TabBar(props: {
                                 { capture: true, once: true },
                               );
                               // Some webviews never send auxclick for a middle press.
-                              if (canClose()) closeTab(tab().id);
+                              if (canClose(tab())) closeTab(tab().id);
                             }}
                             onClick={(event) => {
                               if (event.detail === 0) activate(tab().id);
@@ -784,17 +864,30 @@ export function TabBar(props: {
                               "flex h-full min-w-0 items-center gap-1.5 rounded-none py-1 font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-koma-accent/60",
                               props.compact
                                 ? "max-w-48 px-1.5"
-                                : canClose()
+                                : canClose(tab())
                                   ? "max-w-80 ps-2 pe-1"
                                   : "max-w-80 px-2",
-                              tab().kind === "editor" && "ps-1.5",
+                              !main() && tab().kind === "editor" && "ps-1.5",
                             ]}
                           >
-                            <Show when={tab().kind !== "editor"}>
-                              <TabIcon tab={tab()} agents={props.agents} />
+                            <Show
+                              when={main()}
+                              fallback={
+                                <Show when={tab().kind !== "editor"}>
+                                  <TabIcon tab={tab()} agents={props.agents} />
+                                </Show>
+                              }
+                            >
+                              {(item) => (
+                                <MainTabIcon
+                                  main={item()}
+                                  name={labelOf(tab())}
+                                  agents={props.agents}
+                                />
+                              )}
                             </Show>
                             <span class={["truncate", preview() && "italic"]}>
-                              {tabLabel(tab())}
+                              {labelOf(tab())}
                             </span>
                             <Show when={dirty()}>
                               <span
@@ -804,12 +897,12 @@ export function TabBar(props: {
                               />
                             </Show>
                           </button>
-                          <Show when={canClose()}>
+                          <Show when={canClose(tab())}>
                             <button
                               type="button"
                               tabindex={-1}
                               aria-label="Close tab"
-                              class="mr-1 rounded-md p-0.5 opacity-0 transition-opacity hover:bg-koma-hover hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60"
+                              class="mr-1 rounded-md p-0.5 opacity-0 transition-opacity hover:bg-koma-hover hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60 pointer-coarse:p-1.5 pointer-coarse:opacity-60"
                               onClick={() => closeTab(tab().id)}
                             >
                               <Icon
@@ -825,7 +918,7 @@ export function TabBar(props: {
                       <div class="flex h-7 items-center gap-1.5 rounded-none bg-koma-active px-2 text-koma-fg">
                         <TabIcon tab={tab()} agents={props.agents} />
                         <InlineRename
-                          initial={tabLabel(tab())}
+                          initial={labelOf(tab())}
                           label="Rename tab"
                           class="w-28"
                           onCommit={(title) => {
@@ -845,7 +938,7 @@ export function TabBar(props: {
               );
             }}
           </For>
-          <Show when={showGap(props.tabs.length)}>
+          <Show when={showGap(tabs().length)}>
             <DropIndicator />
           </Show>
         </div>
@@ -854,15 +947,26 @@ export function TabBar(props: {
           <button
             type="button"
             ref={newTabButton}
-            title="New tab"
-            aria-label="New tab"
-            aria-haspopup="menu"
-            disabled={props.spaceId === null}
-            class="flex size-6 shrink-0 items-center justify-center rounded-md text-koma-dim transition-colors hover:bg-koma-hover hover:text-koma-fg"
-            aria-expanded={newTabMenuOpen() ? "true" : "false"}
+            title={addLabel()}
+            aria-label={addLabel()}
+            aria-haspopup={props.groups ? undefined : "menu"}
+            disabled={
+              props.spaceId === null || (!!props.groups && !props.onNewGroup)
+            }
+            class={[
+              "relative flex size-6 shrink-0 items-center justify-center text-koma-dim transition-colors hover:bg-koma-hover hover:text-koma-fg pointer-coarse:w-9",
+              props.groups ? "rounded-full bg-koma-hover" : "rounded-md",
+            ]}
+            aria-expanded={
+              props.groups ? undefined : newTabMenuOpen() ? "true" : "false"
+            }
             aria-controls={newTabMenuOpen() ? menuId : undefined}
-            onClick={(event) => openNewTabMenu(event.currentTarget)}
+            onClick={(event) => {
+              if (!props.groups) openNewTabMenu(event.currentTarget);
+              else props.onNewGroup?.();
+            }}
             onKeyDown={(event) => {
+              if (props.groups) return;
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 openNewTabMenu(event.currentTarget, "first");
@@ -904,5 +1008,32 @@ function DropIndicator() {
       aria-hidden="true"
       class="pointer-events-none z-10 h-5 w-0.5 shrink-0 rounded-full bg-koma-accent"
     />
+  );
+}
+
+function MainTabIcon(props: {
+  main: MainTab;
+  name: string;
+  agents?: TabAgents;
+}) {
+  const tab = () => props.main.tabs[0];
+  const mark = () => tabsMark(props.agents, props.main.tabs);
+  return (
+    <span class="relative inline-flex shrink-0">
+      <Show
+        when={mainTabAgent(props.main)}
+        fallback={
+          <Show
+            when={isPrivate(tab())}
+            fallback={<FolderIcon name={props.name} width={16} height={16} />}
+          >
+            <TabIcon tab={tab()} />
+          </Show>
+        }
+      >
+        {(agent) => <AgentGlyph agent={agent()} size={14} />}
+      </Show>
+      <Show when={mark()}>{(state) => <TabDot mark={state()} />}</Show>
+    </span>
   );
 }
