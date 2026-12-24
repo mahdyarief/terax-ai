@@ -385,7 +385,7 @@ export type Activity = "idle" | "finished" | "working" | "attention";
 
 export type Agent = Agent_Serialize | Agent_Deserialize;
 
-export type AgentAcknowledgement = { kind: "activity"; ptyIds: number[] } | { kind: "read-history" } | { kind: "clear-history" } | { kind: "dismiss"; id: string } | { kind: "mute"; tabId: number; leafId: number; muted: boolean } | { kind: "skip" } | { kind: "undo"; token: string };
+export type AgentAcknowledgement = { kind: "activity"; ptyIds: number[] } | { kind: "read-history" } | { kind: "clear-history" } | { kind: "dismiss"; id: string } | { kind: "mute"; tabId: number; leafId: number; muted: boolean } | { kind: "mute-agent"; agent: string; muted: boolean } | { kind: "skip" } | { kind: "undo"; token: string };
 
 /**  How an agent is given its first task. */
 export type AgentBrief = AgentBrief_Serialize | AgentBrief_Deserialize;
@@ -609,6 +609,7 @@ export type AgentsSummary_Deserialize = {
 	attentionQueue: number[],
 	nextWaiting?: number | null,
 	awaySince?: number | null,
+	mutedAgents: string[],
 	history: AgentNotification_Deserialize[],
 };
 
@@ -620,6 +621,7 @@ export type AgentsSummary_Serialize = {
 	attentionQueue: number[],
 	nextWaiting: number | null,
 	awaySince: number | null,
+	mutedAgents: string[],
 	history: AgentNotification_Serialize[],
 };
 

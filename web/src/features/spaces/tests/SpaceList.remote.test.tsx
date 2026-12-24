@@ -534,3 +534,36 @@ it("remote: a Space shown elsewhere keeps its text, a lost one just goes", async
   expect(row("c")).toBeNull();
   expect([...host.held].sort()).toEqual(["space:a", "space:b"]);
 });
+
+it("remote: Open folder as space names it after the folder, with a number for a second one", async () => {
+  publishRemote();
+  const [spaces, setSpaces] = createSignal(sample);
+  const view = () => (
+    <SpaceSwitcher
+      open
+      onOpenChange={vi.fn()}
+      spaces={spaces()}
+      activeId="a"
+      onClose={vi.fn()}
+      root="/work"
+    />
+  );
+  render(view);
+  flush();
+  const pick = async (name: string) => {
+    const dialog = within(await screen.findByRole("dialog", { name: "Spaces" }));
+    fireEvent.click(dialog.getByRole("button", { name: /Open folder as space/ }));
+    await vi.waitFor(() =>
+      expect(commands.workspaceCommand).toHaveBeenLastCalledWith({
+        kind: "createSpace",
+        name,
+        root: "/picked",
+        env: { kind: "local" },
+      }),
+    );
+  };
+  await pick("picked");
+  setSpaces([...sample, space("c", "picked")]);
+  flush();
+  await pick("picked 2");
+});

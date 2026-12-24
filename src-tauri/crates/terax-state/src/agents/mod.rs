@@ -2,7 +2,7 @@ pub mod managed;
 pub mod policy;
 pub mod reducer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use managed::{ManagedAgent, ManagedPhase, ManagedRegistration, ManagedReview};
 use policy::{AgentNotification, NotificationIntent, NotificationKind, NotificationState};
@@ -87,6 +87,7 @@ pub struct AgentsSummary<'a> {
     pub attention_queue: Vec<u32>,
     pub next_waiting: Option<u32>,
     pub away_since: Option<u64>,
+    pub muted_agents: &'a BTreeSet<String>,
     pub history: Vec<&'a AgentNotification>,
 }
 
@@ -460,9 +461,10 @@ impl WindowAgents {
                     let Some(terminal) = self.terminals.get(&agent.pty_id) else {
                         return false;
                     };
-                    !terminal
-                        .leaf_id
-                        .is_some_and(|leaf| notifications.is_muted(terminal.tab_id, leaf))
+                    !notifications.muted_agents().contains(&agent.agent)
+                        && !terminal
+                            .leaf_id
+                            .is_some_and(|leaf| notifications.is_muted(terminal.tab_id, leaf))
                 })
                 .count()
                 + history
@@ -472,6 +474,7 @@ impl WindowAgents {
             attention_queue: ranked.into_iter().map(|a| a.pty_id).collect(),
             next_waiting,
             away_since,
+            muted_agents: notifications.muted_agents(),
             history,
         }
     }

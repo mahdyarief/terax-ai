@@ -169,6 +169,7 @@ pub struct NotificationState {
     undo: VecDeque<Skipped>,
     history: VecDeque<AgentNotification>,
     muted_panes: BTreeMap<u32, BTreeMap<u32, u64>>,
+    muted_agents: BTreeSet<String>,
     /// Leaf to durable pane id: tab and leaf numbers are new after each start.
     panes: BTreeMap<u32, String>,
     sequence: u64,
@@ -243,7 +244,11 @@ impl NotificationState {
 
     /// Lines that came before the saved ones were read are newer than those.
     pub fn adopt(&mut self, early: Self) {
+        self.muted_agents.extend(early.muted_agents);
         for mut line in early.history.into_iter().rev() {
+            if self.muted_agents.contains(&line.target.agent) {
+                continue;
+            }
             self.sequence += 1;
             line.id = format!("n{}", self.sequence);
             self.history.push_front(line);
@@ -258,7 +263,10 @@ impl NotificationState {
         settings: NotificationSettings,
         now: u64,
     ) -> Option<NotificationEffect> {
-        if !settings.enabled || !self.admit(&intent.target, now) {
+        if !settings.enabled
+            || self.muted_agents.contains(&intent.target.agent)
+            || !self.admit(&intent.target, now)
+        {
             return None;
         }
         self.prune(now);
@@ -343,6 +351,19 @@ impl NotificationState {
     pub fn is_muted(&self, tab: Option<u32>, leaf: u32) -> bool {
         tab.and_then(|tab| self.muted_panes.get(&tab))
             .is_some_and(|leaves| leaves.contains_key(&leaf))
+    }
+
+    pub fn muted_agents(&self) -> &BTreeSet<String> {
+        &self.muted_agents
+    }
+
+    /// New events of a muted agent make no line; the lines it already has stay.
+    pub fn mute_agent(&mut self, agent: &str, muted: bool) -> bool {
+        if muted {
+            self.muted_agents.insert(agent.to_owned())
+        } else {
+            self.muted_agents.remove(agent)
+        }
     }
 
     pub fn mark_read(&mut self, allows: impl Fn(&AgentNotification) -> bool) -> bool {

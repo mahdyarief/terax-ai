@@ -1855,7 +1855,17 @@ fn execute_inner(
                 .clone();
             let meta = &meta;
             let (session, permissions) = caller.context(app, meta)?;
-            check_enabled(meta, req.activation_epoch)?;
+            let on = check_enabled(meta, req.activation_epoch);
+            if matches!(req.action, Action::List) && on == Err("orchestration_disabled".into()) {
+                let manage = match caller {
+                    Caller::Desktop(_) => true,
+                    Caller::Browser(scope) => {
+                        browser_manage(&app.state::<WebRemoteState>().devices(), scope, &req.space_id)
+                    }
+                };
+                return Ok(coordinator::list_off(&agent_settings(app), manage, permissions));
+            }
+            on?;
             let cli = app
                 .try_state::<crate::modules::control::ControlState>()
                 .and_then(|state| state.cli_path());

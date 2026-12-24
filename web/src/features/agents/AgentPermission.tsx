@@ -6,7 +6,17 @@ import {
 import { Button } from "@/ui/button";
 import { createSignal, For, Show } from "solid-js";
 
+// A topic update can put the next request in the place of an answered one,
+// so what was answered belongs to the request, not to the row.
 export function AgentPermission(props: { permission: PendingPermission }) {
+  return (
+    <Show keyed when={props.permission.requestId ?? "in-terminal"}>
+      {(_request: string) => <Request permission={props.permission} />}
+    </Show>
+  );
+}
+
+function Request(props: { permission: PendingPermission }) {
   const [submitted, setSubmitted] = createSignal(false);
   const [error, setError] = createSignal("");
   let responding = false;

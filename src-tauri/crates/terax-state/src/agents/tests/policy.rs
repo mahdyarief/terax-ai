@@ -383,3 +383,39 @@ fn a_restart_that_renumbers_panes_never_gives_a_line_or_a_mute_to_another_pane()
     assert_eq!(after.history()[0].id, "n4");
     assert_eq!(after.history().len(), 4);
 }
+
+#[test]
+fn a_muted_agent_adds_no_line_until_it_is_unmuted_and_stays_muted_after_a_reload() {
+    // A file from before this key.
+    let mut state: NotificationState = serde_json::from_str("{}").unwrap();
+    route(&mut state, attention(11), UNFOCUSED, 1).unwrap();
+    assert!(state.mute_agent("codex", true));
+    assert!(!state.mute_agent("codex", true));
+    assert_eq!(state.history().len(), 1, "a line already there stays");
+    for kind in [
+        NotificationKind::Attention,
+        NotificationKind::Finished,
+        NotificationKind::Error,
+    ] {
+        assert!(route(&mut state, event(kind, 12), UNFOCUSED, 5_000).is_none());
+    }
+    let other =
+        NotificationIntent::terminal("claude", NotificationKind::Finished, Some(7), 13, None);
+    route(&mut state, other, UNFOCUSED, 5_000).unwrap();
+    assert_eq!(state.history().len(), 2);
+
+    let mut after: NotificationState =
+        serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+    after.restore(5_001, &Default::default());
+    assert!(route(&mut after, attention(12), UNFOCUSED, 5_001).is_none());
+    // A line that came before the saved choice was read is left out too.
+    let mut early = NotificationState::default();
+    route(&mut early, attention(12), UNFOCUSED, 5_002).unwrap();
+    after.adopt(early);
+    assert_eq!(after.history().len(), 2);
+
+    assert!(after.mute_agent("codex", false));
+    let line = route(&mut after, attention(12), UNFOCUSED, 5_003).unwrap();
+    assert_eq!(line.delivery, NotificationDelivery::Native);
+    assert_eq!(after.history().len(), 3);
+}

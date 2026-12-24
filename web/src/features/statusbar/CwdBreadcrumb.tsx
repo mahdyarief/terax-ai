@@ -49,17 +49,21 @@ export function CwdBreadcrumb(props: {
     <Show
       when={directory()}
       fallback={
-        <span class="text-xs text-muted-foreground/70">no directory</span>
+        <span class="truncate text-xs text-muted-foreground/70">no directory</span>
       }
     >
       <Breadcrumb>
-        <BreadcrumbList class="gap-1 text-[11px] sm:gap-1.5">
+        <BreadcrumbList class="flex-nowrap gap-1 text-[11px] sm:gap-1.5">
           <Show when={parents()[0]}>
             {(first) => (
-              <BreadcrumbSegment segment={first()} onCd={props.onCd} />
+              <BreadcrumbSegment
+                segment={first()}
+                onCd={props.onCd}
+                class="max-md:hidden"
+              />
             )}
           </Show>
-          <Show when={middle().length}>
+          <Show when={parents().length}>
             <BreadcrumbItem class="md:hidden">
               <DropdownMenu
                 label="Hidden folders"
@@ -87,7 +91,7 @@ export function CwdBreadcrumb(props: {
                 )}
               >
                 {() => (
-                  <For each={middle()}>
+                  <For each={parents()}>
                     {(segment) => (
                       <MenuItem onSelect={() => props.onCd(segment.fullPath)}>
                         <Icon
@@ -104,7 +108,6 @@ export function CwdBreadcrumb(props: {
                 )}
               </DropdownMenu>
             </BreadcrumbItem>
-            <BreadcrumbSeparator class="md:hidden [&>svg]:size-3" />
           </Show>
           <For each={middle()}>
             {(segment) => (
@@ -115,7 +118,7 @@ export function CwdBreadcrumb(props: {
               />
             )}
           </For>
-          <BreadcrumbItem>
+          <BreadcrumbItem class="min-w-0">
             <Show
               when={file()}
               fallback={
@@ -128,7 +131,7 @@ export function CwdBreadcrumb(props: {
               }
             >
               {(activeFile) => (
-                <BreadcrumbPage class="text-foreground">
+                <BreadcrumbPage class="truncate text-foreground">
                   {activeFile().name}
                 </BreadcrumbPage>
               )}
@@ -146,7 +149,9 @@ function SegmentLabel(props: { segment: Segment }) {
       <Show when={props.segment.isHome}>
         <Icon icon={Home03Icon} class="size-3" strokeWidth={1.75} />
       </Show>
-      {props.segment.isHome ? "Home" : props.segment.label}
+      <span class="truncate">
+        {props.segment.isHome ? "Home" : props.segment.label}
+      </span>
     </>
   );
 }
@@ -197,12 +202,12 @@ function CurrentDirectory(props: {
           id={trigger.triggerId}
           onKeyDown={trigger.onKeyDown}
           onClick={trigger.toggle}
-          class="flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 text-foreground hover:bg-accent"
+          class="flex min-w-0 cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 text-foreground hover:bg-accent"
         >
           <SegmentLabel segment={props.segment} />
           <Icon
             icon={ArrowDown01Icon}
-            class="size-3 opacity-70"
+            class="size-3 opacity-70 max-md:hidden"
             strokeWidth={2}
           />
         </button>
