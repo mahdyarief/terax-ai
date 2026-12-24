@@ -319,8 +319,8 @@ struct FileStamp {
     inode: u64,
 }
 
-/// The server's file, for an SSH project: this machine cannot open it.
-fn server_meta(repo: &ResolvedGitDirectory, path: &Path) -> Result<Option<Meta>> {
+/// The file in the project, on the machine the project is on.
+fn file_meta(repo: &ResolvedGitDirectory, path: &Path) -> Result<Option<Meta>> {
     let path = forward_slashes(&path.to_string_lossy());
     match backend_for(&repo.workspace).symlink_metadata(&path) {
         Ok(meta) => Ok(Some(meta)),
@@ -344,7 +344,7 @@ enum Stamp {
 
 fn stamp_in(repo: &ResolvedGitDirectory, path: &Path) -> Result<Stamp> {
     Ok(if repo.workspace.is_ssh() {
-        Stamp::Server(server_meta(repo, path)?.map(|meta| meta.token))
+        Stamp::Server(file_meta(repo, path)?.map(|meta| meta.token))
     } else {
         Stamp::Host(file_stamp(path)?)
     })
@@ -698,7 +698,7 @@ fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
 }
 
 fn read_server_file(repo: &ResolvedGitDirectory, path: &Path, max: u64) -> Result<UntrackedRead> {
-    let Some(meta) = server_meta(repo, path)? else {
+    let Some(meta) = file_meta(repo, path)? else {
         return Ok(UntrackedRead::Missing);
     };
     let backend = backend_for(&repo.workspace);
@@ -1611,7 +1611,7 @@ fn ensure_rename_revertible(repo: &ResolvedGitDirectory, old: &str) -> Result<()
             format!("{old} is not in HEAD; nothing was changed"),
         ));
     }
-    let occupied = std::fs::symlink_metadata(repo.local_path.join(old)).is_ok();
+    let occupied = file_meta(repo, &repo.local_path.join(old))?.is_some();
     let indexed = run(
         repo,
         os_args([
@@ -1756,6 +1756,16 @@ fn whole_file(
                         }
                     }
                     _ => {
+                        // Out of the index is not gone: `git rm --cached` leaves the
+                        // file, and a restore would write over what it holds now.
+                        if status == FileStatus::Deleted
+                            && file_meta(repo, &repo.local_path.join(rel))?.is_some()
+                        {
+                            return Err(GitError::command(
+                                "git restore",
+                                format!("{rel} is still on disk; nothing was changed"),
+                            ));
+                        }
                         run_ok(
                             repo,
                             with_prefix(
