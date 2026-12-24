@@ -119,7 +119,7 @@ export function WorkspaceInputBar(props: {
 
   return (
     <Show when={props.block}>
-      <div data-input-bar="" class="terax-reveal">
+      <div data-input-bar="" data-state="open" class="terax-reveal">
         <div>
           <div class="shrink-0 border-t border-border/60 bg-foreground/[0.02] px-3 py-2">
             <div class="flex flex-col gap-2 rounded-lg px-1 py-1">

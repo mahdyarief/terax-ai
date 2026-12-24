@@ -32,7 +32,10 @@ it("keeps a block tab footer open and renders live OS, directory, branch and she
       branch={branch()}
     />
   ));
-  expect(container.querySelector("[data-input-bar]")).toBeTruthy();
+  // Without this state the style gives the bar no height.
+  expect(
+    container.querySelector('.terax-reveal[data-state="open"][data-input-bar]'),
+  ).toBeTruthy();
   expect(getByTitle("macOS").querySelector("svg")).toBeTruthy();
   expect(getByTitle("/Users/dev/project").textContent).toBe("~/project");
   expect(getByTitle("Branch: main")).toBeTruthy();

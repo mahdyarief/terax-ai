@@ -1,7 +1,6 @@
 import type { VisibleBlocks } from "@/features/terminal/block/lib/blockTypes";
 import type { GhosttyBlocks } from "@/features/terminal/ghostty/GhosttyBlocks";
-import type { AdaptedGhosttyTerminalModel } from "@/features/terminal/ghostty/AdaptedGhosttyTerminalModel";
-import { createEffect, createSignal, For, onCleanup } from "solid-js";
+import { createEffect, createSignal, For } from "solid-js";
 
 const EMPTY: VisibleBlocks = { blocks: [], sticky: null, generation: 0 };
 
@@ -11,16 +10,17 @@ const EMPTY: VisibleBlocks = { blocks: [], sticky: null, generation: 0 };
  */
 export function RemoteBlockOverlay(props: {
   controller: GhosttyBlocks;
-  model: AdaptedGhosttyTerminalModel;
+  /** Changes with every picture of the terminal. */
+  frame: number;
   cellHeight: number;
 }) {
   const [visible, setVisible] = createSignal<VisibleBlocks>(EMPTY);
-  createEffect(() => props.controller, () => {
-    const update = () => setVisible(props.controller.visibleBlocks(props.cellHeight));
-    update();
-    const unsub = props.model.subscribeDamage(update);
-    onCleanup(unsub);
-  });
+  createEffect(
+    () => [props.controller, props.cellHeight, props.frame] as const,
+    ([controller, cellHeight]) => {
+      setVisible(controller.visibleBlocks(cellHeight));
+    },
+  );
   return (
     <div class="pointer-events-none absolute inset-0 overflow-hidden">
       <For each={visible().blocks}>
