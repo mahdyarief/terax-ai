@@ -688,6 +688,26 @@ fn run_action(agent: &str, action: Action) -> Result<(), String> {
     apply_plan(&plan(agent, action)?)
 }
 
+/// Agents whose hooks Terax turns on itself when it starts them as a worker or
+/// coordinator; the others wait for a person to enable them.
+const TURNED_ON_AT_START: [&str; 3] = ["opencode", "openclaude", "commandcode"];
+
+/// Does what the Enable button does, before Terax starts `program`. A failure
+/// never stops the start: the next task then begins a new conversation.
+pub(crate) fn turn_on_hooks(program: &str) {
+    if let Err(error) = home().and_then(|home| turn_on_hooks_in(&home, program)) {
+        log::warn!("agent hooks not turned on: {error}");
+    }
+}
+
+pub(crate) fn turn_on_hooks_in(home: &Path, program: &str) -> Result<(), String> {
+    let stem = Path::new(program).file_stem().and_then(|stem| stem.to_str());
+    match TURNED_ON_AT_START.into_iter().find(|agent| Some(*agent) == stem) {
+        Some(agent) => apply_plan(&plan_in(home, agent, Action::Install)?),
+        None => Ok(()),
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_enable_hooks(agent: String) -> Result<(), String> {

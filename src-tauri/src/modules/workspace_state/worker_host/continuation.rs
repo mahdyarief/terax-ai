@@ -839,6 +839,103 @@ mod tests {
         }
     }
 
+    /// The stand-in has a session but tells it only through hooks it finds in
+    /// its own settings, as the real programs do. Nobody enables anything.
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_started_by_terax_continues_without_anyone_enabling_alerts() {
+        use crate::modules::agent::turn_on_hooks_in;
+        use crate::modules::control::tests::hook_end_to_end::{environment, invoke, serve};
+        use std::os::unix::fs::PermissionsExt;
+
+        for (id, settings_file, event, resume, first) in [
+            ("opencode", ".config/opencode/plugins/terax-notifications/tui.js",
+                "UserPromptSubmit", "--session", &["--prompt", "first"][..]),
+            ("openclaude", ".openclaude/settings.json", "UserPromptSubmit", "--resume",
+                &["first"]),
+            ("commandcode", ".commandcode/settings.json", "Stop", "--resume", &["first"]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            std::fs::create_dir(&home).unwrap();
+            let (program, seen, sent) =
+                (dir.path().join(id), dir.path().join("argv"), dir.path().join("hook"));
+            let script = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nif grep -q '{event}' '{}' 2>/dev/null; \
+                 then echo yes > '{}'; fi\n",
+                seen.display(),
+                home.join(settings_file).display(),
+                sent.display()
+            );
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut settings = Settings::default();
+            let patch = json!({"cliAgents":{"stored":{"overrides":{
+                id:{"command":program.display().to_string()}}}}});
+            settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+
+            let server = serve();
+            for on in [false, true] {
+                let (mut workers, model, scope, [a, _]) = rig();
+                let at = place(&model, &scope.space_id);
+                let review_scope = ReviewScope {
+                    root: ROOT, session: "s", epoch: 5, coordinator: Some(2), cli: None,
+                };
+                let start = |brief: &str, session: Option<String>| {
+                    let member = Member {
+                        provider: id.into(),
+                        tab_name: "worker".into(),
+                        brief: brief.into(),
+                        origin: session.is_some().then(|| a.clone()),
+                        ..Member::default()
+                    };
+                    let mut reviewed =
+                        review(&review_scope, &Default::default(), &settings, &[member], &[session])
+                            .unwrap();
+                    let launch = reviewed.launches.remove(0);
+                    if on {
+                        turn_on_hooks_in(&home, &launch.argv[0]).unwrap();
+                    }
+                    let status = std::process::Command::new(&launch.argv[0])
+                        .args(&launch.argv[1..])
+                        .status()
+                        .unwrap();
+                    assert!(status.success());
+                    let argv = std::fs::read_to_string(&seen).unwrap();
+                    let argv = argv.lines().map(str::to_owned).collect::<Vec<_>>();
+                    (launch, reviewed.continues, argv)
+                };
+                let (launch, _, argv) = start("first", None);
+                assert_eq!(argv, first, "{id}");
+                let run = workers.live.get_mut(&a).unwrap();
+                (run.pane, run.pty, run.provider) = (3, 9, id.into());
+                run.talk = Talk::new(ROOT, Ended::fake(true)).run_by(id, &launch);
+                assert_eq!(sent.exists(), on, "{id}");
+                if on {
+                    let payload = json!({"session_id":"ses_one"});
+                    invoke(&environment(&server, &server.token), id, event, payload);
+                }
+                for event in server.host.events.lock().unwrap().drain(..) {
+                    let session = event.facts.session_id.as_deref().unwrap();
+                    workers.session_seen(
+                        event.pane_id, event.pty_id, event.agent.as_str(), session, event.facts.kind,
+                    );
+                }
+                let why = workers.past(&a).unwrap().why_new(&settings, &model, ROOT);
+                assert_eq!(why, (!on).then_some(NOT_KNOWN), "{id}");
+                let follow = Member { provider: id.into(), ..next(&a) };
+                let session = workers.resumes(&at, std::slice::from_ref(&follow)).remove(0);
+                assert_eq!(session.is_some(), on, "{id}");
+                if on {
+                    let (_, continues, argv) = start("second", session);
+                    assert_eq!(continues, [true], "{id}");
+                    assert_eq!(argv[..2], [resume, "ses_one"], "{id}");
+                    assert_eq!(argv.last().unwrap(), "second", "{id}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_custom_freebuff_never_gets_a_follow_up_task_from_terax() {
         let dir = tempfile::tempdir().unwrap();

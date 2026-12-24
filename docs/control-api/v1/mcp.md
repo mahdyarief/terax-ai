@@ -296,7 +296,9 @@ It continues only when all of this holds:
   agent whose command starts one of their programs directly, with options Terax
   knows are safe to combine with resuming. Any other agent starts anew.
 - The agent's hooks reported one session in the worker's own terminal, and it
-  never changed. Without hooks a follow-up is always a new conversation.
+  never changed. Without hooks a follow-up is always a new conversation. Terax
+  turns the hooks of `opencode`, `openclaude` and `commandcode` on when it starts
+  them as a worker or coordinator; for the others a person enables them.
 - The worker has reported or is complete, or its process has exited.
 - No person typed in its terminal after its last report, unless that prompt was
   sent and answered. A click or scrolling does not count.

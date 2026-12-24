@@ -744,3 +744,35 @@ fn openclaude_and_commandcode_install_only_the_events_they_have() {
         }
     }
 }
+
+#[test]
+fn a_start_by_terax_does_what_the_enable_button_does_for_three_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let status = |agent: &str| !plan_in(home, agent, Action::Install).unwrap().changed;
+    for program in ["/opt/claude", "codex", "agy", "pi", "gemini", "freebuff", "my-opencode", "sh"] {
+        turn_on_hooks_in(home, program).unwrap();
+    }
+    assert_eq!(std::fs::read_dir(home).unwrap().count(), 0);
+
+    for (agent, program) in
+        [("opencode", "/opt/opencode"), ("openclaude", "openclaude"), ("commandcode", "/x/commandcode")]
+    {
+        let path = config_path(home, agent).unwrap();
+        let button = plan_in(home, agent, Action::Install).unwrap().after;
+        assert!(!status(agent));
+        turn_on_hooks_in(home, program).unwrap();
+        assert!(status(agent), "{agent}");
+        assert_eq!(read_existing(&path).unwrap(), button, "{agent}");
+        turn_on_hooks_in(home, program).unwrap();
+        assert_eq!(read_existing(&path).unwrap(), button, "{agent}");
+        apply_plan(&plan_in(home, agent, Action::Uninstall).unwrap()).unwrap();
+        assert!(!status(agent), "{agent}");
+    }
+
+    // A file it cannot read as settings is left as it is.
+    let path = config_path(home, "openclaude").unwrap();
+    std::fs::write(&path, "{ mine").unwrap();
+    assert!(turn_on_hooks_in(home, "openclaude").is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ mine");
+}

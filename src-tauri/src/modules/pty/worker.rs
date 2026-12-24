@@ -174,6 +174,10 @@ pub(crate) fn spawn_worker(
         None => (None, None),
     };
     let command = command_for(launch, root, lsp::login_path(), control_env.as_ref())?;
+    // An agent reads its hooks only when it starts.
+    if let Some(program) = launch.argv.first() {
+        crate::modules::agent::turn_on_hooks(program);
+    }
 
     let state = app
         .try_state::<PtyState>()
