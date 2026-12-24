@@ -254,6 +254,8 @@ export type WorkerResult = {
   lastProvider?: string;
   /** Per agent id, the options Terax adds to its command. */
   added?: Record<string, string>;
+  /** The agent ids that will ask whether to trust this Space: it holds the home folder. */
+  trustAsked?: string[];
   coordinatorState?: CoordinatorState;
   approval?: "ask" | "always";
   canSetApproval?: boolean;

@@ -1884,7 +1884,7 @@ fn execute_inner(
                         browser_manage(&app.state::<WebRemoteState>().devices(), scope, &req.space_id)
                     }
                 };
-                return Ok(coordinator::list_off(&agent_settings(app), manage, permissions));
+                return Ok(coordinator::list_off(&agent_settings(app), meta, manage, permissions));
             }
             on?;
             let cli = app

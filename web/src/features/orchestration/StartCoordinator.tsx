@@ -4,7 +4,7 @@ import { Select } from "@/ui/select";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { errorText } from "./approveGroup";
-import AgentSelect from "./AgentSelect";
+import AgentSelect, { TrustHint } from "./AgentSelect";
 import type { DetectedAgent } from "./WorkerPanel";
 
 export function agentCommandFor(
@@ -102,6 +102,7 @@ export type StartCoordinatorProps = {
   canManage?: boolean;
   lastProvider?: string;
   added?: Record<string, string>;
+  trustAsked?: string[];
   busy?: boolean;
   start: (provider: string, command: string) => void | Promise<void>;
   adopt: (tabId: number, pane: number) => void | Promise<void>;
@@ -215,6 +216,7 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
             }}
           </Show>
         </p>
+        <TrustHint agents={[selectedId()]} asked={props.trustAsked} />
       </Show>
       <Show when={allowed() && (props.agents ?? []).length > 0}>
         <div class="border-b border-koma-border pb-1 text-[11px] font-semibold text-koma-dim">

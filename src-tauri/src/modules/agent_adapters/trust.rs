@@ -34,6 +34,29 @@ pub(crate) fn trust_folder<'a>(
     }
 }
 
+fn mark_of(program: &str) -> Option<Mark> {
+    match file_stem(program).as_str() {
+        "claude" => Some(Mark::Claude),
+        "agy" => Some(Mark::Antigravity),
+        _ => None,
+    }
+}
+
+/// Whether `folder`, a real path, is or holds this home.
+fn holds(folder: &Path, home: &Path) -> Result<bool, &'static str> {
+    Ok(home.canonicalize().map_err(|_| "no home folder")?.starts_with(folder))
+}
+
+/// The person is asked in the agent's own tab: Terax marks folders for this
+/// program, but never one that is or holds the home folder.
+pub(crate) fn asks_for_home(program: &str, root: &Path) -> bool {
+    !cfg!(windows)
+        && mark_of(program).is_some()
+        && root.canonicalize().is_ok_and(|root| {
+            dirs::home_dir().is_some_and(|home| holds(&root, &home).unwrap_or(false))
+        })
+}
+
 /// True when the file was changed.
 fn trust<'a>(
     program: &str,
@@ -41,10 +64,8 @@ fn trust<'a>(
     env: impl Fn(&str) -> Option<&'a OsStr>,
     wait: Duration,
 ) -> Result<bool, &'static str> {
-    let mark = match file_stem(program).as_str() {
-        "claude" => Mark::Claude,
-        "agy" => Mark::Antigravity,
-        _ => return Ok(false),
+    let Some(mark) = mark_of(program) else {
+        return Ok(false);
     };
     // How these programs write a Windows path in their file is not verified.
     if cfg!(windows) {
@@ -55,7 +76,7 @@ fn trust<'a>(
     let root = root.canonicalize().map_err(|_| "no folder")?;
     // Trust also covers what is below, so a folder that holds a home is too wide.
     for home in [Some(home.clone()), dirs::home_dir()].into_iter().flatten() {
-        if home.canonicalize().map_err(|_| "no home folder")?.starts_with(&root) {
+        if holds(&root, &home)? {
             return Err("the folder is or holds the home folder");
         }
     }
@@ -399,6 +420,13 @@ mod tests {
         for other in ["codex", "openclaude", "env", "bash", "npx"] {
             assert_eq!(rig.run(other), Ok(false));
         }
+        let home = dirs::home_dir().unwrap();
+        for wide in [Path::new("/"), &home] {
+            assert!(asks_for_home("claude", wide) && asks_for_home("/opt/agy", wide));
+            assert!(!asks_for_home("codex", wide));
+        }
+        assert!(!asks_for_home("claude", &rig.root));
+        assert!(!asks_for_home("claude", &home.join("no such folder")));
         assert_eq!(std::fs::read_to_string(rig.claude()).unwrap(), "{}");
         assert_eq!(std::fs::read_to_string(rig.agy()).unwrap(), "{}");
 

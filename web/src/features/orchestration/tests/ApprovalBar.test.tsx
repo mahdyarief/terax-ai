@@ -1110,3 +1110,23 @@ it("adds the tools line to the details only when the member has tools", async ()
   flush();
   expect(without.view.queryByText(TOOLS_NOTICE)).toBeNull();
 });
+
+it("says before approving which of the workers ask about the home folder", async () => {
+  const hint = /includes your home folder/;
+  const initial = { runs: [], canManage: true, proposals: proposals(2) };
+  const one = await mountBar({ initial: { ...initial, trustAsked: ["claude"] } });
+  expect(one.view.getByText(hint).textContent).toContain("so Claude will ask in its tab");
+  one.view.unmount();
+  boot = `boot-${++boots}`;
+  const both = await mountBar({
+    initial: { ...initial, trustAsked: ["claude", "codex"] },
+  });
+  expect(both.view.getByText(hint).textContent).toContain(
+    "so Claude and Codex will ask in their tabs",
+  );
+  both.view.unmount();
+  boot = `boot-${++boots}`;
+  const none = await mountBar({ initial: { ...initial, trustAsked: [] } });
+  expect(none.view.getByText("coordinator wants 2 workers")).toBeTruthy();
+  expect(none.view.queryByText(hint)).toBeNull();
+});
