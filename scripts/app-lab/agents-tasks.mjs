@@ -602,7 +602,9 @@ exec "$(dirname "$0")/claude" "$@"
     const head = row.locator("button[aria-expanded]").filter({ has: page.locator("[data-task-title]") });
     if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
     const text = page.locator(".cm-content", { hasText: "CSV rows: 3" }).filter({ visible: true });
-    await page.getByRole("tab", { name: "home" }).first().click();
+    // The file opens beside the shell, in the same main tab: go to the shell in its row.
+    await page.getByRole("tablist", { name: "Main tabs" }).getByRole("tab", { name: "home" }).click();
+    await page.getByRole("tablist", { name: "Workspace tabs" }).getByRole("tab", { name: "home" }).filter({ visible: true }).first().click();
     await text.waitFor({ state: "hidden", timeout: 5000 });
     await row.getByRole("button", { name: "Open file", exact: true }).click();
     await text.waitFor({ timeout: 8000 });
