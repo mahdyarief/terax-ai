@@ -170,6 +170,13 @@ it("only uses the home of the active environment for a space without a root", as
   );
 });
 
+/** The + menu is in the row of a card, so the Space needs a tab. */
+const oneTab = {
+  activeTabId: 1,
+  tabMru: [1],
+  tabs: [{ id: 1, kind: "editor", title: "a.txt", path: "/work/a.txt", preview: false, cold: false, dirty: false, overrideLanguage: null }],
+};
+
 it("renders Rust selection, commits the keyboard switcher on modifier release, and keeps repository demand stable across snapshots", async () => {
   const [revision, setRevision] = createSignal(0);
   const [selected, setSelected] = createSignal(1);
@@ -197,6 +204,7 @@ it("renders Rust selection, commits the keyboard switcher on modifier release, a
           return {
             activeTabId: selected(),
             tabMru: [1, 2],
+            tabGroups: [{ tabs: [1, 2], activeTabId: selected() }],
             tabs: [1, 2].map((id) => ({
               id,
               kind: "editor",
@@ -505,10 +513,12 @@ it("anchors the agent launcher to the plus menu and restores its keyboard flow",
             ],
           },
         }
-      : {},
+      : topic === "space:a"
+        ? { value: oneTab }
+        : {},
   );
 
-  render(() => <App registry={{ explorer: () => null }} />);
+  render(() => <App registry={{ explorer: () => null, editor: () => null }} />);
   const trigger = screen.getByRole("button", { name: "New tab" });
   const bounds = vi.spyOn(trigger, "getBoundingClientRect");
   const selectAgents = async () => {
@@ -592,10 +602,12 @@ it("closes the agent launcher before opening CLI agents settings from Manage age
             ],
           },
         }
-      : {},
+      : topic === "space:a"
+        ? { value: oneTab }
+        : {},
   );
 
-  render(() => <App registry={{ explorer: () => null }} />);
+  render(() => <App registry={{ explorer: () => null, editor: () => null }} />);
   fireEvent.click(screen.getByRole("button", { name: "New tab" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Agents" }));
   await vi.dynamicImportSettled();
@@ -869,7 +881,7 @@ it("starts one coordinator from the launcher's Can start workers choice", async 
         },
       };
     if (name === "space:a")
-      return { value: { activeTabId: null, tabMru: [], tabs: [] } };
+      return { value: oneTab };
     if (name === "settings")
       return { value: { ...hostDefaults, revision: 1 } as never };
     return {};
@@ -886,7 +898,7 @@ it("starts one coordinator from the launcher's Can start workers choice", async 
     }
     return { runs: [] };
   });
-  render(() => <App registry={{ explorer: () => null }} />);
+  render(() => <App registry={{ explorer: () => null, editor: () => null }} />);
   fireEvent.click(screen.getByRole("button", { name: "New tab" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Agents" }));
   await vi.dynamicImportSettled();

@@ -171,7 +171,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("remote /app/ split shortcut sends workspace_pane for the active terminal tab", async () => {
+it("remote /app/ split shortcut opens a terminal in the folder of the card in use", async () => {
   mockTopics({ tabs: [terminal(7)], activeTabId: 7 });
   render(() => <App registry={registry} />);
   await vi.dynamicImportSettled();
@@ -181,11 +181,14 @@ it("remote /app/ split shortcut sends workspace_pane for the active terminal tab
     shiftKey: true,
   });
   await vi.waitFor(() =>
-    expect(commands.workspacePane).toHaveBeenCalledWith(7, {
-      kind: "split",
-      direction: "row",
+    expect(commands.workspaceCommand).toHaveBeenCalledWith({
+      kind: "openTab",
+      spaceId: "a",
+      activate: false,
+      tab: { kind: "terminal", cwd: "/work", blocks: false, private: false },
     }),
   );
+  expect(commands.workspacePane).not.toHaveBeenCalled();
 });
 
 it("remote /app/ canReplace asks the host and blocks when open in another Space", async () => {

@@ -312,7 +312,7 @@ it("starts a coordinator from the launcher in /app while orchestration is off", 
         }),
       ],
     },
-    "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+    "space:a": { activeTabId: 1, tabMru: [1], tabs: [tab(1, 11)] },
     settings: hostDefaults,
   });
   let enabled = false;
@@ -348,7 +348,7 @@ it("starts a coordinator from the launcher in /app while orchestration is off", 
     return { runs: [] };
   };
   const view = await mount();
-  fireEvent.click(view.getByRole("button", { name: "New tab" }));
+  fireEvent.click(await view.findByRole("button", { name: "New tab" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Agents" }));
   const box = (await screen.findByRole("checkbox", {
     name: "Can start workers",
@@ -386,7 +386,7 @@ it("shows Can start workers in the launcher on first opening when orchestration 
         }),
       ],
     },
-    "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+    "space:a": { activeTabId: 1, tabMru: [1], tabs: [tab(1, 11)] },
     settings: hostDefaults,
   });
   helpers.worker = (request) => {
@@ -397,7 +397,7 @@ it("shows Can start workers in the launcher on first opening when orchestration 
     return { runs: [] };
   };
   const view = await mount();
-  fireEvent.click(view.getByRole("button", { name: "New tab" }));
+  fireEvent.click(await view.findByRole("button", { name: "New tab" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Agents" }));
   expect(
     await screen.findByRole("checkbox", { name: "Can start workers" }),
