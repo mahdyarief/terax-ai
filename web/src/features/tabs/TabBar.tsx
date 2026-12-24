@@ -176,6 +176,16 @@ export function TabBar(props: {
   let resize: ResizeObserver | undefined;
   let frame = 0;
 
+  let activeInView = false;
+  function noteInView() {
+    const active = observed;
+    activeInView =
+      !!active &&
+      active.offsetLeft >= scroll.scrollLeft - 1 &&
+      active.offsetLeft + active.offsetWidth <=
+        scroll.scrollLeft + scroll.clientWidth + 1;
+  }
+
   function measure() {
     const active = list.querySelector<HTMLElement>('[data-tab-active="true"]');
     if (observed !== active) {
@@ -208,6 +218,7 @@ export function TabBar(props: {
       scroll
         .querySelector<HTMLElement>(`[data-tab-id="${id}"]`)
         ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      noteInView();
     },
   );
   onSettled(() => {
@@ -220,19 +231,16 @@ export function TabBar(props: {
       scroll.scrollLeft += pixels;
     };
     scroll.addEventListener("wheel", wheel, { passive: false });
+    scroll.addEventListener("scroll", noteInView, { passive: true });
     let width = scroll.clientWidth;
-    // The search beside the tabs takes room: an active tab in view stays in view.
+    // The search or a badge beside the tabs takes room: an active tab in view stays
+    // in view. On a phone the tabs get narrower with the strip, so where the tab is
+    // now does not tell whether it was in view.
     const keepActive = () => {
-      const before = width;
+      if (width !== scroll.clientWidth && activeInView)
+        observed?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       width = scroll.clientWidth;
-      const active = observed;
-      if (!active || width >= before) return;
-      const right = active.offsetLeft + active.offsetWidth;
-      if (
-        active.offsetLeft >= scroll.scrollLeft - 1 &&
-        right <= scroll.scrollLeft + before + 1
-      )
-        active.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      noteInView();
     };
     if (typeof ResizeObserver !== "undefined") {
       resize = new ResizeObserver(() => {
@@ -245,6 +253,7 @@ export function TabBar(props: {
     }
     return () => {
       scroll.removeEventListener("wheel", wheel);
+      scroll.removeEventListener("scroll", noteInView);
       resize?.disconnect();
       cancelAnimationFrame(frame);
     };

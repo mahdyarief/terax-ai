@@ -207,6 +207,39 @@ it("commits the insertion gap only for a completed tab drag", () => {
   });
 });
 
+it("keeps the tab in front in view when the strip and its tabs get narrower", () => {
+  let resized = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(run: () => void) { resized = run; }
+    observe() {} unobserve() {} disconnect() {}
+  });
+  const ui = render(() => (
+    <TabBar tabs={[terminal(1, "One"), terminal(2, "Two")]} activeId={2} spaces={[]} spaceId="a" onClose={vi.fn()} />
+  ));
+  // As on a phone: a tab is as wide as the strip lets it be.
+  let width = 80;
+  const cell = ui.container.querySelector<HTMLElement>('[data-tab-id="2"]')!;
+  const strip = ui.getByRole("tablist").parentElement?.parentElement as HTMLElement;
+  Object.defineProperties(cell, { offsetLeft: { get: () => width }, offsetWidth: { get: () => width } });
+  Object.defineProperty(strip, "clientWidth", { get: () => width });
+  const scrolled = vi.fn(() => { strip.scrollLeft = width; });
+  cell.scrollIntoView = scrolled;
+  flush();
+  strip.scrollLeft = 80;
+  resized();
+  scrolled.mockClear();
+  width = 40;
+  resized();
+  expect(scrolled).toHaveBeenCalledOnce();
+  // A person who scrolled it away keeps their place.
+  strip.scrollLeft = 0;
+  fireEvent.scroll(strip);
+  width = 30;
+  resized();
+  expect(scrolled).toHaveBeenCalledOnce();
+  vi.unstubAllGlobals();
+});
+
 it("offers to join cards only where the app allows it", () => {
   const cards = {
     many: false, total: 2, canSplit: false, use: async () => {}, split: vi.fn(), toNextCard: vi.fn(),
