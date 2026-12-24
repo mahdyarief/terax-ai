@@ -6,7 +6,7 @@ use super::super::worker_roles::{Team, MAX_PROMPT_BYTES};
 use super::delegation::Coordinator;
 use super::*;
 use crate::modules::agent_adapters::reach::{self, Reach};
-use crate::modules::agent_adapters::{executable, launch, Launch};
+use crate::modules::agent_adapters::{executable, launch, without_questions, Launch};
 use crate::modules::pty::worker::Ended;
 use crate::modules::{agent_command, agent_resume};
 use serde_json::{json, Value};
@@ -547,12 +547,23 @@ pub(super) struct ListCtx<'a> {
     pub pane_present: &'a dyn Fn(u32, u32) -> bool,
 }
 
+/// Per agent, what a start adds to its saved command, for the page to show.
+fn added_options(settings: &Settings) -> Value {
+    let added = settings.agent_names().into_iter().filter_map(|(id, _)| {
+        let agent = agent_command::resolve(settings, &id, WORKER_SCOPE).ok()?;
+        let options = without_questions(&agent.program, &agent.args).join(" ");
+        (!options.is_empty()).then(|| (id, json!(options)))
+    });
+    Value::Object(added.collect())
+}
+
 pub(super) fn list_extra(ctx: &ListCtx<'_>) -> Value {
     let mut value = json!({
         "canStart": ctx.manage && ctx.permissions.allows(Permission::Approve),
         "approval": ctx.team.approval_mode().as_str(),
         "canSetApproval": super::allow::may_set_approval(ctx.manage, ctx.permissions),
     });
+    value["added"] = added_options(ctx.settings);
     if let Some(provider) = ctx.team.coordinator.as_ref().and_then(|c| c.provider.as_deref()) {
         value["lastProvider"] = json!(provider);
     }
@@ -2176,6 +2187,8 @@ mod tests {
         });
         assert_eq!(extra["canStart"], true);
         assert_eq!(extra["lastProvider"], "claude");
+        assert_eq!(extra["added"]["kilo"], "--auto");
+        assert!(extra["added"].get("freebuff").is_none() && extra["added"].get("pi").is_none());
         let state = &extra["coordinatorState"];
         assert_eq!(state["state"], "running");
         assert_eq!(state["name"], "coordinator");

@@ -97,6 +97,7 @@ export type StartCoordinatorProps = {
   canStart?: boolean;
   canManage?: boolean;
   lastProvider?: string;
+  added?: Record<string, string>;
   busy?: boolean;
   start: (provider: string, command: string) => void | Promise<void>;
   adopt: (tabId: number, pane: number) => void | Promise<void>;
@@ -193,7 +194,9 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
         <p class="break-words text-koma-dim">
           Turns on workers for this Space, opens {label()} in a new tab and
           tells it how to use them. Runs:{" "}
-          <code class="break-all">{command()}</code>
+          <code class="break-all">
+            {[command(), props.added?.[selectedId()]].filter(Boolean).join(" ")}
+          </code>
         </p>
       </Show>
       <Show when={allowed() && (props.agents ?? []).length > 0}>

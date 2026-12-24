@@ -65,6 +65,10 @@ function helpVersion(name) {
   process.exit(0);
 }
 
+// What Terax adds so that the program asks nothing itself.
+const FULL_ACCESS = NAME === "codex" ? "--dangerously-bypass-approvals-and-sandbox"
+  : ["opencode", "kilo"].includes(NAME) ? "--auto" : "--dangerously-skip-permissions";
+
 function parseCodex(argv) {
   const p = { c: [], model: null, resume: false, positionals: [], noDaemon: false, remote: false, cloud: false };
   for (let i = 0; i < argv.length; i++) {
@@ -73,6 +77,7 @@ function parseCodex(argv) {
     if (arg === "--no-daemon") { p.noDaemon = true; continue; }
     if (arg === "--remote") { p.remote = true; continue; }
     if (arg === "--cloud") { p.cloud = true; continue; }
+    if (arg === FULL_ACCESS) continue;
     if (arg === "--model") {
       if (i + 1 >= argv.length) usage("--model needs a value");
       p.model = argv[++i];
@@ -136,6 +141,7 @@ function parseAgy(argv) {
     const arg = argv[i];
     if (["--version", "-V", "-v", "--help", "-h"].includes(arg)) helpVersion("agy");
     if (arg === "--no-server") { p.noServer = true; continue; }
+    if (arg === FULL_ACCESS) continue;
     if (arg === "--prompt-interactive" || arg === "-i") {
       if (i + 1 >= argv.length) usage(`${arg} needs a value`);
       p.prompt = argv[++i];
@@ -159,6 +165,7 @@ function parseOpencode(argv) {
   const p = { prompt: "", resume: null };
   for (let i = 0; i < argv.length; i++) {
     if (["--version", "-V", "-v", "--help", "-h"].includes(argv[i])) helpVersion(NAME);
+    if (argv[i] === FULL_ACCESS) continue;
     if (argv[i] === "--prompt") p.prompt = argv[++i] ?? usage("--prompt needs a value");
     else if (argv[i] === "--session") p.resume = argv[++i] ?? usage("--session needs a value");
     else usage(`unknown argument ${argv[i]}`);
@@ -280,6 +287,7 @@ event("started", {
   mode: foreignMode ? "foreign" : server ? "mcp" : "cli",
   model: p.model ?? null,
   hasServer: !!server,
+  fullAccess: ARGV.includes(FULL_ACCESS),
   denyCircuit: { a: switched("a"), b: switched("b"), c: switched("c") },
   task: role === "worker" ? reportHead() : null,
 });

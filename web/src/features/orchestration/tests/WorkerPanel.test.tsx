@@ -179,6 +179,7 @@ it("starts a coordinator in one click with the shown command and last agent", as
     canStart: true,
     canManage: true,
     lastProvider: "codex",
+    added: { codex: "--full", claude: "--other" },
     approval: "ask",
     canSetApproval: true,
   };
@@ -196,7 +197,7 @@ it("starts a coordinator in one click with the shown command and last agent", as
   });
   expect(agent.textContent).toBe("Codex");
   expect(view.getByText(/Runs:/).parentElement?.textContent).toContain(
-    "codex --safe",
+    "codex --safe --full",
   );
   fireEvent.click(view.getByRole("button", { name: "Start" }));
   await waitFor(() => expect(kinds(send)).toContain("startCoordinator"));

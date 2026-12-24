@@ -111,5 +111,7 @@ export async function approvalFlow(run, check, { cli = false, own = false } = {}
     fs.existsSync(path.join(kilo, "terax-notifications/tui.js")) &&
       JSON.parse(fs.readFileSync(path.join(kilo, "tui.jsonc"), "utf8")).plugin[0] === "./terax-notifications/tui.js");
   await run.shot("approval-3-kilo");
+  const starts = run.events().filter((e) => e.event === "started");
+  check("each start has its full-access option", starts.length > 1 && starts.every((e) => e.fullAccess), starts.map((e) => `${e.agent}=${e.fullAccess}`).join(","));
   check("no page errors", run.pageErrors.length === 0, run.pageErrors.slice(0, 2).join(" | "));
 }

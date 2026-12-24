@@ -3307,7 +3307,7 @@ pub(super) mod tests {
         }
         c.propose(&ask("claude", Value::Null), &team, &settings).unwrap();
         let member = c.pending(&team, &settings, clock())[0]["member"].clone();
-        assert_eq!(member["command"], "claude --mine");
+        assert_eq!(member["command"], "claude --mine --dangerously-skip-permissions");
         assert!(member.get("args").is_none() && member.get("env").is_none());
     }
 
