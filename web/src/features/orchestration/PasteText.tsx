@@ -1,8 +1,7 @@
 import { writeClipboardText } from "@/core/textClipboard";
 import { Button } from "@/ui/button";
 import { CopyButton } from "@/ui/copy-button";
-import type { JSX } from "@solidjs/web";
-import { createSignal, Show } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 
 /** How this device pastes into a Terax terminal. */
 function pasteKeys(): string {
@@ -30,10 +29,15 @@ export function PasteText(props: {
   focus: (tabId: number) => void;
   /** Terax types the text now, so there is nothing to do. */
   typing?: boolean;
-  children?: JSX.Element;
+  /** A copy has just failed. */
+  failed?: boolean;
 }) {
   let shown: HTMLPreElement | undefined;
-  const [failed, setFailed] = createSignal(false);
+  const [failed, setFailed] = createSignal(untrack(() => !!props.failed));
+  const select = () => {
+    if (shown) getSelection()?.selectAllChildren(shown);
+  };
+  if (failed()) queueMicrotask(select);
   const copyAndOpen = (tabId: number) =>
     // Called inside the click: browsers refuse a later copy.
     void writeClipboardText(props.text).then(
@@ -43,7 +47,7 @@ export function PasteText(props: {
       },
       () => {
         setFailed(true);
-        if (shown) getSelection()?.selectAllChildren(shown);
+        select();
       },
     );
   return (
@@ -80,7 +84,6 @@ export function PasteText(props: {
               </Button>
             </Show>
           </Show>
-          {props.children}
         </div>
       </Show>
     </>

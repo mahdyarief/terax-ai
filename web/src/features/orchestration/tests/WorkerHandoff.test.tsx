@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import WorkerHandoff from "../WorkerHandoff";
+import WorkerHandoff, { MessageForm } from "../WorkerHandoff";
 import type {
   Run,
   WorkerRequest,
@@ -24,22 +24,37 @@ function setup(overrides: { run?: Run; onOpen?: (p: string) => void } = {}) {
   const send = vi
     .fn<(r: WorkerRequest) => Promise<WorkerResult>>()
     .mockResolvedValue({ runs: [] });
-  const onSnapshot = vi.fn();
   const view = render(() => (
     <WorkerHandoff
       scope={scope}
       run={overrides.run ?? run()}
       disabled={false}
       send={send}
-      onSnapshot={onSnapshot}
       onOpen={overrides.onOpen ?? vi.fn()}
+    />
+  ));
+  return { view, send };
+}
+
+function setupForm() {
+  const send = vi
+    .fn<(r: WorkerRequest) => Promise<WorkerResult>>()
+    .mockResolvedValue({ runs: [] });
+  const onSnapshot = vi.fn();
+  const view = render(() => (
+    <MessageForm
+      scope={scope}
+      run={run()}
+      disabled={false}
+      send={send}
+      onSnapshot={onSnapshot}
     />
   ));
   return { view, send, onSnapshot };
 }
 
 it("sends a scoped targeted message with one request id and refreshes", async () => {
-  const { view, send, onSnapshot } = setup();
+  const { view, send, onSnapshot } = setupForm();
   fireEvent.input(view.getByRole("textbox", { name: "Message to implement" }), {
     target: { value: "check the diff" },
   });
@@ -56,7 +71,7 @@ it("sends a scoped targeted message with one request id and refreshes", async ()
     revision: 3,
     message: "check the diff",
   });
-  expect(request).not.toHaveProperty("artifact");
+  expect(view.getAllByRole("textbox")).toHaveLength(1);
   expect((request as { requestId: string }).requestId).toMatch(/^[0-9a-f]{32}$/);
   await waitFor(() => expect(onSnapshot).toHaveBeenCalledWith([]));
   expect(
@@ -66,7 +81,7 @@ it("sends a scoped targeted message with one request id and refreshes", async ()
 });
 
 it("reuses the same request id on retry and preserves the draft on failure", async () => {
-  const { view, send } = setup();
+  const { view, send } = setupForm();
   send.mockRejectedValueOnce(new Error("disconnected"));
   fireEvent.input(view.getByRole("textbox", { name: "Message to implement" }), {
     target: { value: "retry me" },
@@ -84,7 +99,7 @@ it("reuses the same request id on retry and preserves the draft on failure", asy
 });
 
 it("keeps the in-flight submission single while pending", async () => {
-  const { view, send } = setup();
+  const { view, send } = setupForm();
   send.mockImplementationOnce(() => new Promise<WorkerResult>(() => {}));
   fireEvent.input(view.getByRole("textbox", { name: "Message to implement" }), {
     target: { value: "once" },
@@ -110,7 +125,7 @@ it("renders the inbox and revalidates an artifact before opening it", async () =
   const inbox = view.getByRole("group", { name: "Inbox for implement" });
   expect(inbox.textContent).toContain("coordinator: look here");
   expect(inbox.textContent).toContain("review: plain note");
-  expect(view.queryByRole("form", { name: "Send message to implement" })).toBeNull();
+  expect(view.queryByRole("form")).toBeNull();
   send.mockResolvedValueOnce({ runs: [], path: "/root/src/lib.rs" });
   fireEvent.click(view.getByRole("button", { name: "Open artifact src/lib.rs for implement" }));
   await waitFor(() =>

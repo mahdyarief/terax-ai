@@ -161,6 +161,10 @@ pub struct Session {
     touched: watch::Sender<bool>,
     /// When a person last typed here, in Unix milliseconds; 0 for never.
     typed_at: std::sync::atomic::AtomicU64,
+    /// How much a person has entered since their last Enter, in bytes.
+    line: std::sync::atomic::AtomicUsize,
+    /// When a person last pressed Enter, and how much text went with it.
+    submitted: watch::Sender<(u64, usize)>,
     pub master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     output: Arc<OutputQueue>,
     /// What the reader answers colour queries from.
@@ -256,6 +260,9 @@ impl Drop for Session {
 impl Session {
     pub(crate) fn typed_at(&self) -> u64 {
         self.typed_at.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(crate) fn submitted(&self) -> watch::Receiver<(u64, usize)> {
+        self.submitted.subscribe()
     }
     pub(crate) fn replay_snapshot(&self) -> (u64, u64, Vec<u8>) { self.output.replay_snapshot() }
     pub(crate) fn replay_sized(&self) -> (u64, Vec<u8>, Vec<(usize, u16, u16)>) { self.output.replay_sized() }
@@ -557,11 +564,18 @@ impl Session {
             self.touched.send_replace(true);
         }
         if cancel.is_none() && person_typed(&payload) {
+            use std::sync::atomic::Ordering::Relaxed;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            self.typed_at
-                .store(now.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+                .unwrap_or_default()
+                .as_millis() as u64;
+            self.typed_at.store(now, Relaxed);
+            let (text, enter) = entered(&payload);
+            let line = self.line.fetch_add(text, Relaxed) + text;
+            if enter {
+                self.line.store(0, Relaxed);
+                self.submitted.send_replace((now, line));
+            }
         }
         let reserve = self.input.reserve();
         let permit = if let Some(token) = &mut cancel {
@@ -611,6 +625,32 @@ fn person_typed(payload: &InputPayload) -> bool {
         // Terax's own paste.
         #[cfg(feature = "native-vt")]
         InputPayload::OwnPaste(_) => false,
+    }
+}
+
+/// How much text the input holds, and whether it ends with Enter.
+fn entered(payload: &InputPayload) -> (usize, bool) {
+    match payload {
+        InputPayload::Bytes(bytes) => {
+            let enter = bytes.ends_with(b"\r") && !bytes.ends_with(b"\x1b\r")
+                || matches!(bytes.as_slice(), b"\x1b[13u" | b"\x1b[13;1u" | b"\x1b[13;1:1u");
+            let keys = bytes.starts_with(b"\x1b") && !bytes.starts_with(b"\x1b[200~");
+            (if keys { 0 } else { bytes.len() }, enter)
+        }
+        #[cfg(feature = "native-vt")]
+        InputPayload::Native(input) => {
+            use super::native_input::NativeInput as Input;
+            match input {
+                Input::Paste { text } => (text.len(), false),
+                Input::Submit { text } => (text.len(), true),
+                // Enter and keypad Enter, pressed without Shift, Ctrl, Alt or Super.
+                Input::Key { key: 58 | 97, action: 1, mods, .. } => (0, mods & 15 == 0),
+                Input::Key { action: 1 | 2, utf8, .. } => (utf8.as_ref().map_or(0, String::len), false),
+                _ => (0, false),
+            }
+        }
+        #[cfg(feature = "native-vt")]
+        InputPayload::OwnPaste(_) => (0, false),
     }
 }
 
@@ -1284,6 +1324,8 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
         input: input.clone(),
         touched,
         typed_at: Default::default(),
+        line: Default::default(),
+        submitted: watch::channel((0, 0)).0,
         master: Arc::new(Mutex::new(Some(master))),
         output: output.clone(),
         colors: color_state.clone(),

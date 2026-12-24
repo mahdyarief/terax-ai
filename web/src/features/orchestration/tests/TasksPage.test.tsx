@@ -502,9 +502,6 @@ it("shows each paste state line in the right group with the right buttons", asyn
   expect(
     within(running).queryByRole("button", { name: "Copy & open tab" }),
   ).toBeNull();
-  expect(
-    within(running).queryByRole("button", { name: "I pasted it" }),
-  ).toBeNull();
   cleanup();
 
   for (const state of ["not_ready", "question", "typed"]) {
@@ -515,8 +512,8 @@ it("shows each paste state line in the right group with the right buttons", asyn
       within(needs).getByRole("button", { name: "Copy & open tab" }),
     ).toBeTruthy();
     expect(
-      within(needs).getByRole("button", { name: "I pasted it" }),
-    ).toBeTruthy();
+      within(needs).queryByRole("button", { name: /pasted|sent/ }),
+    ).toBeNull();
     cleanup();
   }
 
@@ -527,10 +524,8 @@ it("shows each paste state line in the right group with the right buttons", asyn
     within(pasted).getByRole("button", { name: "Copy & open tab" }),
   ).toBeTruthy();
   expect(
-    within(pasted).queryByRole("button", { name: "I pasted it" }),
+    within(pasted).queryByRole("button", { name: /pasted|sent/ }),
   ).toBeNull();
-  fireEvent.click(within(pasted).getByRole("button", { name: "I sent it" }));
-  await waitFor(() => expect(kinds(mounted.send)).toContain("dismissBrief"));
   cleanup();
 
   for (const state of [undefined, "sideways"]) {
@@ -545,8 +540,8 @@ it("shows each paste state line in the right group with the right buttons", asyn
       within(needs).getByRole("button", { name: "Copy & open tab" }),
     ).toBeTruthy();
     expect(
-      within(needs).getByRole("button", { name: "I pasted it" }),
-    ).toBeTruthy();
+      within(needs).queryByRole("button", { name: /pasted|sent/ }),
+    ).toBeNull();
     for (const line of Object.values(lines))
       expect(within(needs).queryByText(line)).toBeNull();
     cleanup();

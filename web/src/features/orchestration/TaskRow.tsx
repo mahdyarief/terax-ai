@@ -1,3 +1,4 @@
+import { writeClipboardText } from "@/core/textClipboard";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
 import { MenuItem } from "@/ui/menu-items";
@@ -8,7 +9,7 @@ import { agentName } from "./AgentSelect";
 import ContinueBox from "./ContinueBox";
 import { PasteText, pasteHint } from "./PasteText";
 import StatusMenu, { MenuOpenWatcher, StatusText } from "./TaskStatus";
-import WorkerHandoff, { OpenFileButton } from "./WorkerHandoff";
+import WorkerHandoff, { MessageForm, OpenFileButton } from "./WorkerHandoff";
 import type {
   Allowed,
   CoordinatorState,
@@ -291,6 +292,13 @@ export default function TaskRow(props: {
       revision: run.revision,
     });
   };
+  const [writing, setWriting] = createSignal(false);
+  const [notCopied, setNotCopied] = createSignal(false);
+  const asks = () => item().state === "question";
+  const writes = () => {
+    const run = item().run;
+    return run?.canSend && !run.byHand ? run : undefined;
+  };
   const pasteLine = () => pasteStateLine(item().pasteState);
   const reachText = () => {
     const provider = item().provider;
@@ -356,6 +364,18 @@ export default function TaskRow(props: {
         <p class="whitespace-pre-wrap break-words text-amber-600 dark:text-amber-400">
           Question: {item().report ?? "Needs your answer"}
         </p>
+      </Show>
+      <Show when={(asks() || writing()) && writes()}>
+        {(run) => (
+          <MessageForm
+            scope={session.scope}
+            run={run()}
+            disabled={disabled()}
+            send={session.send}
+            onSnapshot={session.setRuns}
+            onClose={writing() ? () => setWriting(false) : undefined}
+          />
+        )}
       </Show>
       <Show when={item().state === "failed"}>
         <p class="flex min-w-0 flex-wrap items-baseline gap-1">
@@ -432,24 +452,7 @@ export default function TaskRow(props: {
                 tabId={item().tabId}
                 focus={session.focus}
                 typing={typingPaste()}
-              >
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={disabled()}
-                  onClick={() => {
-                    const run = item().run;
-                    if (!run) return;
-                    void session.act({
-                      kind: "dismissBrief",
-                      runId: run.runId,
-                      revision: run.revision,
-                    });
-                  }}
-                >
-                  {item().pasteState === "pasted" ? "I sent it" : "I pasted it"}
-                </Button>
-              </PasteText>
+              />
             )}
           </Show>
         </div>
@@ -519,6 +522,22 @@ export default function TaskRow(props: {
             Open tab
           </Button>
         </Show>
+        <Show when={open() && !asks() && !writing() && writes()}>
+          <Button size="sm" variant="outline" onClick={() => setWriting(true)}>
+            Message
+          </Button>
+        </Show>
+        <Show when={open() && handedBrief(item().run)}>
+          {(run) => (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => copyBrief(run(), session.focus, setNotCopied)}
+            >
+              Copy & open tab
+            </Button>
+          )}
+        </Show>
         <Show when={item().kind === "finished"}>
           <Button
             size="sm"
@@ -547,6 +566,16 @@ export default function TaskRow(props: {
           </Button>
         </Show>
       </div>
+      <Show when={notCopied() && handedBrief(item().run)}>
+        {(run) => (
+          <PasteText
+            text={run().brief!}
+            tabId={run().tabId}
+            focus={session.focus}
+            failed
+          />
+        )}
+      </Show>
       <Show when={session.continuing()?.row === continueRow(item())}>
         <ContinueBox session={session} canStart={!!props.onContinue} />
       </Show>
@@ -578,7 +607,6 @@ export default function TaskRow(props: {
                 run={run()}
                 disabled={disabled()}
                 send={session.send}
-                onSnapshot={session.setRuns}
                 onOpen={session.onOpenFile}
               />
             )}
@@ -622,6 +650,29 @@ export function taskNewestRun(task: TaskItem, runs: Run[]): Run | undefined {
     if (run) return run;
   }
   return undefined;
+}
+
+/** A task the person has pasted and nobody has reported on: when the paste
+ * went wrong it can be copied once more. */
+function handedBrief(run: Run | undefined): Run | undefined {
+  return run?.status === "running" && run.brief && run.tabId !== undefined
+    ? run
+    : undefined;
+}
+
+/** Called inside the click: browsers refuse a later copy. */
+function copyBrief(
+  run: Run,
+  focus: (tabId: number) => void,
+  onFailed: (failed: boolean) => void,
+) {
+  void writeClipboardText(run.brief!).then(
+    () => {
+      onFailed(false);
+      focus(run.tabId!);
+    },
+    () => onFailed(true),
+  );
 }
 
 export function taskLiveRun(task: TaskItem, runs: Run[]): Run | undefined {
@@ -774,10 +825,27 @@ export function TaskItemRow(props: TaskItemRowProps) {
         ?.focus({ preventScroll: true });
   });
   const [resultOpen, setResultOpen] = createSignal(true);
+  const [writing, setWriting] = createSignal<string>();
+  const asking = () => {
+    const run = newest();
+    const closed = task().status === "done" || task().status === "canceled";
+    return run?.status === "question" && !closed ? run : undefined;
+  };
+  const writes = () => {
+    const run = liveRun();
+    return run?.canSend && !run.byHand ? run : undefined;
+  };
+  const writesNow = () => {
+    const run = writes();
+    return run && (asking() || writing() === run.runId) ? run : undefined;
+  };
+  const [notCopied, setNotCopied] = createSignal(false);
   const waitingBrief = () => {
     const run = newest();
     return !!run && run.status === "waiting_paste" && !isTypingPaste(run);
   };
+  // Freebuff's card has one button; the others are in its menu.
+  const onlyCopy = () => waitingBrief() && !!newest()?.byHand;
   createEffect(waitingBrief, (waiting) => {
     if (waiting) props.onOpen?.();
   });
@@ -975,6 +1043,28 @@ export function TaskItemRow(props: TaskItemRowProps) {
                       Open tab
                     </MenuItem>
                   </Show>
+                  <Show when={handedBrief(newest())}>
+                    {(run) => (
+                      <MenuItem
+                        class="min-h-7 py-0 text-xs"
+                        onSelect={() =>
+                          copyBrief(run(), session.focus, setNotCopied)
+                        }
+                      >
+                        Copy & open tab
+                      </MenuItem>
+                    )}
+                  </Show>
+                  <Show when={!writesNow() && writes()}>
+                    {(run) => (
+                      <MenuItem
+                        class="min-h-7 py-0 text-xs"
+                        onSelect={() => setWriting(run().runId)}
+                      >
+                        Message
+                      </MenuItem>
+                    )}
+                  </Show>
                   <Show when={stopRun()}>
                     {(run) => (
                       <MenuItem
@@ -1035,6 +1125,47 @@ export function TaskItemRow(props: TaskItemRowProps) {
           )}
         </Show>
       </div>
+      <Show when={writesNow()}>
+        {(run) => (
+          <div class="ml-9 min-w-0">
+            <MessageForm
+              scope={session.scope}
+              run={run()}
+              disabled={session.busy()}
+              send={session.send}
+              onSnapshot={session.setRuns}
+              onClose={writing() ? () => setWriting(undefined) : undefined}
+            />
+          </div>
+        )}
+      </Show>
+      <Show
+        when={
+          !props.opened && asking()?.byHand && asking()?.tabId !== undefined
+        }
+      >
+        <div class="ml-9">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => session.focus(asking()!.tabId!)}
+          >
+            Open tab
+          </Button>
+        </div>
+      </Show>
+      <Show when={notCopied() && handedBrief(newest())}>
+        {(run) => (
+          <div class="ml-9 flex min-w-0 flex-col items-start gap-1">
+            <PasteText
+              text={run().brief!}
+              tabId={run().tabId}
+              focus={session.focus}
+              failed
+            />
+          </div>
+        )}
+      </Show>
       <Show when={session.continuing()?.row === `task:${task().id}`}>
         <div class="ml-9 min-w-0">
           <ContinueBox session={session} canStart={canContinue()} />
@@ -1103,7 +1234,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
       <Show when={props.opened}>
         <div class="ml-9 flex min-w-0 flex-col gap-2 border-l-2 border-koma-border pl-2">
           <Show when={resultOpen()}>
-            <Show when={reportText()}>
+            <Show when={!asking() && reportText()}>
               {(report) => (
                 <p class="whitespace-pre-wrap break-words">{report()}</p>
               )}
@@ -1129,24 +1260,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
                     tabId={run().tabId}
                     focus={session.focus}
                     typing={isTypingPaste(run())}
-                  >
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={session.busy()}
-                      onClick={() => {
-                        void session.act({
-                          kind: "dismissBrief",
-                          runId: run().runId,
-                          revision: run().revision,
-                        });
-                      }}
-                    >
-                      {run().pasteState === "pasted"
-                        ? "I sent it"
-                        : "I pasted it"}
-                    </Button>
-                  </PasteText>
+                  />
                 </div>
               </Show>
             )}
@@ -1186,7 +1300,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
                 Open tab
               </Button>
             </Show>
-            <Show when={stopRun()}>
+            <Show when={!onlyCopy() && stopRun()}>
               {(run) => (
                 <Button
                   variant="outline"
@@ -1197,7 +1311,7 @@ export function TaskItemRow(props: TaskItemRowProps) {
                 </Button>
               )}
             </Show>
-            <Show when={newest()?.canTakeover}>
+            <Show when={!onlyCopy() && newest()?.canTakeover}>
               <Button
                 variant="outline"
                 disabled={session.busy()}
@@ -1237,7 +1351,6 @@ export function TaskItemRow(props: TaskItemRowProps) {
                 run={{ ...run(), artifact: undefined }}
                 disabled={session.busy()}
                 send={session.send}
-                onSnapshot={session.setRuns}
                 onOpen={session.onOpenFile}
               />
             )}

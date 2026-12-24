@@ -801,3 +801,37 @@ fn clicks_scrolling_and_answers_to_queries_are_not_typing() {
         assert!(!only_reports(typed.as_bytes()), "{typed:?}");
     }
 }
+
+#[test]
+fn an_enter_is_told_apart_from_a_paste_and_from_keys_that_submit_nothing() {
+    let bytes = |text: &str| entered(&InputPayload::Bytes(text.as_bytes().to_vec()));
+    assert_eq!(bytes("\r"), (1, true));
+    assert_eq!(bytes("\x1b[13u"), (0, true));
+    assert_eq!(bytes("\x1b[200~a\rb\x1b[201~"), (15, false), "a paste alone sends nothing");
+    assert_eq!(bytes("\x1b[200~a\x1b[201~\r"), (14, true));
+    for quiet in ["\x1b\r", "\x1b[13;2u", "\x1b[C", "\x1b[3~"] {
+        assert_eq!(bytes(quiet), (0, false), "{quiet:?}");
+    }
+    #[cfg(feature = "native-vt")]
+    {
+        use super::super::native_input::NativeInput as Input;
+        let key = |key, action, mods, utf8: &str| {
+            entered(&InputPayload::Native(Input::Key {
+                key,
+                action,
+                mods,
+                utf8: Some(utf8.into()),
+                unshifted_codepoint: None,
+                fallback: None,
+            }))
+        };
+        assert_eq!(key(58, 1, 0, "\r"), (0, true));
+        assert_eq!(key(97, 1, 32, "\r"), (0, true), "Num Lock is on");
+        assert_eq!(key(58, 1, 1, "\r"), (0, false), "Shift+Enter is a new line");
+        assert_eq!(key(58, 0, 0, ""), (0, false), "released");
+        assert_eq!(key(20, 1, 0, "é"), (2, false));
+        let text = || "do it".to_owned();
+        assert_eq!(entered(&InputPayload::Native(Input::Paste { text: text() })), (5, false));
+        assert_eq!(entered(&InputPayload::Native(Input::Submit { text: text() })), (5, true));
+    }
+}

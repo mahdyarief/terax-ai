@@ -15,7 +15,6 @@ type Props = {
   run: Run;
   disabled: boolean;
   send: (request: WorkerRequest) => Promise<WorkerResult>;
-  onSnapshot: (runs: Run[]) => void;
   onOpen?: (path: string) => void;
 };
 
@@ -98,9 +97,17 @@ export function OpenFileButton(props: {
   );
 }
 
-export default function WorkerHandoff(props: Props) {
+/** One message to a worker. Its draft stays until it is delivered. */
+export function MessageForm(props: {
+  scope: Scope;
+  run: Run;
+  disabled: boolean;
+  send: Props["send"];
+  onSnapshot: (runs: Run[]) => void;
+  /** The person asked for the form, so it takes the keyboard and can close. */
+  onClose?: () => void;
+}) {
   const [message, setMessage] = createSignal("");
-  const [artifact, setArtifact] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   let pending = false;
@@ -112,15 +119,12 @@ export default function WorkerHandoff(props: Props) {
     alive = false;
   });
 
-  const sendKey = () => `${message()}\u0000${artifact()}`;
-
   async function send() {
     if (pending || props.disabled) return;
     const text = message().trim();
     if (!text) return;
-    const attachment = artifact().trim();
-    if (sendKey() !== key) {
-      key = sendKey();
+    if (message() !== key) {
+      key = message();
       requestId = nextRequestId();
     }
     pending = true;
@@ -135,14 +139,13 @@ export default function WorkerHandoff(props: Props) {
         revision: props.run.revision,
         requestId,
         message: text,
-        ...(attachment ? { artifact: attachment } : {}),
       });
       if (!alive || current !== seq) return;
       props.onSnapshot(result.runs ?? []);
       setMessage("");
-      setArtifact("");
       key = "";
       requestId = "";
+      props.onClose?.();
     } catch (e) {
       if (!alive || current !== seq) return;
       setError(errorText(e));
@@ -152,6 +155,56 @@ export default function WorkerHandoff(props: Props) {
     }
   }
 
+  return (
+    <form
+      aria-label={`Send message to ${props.run.tabName}`}
+      class="flex min-w-0 flex-col gap-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      <textarea
+        ref={(el) => {
+          if (props.onClose) setTimeout(() => el.focus());
+        }}
+        aria-label={`Message to ${props.run.tabName}`}
+        placeholder={`Message to ${props.run.tabName}`}
+        class="min-h-16 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
+        value={message()}
+        disabled={busy() || props.disabled}
+        onInput={(e) => setMessage(e.currentTarget.value)}
+      />
+      <div class="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          type="submit"
+          disabled={busy() || props.disabled || !message().trim()}
+        >
+          Send
+        </Button>
+        <Show when={props.onClose}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy()}
+            onClick={() => props.onClose?.()}
+          >
+            Cancel
+          </Button>
+        </Show>
+      </div>
+      <Show when={error()}>
+        <p role="alert" class="select-text text-destructive">
+          {error()}
+        </p>
+      </Show>
+    </form>
+  );
+}
+
+/** The files a worker reported and the messages of its run. */
+export default function WorkerHandoff(props: Props) {
   const openButton = (path: () => string) => (
     <OpenFileButton
       {...props}
@@ -160,7 +213,7 @@ export default function WorkerHandoff(props: Props) {
       path={path()}
       label={`Open ${path()}`}
       ariaLabel={`Open artifact ${path()} for ${props.run.tabName}`}
-      disabled={busy() || props.disabled}
+      disabled={props.disabled}
     />
   );
 
@@ -185,49 +238,6 @@ export default function WorkerHandoff(props: Props) {
             )}
           </For>
         </div>
-      </Show>
-      <Show when={props.run.canSend}>
-        <form
-          aria-label={`Send message to ${props.run.tabName}`}
-          class="flex flex-col gap-1"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void send();
-          }}
-        >
-          <label class="flex flex-col gap-1">
-            Message to {props.run.tabName}
-            <textarea
-              aria-label={`Message to ${props.run.tabName}`}
-              class="min-h-16 resize-y border border-koma-border bg-koma-bg p-2 text-xs"
-              value={message()}
-              disabled={busy() || props.disabled}
-              onInput={(e) => setMessage(e.currentTarget.value)}
-            />
-          </label>
-          <label class="flex flex-col gap-1">
-            Artifact path (optional)
-            <input
-              aria-label={`Artifact for ${props.run.tabName}`}
-              class="min-w-0 border border-koma-border bg-koma-bg p-2 text-xs"
-              value={artifact()}
-              disabled={busy() || props.disabled}
-              onInput={(e) => setArtifact(e.currentTarget.value)}
-            />
-          </label>
-          <Button
-            size="sm"
-            type="submit"
-            disabled={busy() || props.disabled || !message().trim()}
-          >
-            Send
-          </Button>
-        </form>
-      </Show>
-      <Show when={error()}>
-        <p role="alert" class="select-text text-destructive">
-          {error()}
-        </p>
       </Show>
     </div>
   );

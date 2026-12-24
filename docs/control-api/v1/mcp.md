@@ -190,8 +190,10 @@ For `agent_spawn`:
   Quotes and leading `NAME=value` entries work. A leading `PATH=` also decides
   where the program is looked up; its relative entries are ignored.
 - For an agent set to manual briefs, approval opens the agent and the panel
-  shows the brief with a Copy button. The person pastes it; Terax never types
-  into the terminal.
+  shows the brief with a "Copy & open tab" button. The person pastes it; Terax
+  never types into the terminal. The wait ends when the person presses Enter
+  there after a text about as long as the brief, or with the worker's first
+  call.
 
 ### Proposal flow and human review
 

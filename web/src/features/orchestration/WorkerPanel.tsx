@@ -74,14 +74,12 @@ type Request =
   | { kind: "takeover"; runId: string; revision: number }
   | { kind: "returnRun"; runId: string; revision: number }
   | { kind: "stopRun"; runId: string; revision: number }
-  | { kind: "dismissBrief"; runId: string; revision: number }
   | {
       kind: "sendMessage";
       runId: string;
       revision: number;
       requestId: string;
       message: string;
-      artifact?: string;
     }
   | {
       kind: "resolveArtifact";
@@ -154,6 +152,8 @@ export type Run = {
   canStop?: boolean;
   role?: string | null;
   canSend?: boolean;
+  /** Freebuff: only a person writes to it, in its own tab. */
+  byHand?: boolean;
   startedAt?: number;
   updatedAt?: number;
   child?: boolean;

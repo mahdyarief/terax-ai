@@ -14,6 +14,7 @@ import WorkerPanel, {
   type WorkerPanelProps,
   type WorkerRequest,
   type WorkerResult,
+  type Run,
 } from "../WorkerPanel";
 import { DISPLAY_FIELDS, HOST_KEYS, refuseUnknown } from "./hostMember";
 
@@ -1221,11 +1222,101 @@ describe("rows, menus and text", () => {
     expect(view.queryByRole("button", { name: "Copy" })).toBeNull();
     const row = view.getByText("Do the thing").closest("article")!;
     expect(within(row).queryByRole("button", { name: "Open tab" })).toBeNull();
-    fireEvent.click(view.getByRole("button", { name: "I pasted it" }));
-    await waitFor(() => expect(kinds(send)).toContain("dismissBrief"));
     expect(
-      send.mock.calls.find(([r]) => r.kind === "dismissBrief")![0],
-    ).toMatchObject({ kind: "dismissBrief", runId: "rp", revision: 1 });
+      within(row).queryByRole("button", { name: /pasted|sent/ }),
+    ).toBeNull();
+    expect(kinds(send)).not.toContain("dismissBrief");
+  });
+
+  const talk = async (run: Partial<Run>, title = "Talk") => {
+    const full: Run = {
+      runId: "rt",
+      tabName: "helper",
+      title,
+      status: "running",
+      revision: 1,
+      canTakeover: false,
+      canStop: true,
+      canSend: true,
+      provider: "claude",
+      tabId: 9,
+      ...run,
+    };
+    const asks = full.status === "question";
+    return mount({
+      initial: {
+        ...base,
+        tasks: [
+          task(1, asks ? "needs_you" : "in_progress", {
+            title,
+            runs: ["rt"],
+            ...(asks ? { reason: "question" as const } : {}),
+          }),
+        ],
+        runs: [full],
+      },
+    });
+  };
+  const more = async (name = "More: Talk") => {
+    fireEvent.click(screen.getByRole("button", { name }));
+    await menus();
+  };
+
+  it("asks for a message only after a question or from the menu", async () => {
+    const quiet = await talk({});
+    fireEvent.click(quiet.view.getByRole("button", { name: /^Talk/ }));
+    flush();
+    expect(quiet.view.queryByRole("form")).toBeNull();
+    await more();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Message" }));
+    flush();
+    expect(quiet.view.getAllByRole("textbox")).toHaveLength(1);
+    fireEvent.input(quiet.view.getByRole("textbox"), {
+      target: { value: "Use the blue one" },
+    });
+    flush();
+    fireEvent.submit(quiet.view.getByRole("form"));
+    await waitFor(() => expect(kinds(quiet.send)).toContain("sendMessage"));
+    await waitFor(() => expect(quiet.view.queryByRole("form")).toBeNull());
+    cleanup();
+
+    const asked = await talk({ status: "question", report: "Which one?" });
+    expect(asked.view.getByText("Question: Which one?")).toBeTruthy();
+    expect(asked.view.getAllByRole("textbox")).toHaveLength(1);
+    expect(asked.view.getByRole("button", { name: "Send" })).toBeTruthy();
+  });
+
+  it("never offers a message to Freebuff: its question leads to its tab", async () => {
+    const freebuff = { provider: "freebuff", byHand: true };
+    const asked = await talk({
+      ...freebuff,
+      status: "question",
+      report: "Which one?",
+    });
+    expect(asked.view.queryByRole("form")).toBeNull();
+    const row = asked.view
+      .getByText("Question: Which one?")
+      .closest("article")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Open tab" }));
+    expect(asked.focus).toHaveBeenCalledWith(9);
+    await more();
+    expect(screen.queryByRole("menuitem", { name: "Message" })).toBeNull();
+    cleanup();
+
+    const running = await talk({ ...freebuff, brief: "Do the thing" });
+    expect(running.view.queryByText("Do the thing")).toBeNull();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText }, userAgent: "" });
+    try {
+      await more();
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Copy & open tab" }),
+      );
+      await waitFor(() => expect(running.focus).toHaveBeenCalledWith(9));
+      expect(writeText).toHaveBeenCalledWith("Do the thing");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("names the tab to paste in, once", async () => {

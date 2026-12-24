@@ -114,6 +114,11 @@ struct Live {
     /// The brief of a manual agent until the person has handled it. Terax
     /// shows it and types it into the terminal only when the agent is automatic.
     paste: Option<String>,
+    /// The brief after the person handed it over, to copy it once more until
+    /// the first report.
+    handed: Option<String>,
+    /// Something wakes the panel when the person presses Enter in its tab.
+    watched: bool,
     /// What became of typing the brief, shown while the run waits for its paste.
     paste_state: Option<&'static str>,
     task_revision: u32,
@@ -164,6 +169,7 @@ impl Live {
         self.report = Some(message.to_owned());
         self.artifact = artifact;
         self.paste = None;
+        self.handed = None;
         self.paste_state = None;
         self.report_state = state
             .filter(|s| matches!(*s, "question" | "failed" | "done"))
@@ -185,9 +191,27 @@ impl Live {
     /// Terax types, its own result decides.
     fn called(&mut self) {
         if self.paste.is_some() && self.paste_state != Some("typing") {
-            self.paste = None;
-            self.paste_state = None;
-            self.updated_at = clock();
+            self.hand_over();
+        }
+    }
+    fn hand_over(&mut self) {
+        if let Some(brief) = self.paste.take() {
+            self.handed = Some(brief);
+        }
+        self.paste_state = None;
+        self.updated_at = clock();
+    }
+    /// The person pressed Enter after the brief was offered, with enough text
+    /// before it to be the brief: Freebuff's start screen takes an Enter too.
+    /// Text that Terax pasted itself needs only the Enter.
+    fn submitted(&mut self, (at, text): (u64, usize)) {
+        let enough = match (&self.paste, self.paste_state) {
+            (None, _) | (_, Some("typing")) => false,
+            (Some(_), Some("pasted")) => true,
+            (Some(brief), _) => text * 2 >= brief.len(),
+        };
+        if enough && at > self.updated_at {
+            self.hand_over();
         }
     }
     /// An answer to a question clears the Needs you reason at once.
@@ -235,10 +259,11 @@ impl Live {
         }
         self.updated_at = clock();
     }
-    /// Take over when a person last typed in this terminal.
+    /// Take over when a person last typed and pressed Enter in this terminal.
     fn look(&mut self, state: &PtyState) {
         if let Some(session) = state.session_handle(self.pty) {
             self.hands.typed_at = session.typed_at();
+            self.submitted(*session.submitted().borrow());
         }
     }
     /// Follow the bound tab by id; a rename or move never rebinds the run.
@@ -922,8 +947,8 @@ impl Workers {
             .get_mut(run_id)
             .filter(|r| stoppable(r, &view.scope.space_id, view.activation_epoch, revision))
             .ok_or("stale_context")?;
-        run.paste = None;
-        run.paste_state = None;
+        // Older pages have a button for it.
+        run.hand_over();
         Ok(())
     }
 
@@ -1085,6 +1110,7 @@ impl Workers {
             None => false,
         };
         self.refresh_runs(&app.state::<PtyState>(), view, model);
+        self.watch_pastes(app);
         if ended {
             if let Some(c) = self.coordinators.get_mut(&view.scope.space_id) {
                 c.cancel_proposals();
@@ -1092,6 +1118,32 @@ impl Workers {
             self.coordinator_ended(&view.scope.space_id, clock());
         }
         self.forget_exited(&view.scope.space_id, view.activation_epoch);
+    }
+
+    /// Enter in a tab changes nothing else that would wake the panel.
+    fn watch_pastes(&mut self, app: &AppHandle) {
+        for (id, run) in &mut self.live {
+            if run.watched || run.paste.is_none() {
+                continue;
+            }
+            let Some(session) = app.state::<PtyState>().session_handle(run.pty) else { continue };
+            run.watched = true;
+            let (app, id, mut enter) = (app.clone(), id.clone(), session.submitted());
+            tauri::async_runtime::spawn(async move {
+                while enter.changed().await.is_ok() {
+                    let (app, id) = (app.clone(), id.clone());
+                    let waits = fs::blocking(move || {
+                        panel_topic::sync(&app, None);
+                        let host = app.state::<Mutex<Workers>>();
+                        let host = host.lock().map_err(|_| "worker registry unavailable")?;
+                        Ok(host.live.get(&id).is_some_and(|run| run.paste.is_some()))
+                    });
+                    if waits.await != Ok(true) {
+                        break;
+                    }
+                }
+            });
+        }
     }
 
     /// Replaces the contact copy; true when that pty's answer for a tracked
@@ -1251,6 +1303,10 @@ impl Workers {
             if run.is_free() {
                 row["free"] = json!(true);
             }
+            // Only a person writes to Freebuff, in its own tab.
+            if run.is_freebuff() {
+                row["byHand"] = json!(true);
+            }
             if let Some(reach) = run.reach(&self.contacts, now) {
                 row["reach"] = json!(reach);
             }
@@ -1261,8 +1317,10 @@ impl Workers {
                 row["artifact"] = json!(result.path);
             }
             // The brief can hold team instructions; only who may assign reads it.
-            if run_status(run) == "waiting_paste" && view.permissions.allows(Permission::Assign) {
-                if let Some(brief) = &run.paste {
+            if matches!(run_status(run), "waiting_paste" | "running")
+                && view.permissions.allows(Permission::Assign)
+            {
+                if let Some(brief) = run.paste.as_ref().or(run.handed.as_ref()) {
                     row["brief"] = json!(brief);
                 }
                 if let Some(state) = run.paste_state {
@@ -2696,6 +2754,8 @@ fn execute_inner(
                                 artifact: None,
                                 paste: (launches[i].manual || kept.is_some())
                                     .then(|| members[i].brief.clone()),
+                                handed: None,
+                                watched: false,
                                 paste_state: (launches[i].auto && kept.is_none())
                                     .then_some("typing"),
                                 coordinator,
@@ -3352,6 +3412,8 @@ pub(super) mod tests {
             report_state: None,
             artifact: None,
             paste: None,
+            handed: None,
+            watched: false,
             paste_state: None,
             task_revision: 0,
             complete: false,
@@ -3374,6 +3436,44 @@ pub(super) mod tests {
             reach_since: 0,
             seen_freebuff: false,
         }
+    }
+
+    #[test]
+    fn enter_after_the_paste_hands_a_task_over_and_other_enters_do_not() {
+        let brief = "Change the icon and report it with the command below.";
+        let offered = || Live { paste: Some(brief.into()), updated_at: 100, ..live("space") };
+        for (enter, text, why) in [
+            (0, 0, "nobody typed"),
+            (99, brief.len(), "before the task was offered"),
+            (150, 1, "Freebuff's own start screen"),
+            (150, brief.len() / 3, "a short text of the person"),
+        ] {
+            let mut run = offered();
+            run.submitted((enter, text));
+            assert_eq!(run_status(&run), "waiting_paste", "{why}");
+        }
+        let mut typing = Live { paste_state: Some("typing"), ..offered() };
+        typing.submitted((150, brief.len()));
+        assert_eq!(run_status(&typing), "waiting_paste", "Terax's own result decides");
+
+        let mut run = Live { provider: "freebuff".into(), ..offered() };
+        run.submitted((150, brief.len() + 13));
+        assert_eq!(run_status(&run), "running");
+        let mut workers = Workers::default();
+        workers.live.insert("r".into(), run);
+        let scope = SpaceScope::new("boot", "space", "sess").unwrap();
+        let row = |workers: &Workers, permissions| {
+            workers.snapshot(&view_with(&scope, permissions))["runs"][0].clone()
+        };
+        let assign = Permissions::none().allow(Permission::Assign);
+        let shown = row(&workers, assign);
+        assert_eq!((&shown["brief"], &shown["byHand"]), (&json!(brief), &json!(true)));
+        assert!(row(&workers, Permissions::none()).get("brief").is_none());
+        let run = workers.live.get_mut("r").unwrap();
+        run.called();
+        assert!(run.handed.is_some(), "its first call keeps the text until a report");
+        run.set_report_state("Which icon?", None, Some("question"));
+        assert!(row(&workers, assign).get("brief").is_none());
     }
 
     /// Two spawned workers of one provider, bound to real staged tabs.
@@ -3902,6 +4002,16 @@ pub(super) mod tests {
         let viewer = row(&workers, Permissions::none());
         assert_eq!(viewer["status"], "waiting_paste");
         assert!(viewer.get("brief").is_none() && viewer.get("pasteState").is_none());
+
+        // Terax's paste only misses the Enter; the text stays there to copy again.
+        let mut sent = workers.live["r"].paste.clone().map(|text| Live {
+            paste: Some(text),
+            paste_state: Some("pasted"),
+            updated_at: 100,
+            ..live("space")
+        });
+        sent.as_mut().unwrap().submitted((101, 0));
+        assert!(sent.unwrap().paste.is_none());
 
         workers.worker_typed("space", "r", 3, TypeBrief::Stopped);
         let stopped = row(&workers, assign);

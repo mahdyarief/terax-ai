@@ -36,8 +36,10 @@ async function show() {
 
 let text = "";
 let busy = false;
+let asked;
 process.stdin.on("data", (chunk) => {
   const got = chunk.toString("utf8");
+  if (asked && got.includes("\r")) asked();
   log("input", { bytes: chunk.length });
   if (got === "\x03") process.exit(0);
   text += got;
@@ -57,9 +59,22 @@ async function work(task) {
     const result = spawnSync("bash", ["-c", `${program} ${args}`], { encoding: "utf8" });
     log("ran", { args, ok: result.status === 0, out: (result.stdout + result.stderr).slice(0, 300) });
   };
+  const which = task.startsWith("Check") ? "second" : "first";
+  const gate = async (name) => {
+    while (!fs.existsSync(path.join(HOME, "reach-fake", `go-${name}-${which}`))) await sleep(100);
+  };
+  // Until the test saw what the person's own Enter does.
+  await gate("call");
   if (task.includes("Run that last command once")) terax("task inbox");
-  const go = path.join(HOME, "reach-fake", `go-report-${task.startsWith("Check") ? "second" : "first"}`);
-  while (!fs.existsSync(go)) await sleep(100);
+  if (which === "first") {
+    await gate("ask");
+    terax('task report --message "Which icon do you mean?" --state question');
+    process.stdout.write("Which icon do you mean?\r\n> ");
+    await new Promise((resolve) => { asked = resolve; });
+    asked = undefined;
+    log("answered");
+  }
+  await gate("report");
   terax('task report --message "Icon done." --state done');
   process.stdout.write("Reported.\r\n");
 }

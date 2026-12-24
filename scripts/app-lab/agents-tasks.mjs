@@ -1001,7 +1001,7 @@ async function freebuffFlow(run) {
     check(`${label}: says where to paste`, note === `Copy the task, then ${page === narrow ? "paste it and press Enter" : "press Ctrl+V and Enter"} in "${tab}".`, note);
     const copy = row.getByRole("button", { name: "Copy & open tab", exact: true });
     check(`${label}: one main button`, (await copy.count()) === 1);
-    for (const other of ["Copy", "Open tab"]) {
+    for (const other of ["Copy", "Open tab", "I pasted it", "Stop worker", "Take over"]) {
       check(`${label}: no ${other} beside it`, (await row.getByRole("button", { name: other, exact: true }).count()) === 0);
     }
     const shown = await row.locator("pre").textContent();
@@ -1020,17 +1020,59 @@ async function freebuffFlow(run) {
     await sleep(1500); // the tab's terminal takes its size; a wrong paste shows up
     check(`${label}: the button itself sent no byte`, freebuff("input").length === before);
     await run.shot(`freebuff-${id}b2-opened`);
+    // An Enter for Freebuff's own start screen, then the paste, then its Enter.
+    const still = async (why) => {
+      const seen = freebuff("input").length;
+      await sleep(1500);
+      check(`${label}: ${why} keeps the card`, seen === freebuff("input").length && (await run.status(narrow === page ? wide : page, id)) === "Needs you");
+      return seen;
+    };
+    await page.keyboard.press("Enter");
+    await run.wait(`${label}: the lone Enter arrived`, 8000, async () => freebuff("input").length > before);
+    const entered = await still("an Enter without the task");
     await page.keyboard.press("Control+V");
-    await run.wait(`${label}: the paste arrived`, 8000, async () => freebuff("input").length > before);
+    await run.wait(`${label}: the paste arrived`, 8000, async () => freebuff("input").length > entered);
+    await still("a paste without Enter");
     await page.keyboard.press("Enter");
     const task = await run.wait(`${label}: the task arrived`, 8000, async () => freebuff("task")[index]);
     const plain = (text) => text.replace(/\r\n?/g, "\n").trim();
     check(`${label}: the whole task arrived`, plain(task.text) === plain(shown), `${task.text.length} characters`);
     check(`${label}: the text names the exact terax-cli`, /^"\/.*terax-cli"$/.test(task.program ?? ""), task.program);
-    await run.wait(`${label}: its first call worked`, 8000, async () => freebuff("ran").some((e) => e.at >= task.at && e.ok));
     await run.openPanel(page);
-    await both(`${label}: In progress after the paste, without another click`, id, "In progress");
-    await run.shot(`freebuff-${id}c-working`);
+    await both(`${label}: In progress after Enter, without another click`, id, "In progress");
+    check(`${label}: before the worker's first call`, !freebuff("ran").some((e) => e.at >= task.at));
+    const menu = async (name) => {
+      await row.getByRole("button", { name: /^More:/ }).click();
+      await page.getByRole("menuitem", { name: "Open tab", exact: true }).waitFor({ timeout: 5000 });
+      const items = (await page.getByRole("menuitem").allInnerTexts()).map((item) => item.trim());
+      check(`${label}: ${name}`, items.includes("Copy & open tab") && !items.includes("Message"), items.join(", "));
+      await run.shot(`freebuff-${id}c-working`);
+      await page.keyboard.press("Escape");
+    };
+    await menu("the menu still copies the task and has no message");
+    const noForm = async (when) => {
+      for (const [name, other] of pages) {
+        await run.openPanel(other);
+        check(`${label}: no message field ${when} in ${name}`, (await run.panel(other).getByRole("textbox").count()) === 0);
+      }
+    };
+    await noForm("while it works");
+    run.open(`call-${label}`);
+    await run.wait(`${label}: its first call worked`, 8000, async () => freebuff("ran").some((e) => e.at >= task.at && e.ok));
+    if (id === 1) {
+      run.open(`ask-${label}`);
+      await both(`${label}: its question needs the person`, id, "Needs you");
+      await noForm("for its question");
+      const text = (await row.innerText()).replace(/\s+/g, " ");
+      check(`${label}: the row shows the question and Open tab once`, text.includes("Question: Which icon do you mean?") && (await row.getByRole("button", { name: "Open tab", exact: true }).count()) === 1, text);
+      await run.shot(`freebuff-${id}c2-asks`);
+      await row.getByRole("button", { name: "Open tab", exact: true }).click();
+      await run.wait(`${label}: the keyboard is in the terminal again`, 5000, () =>
+        page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Terminal input"));
+      await page.keyboard.type("the blue one");
+      await page.keyboard.press("Enter");
+      await run.wait(`${label}: the answer arrived`, 8000, async () => freebuff("answered").length === 1);
+    }
     run.open(`report-${label}`);
     await both(`${label}: Waiting after the report`, id, "Waiting");
     run.open(`complete-${label}`);
@@ -1100,14 +1142,18 @@ async function monitorFlow(run) {
   const approval = await run.approveIn(wide);
   if (approval.error) fail(`approval refused: ${approval.error}`);
   await run.wait("the worker started", 15_000, async () => freebuff("started").length === 2);
-  // Without a paste, so every byte the stand-ins get would be from Terax.
-  await run.openPanel(wide);
-  const row = run.panel(wide).locator('article[data-task-id="1"]');
-  await run.wait("I pasted it", 10_000, async () => {
-    const pasted = row.getByRole("button", { name: "I pasted it", exact: true });
-    if (!(await pasted.isVisible().catch(() => false))) await row.locator("button[aria-expanded]").filter({ has: wide.locator("[data-task-title]") }).click();
-    await pasted.click({ timeout: 2000 });
-    return true;
+  // Without a paste, so every byte the stand-ins get would be from Terax: an
+  // older page's "I pasted it" ends the wait.
+  await run.wait("an older page says that it is pasted", 10_000, async () => {
+    const frame = run.workspaceFrames.findLast((entry) => entry.label === "wide");
+    const space = frame.spaces.find((entry) => entry.id === "default");
+    const scope = { spaceId: "default", activationEpoch: space.orchestration.activationEpoch, bootId: frame.stamp.bootId };
+    return wide.evaluate(async (scope) => {
+      const call = (action) => globalThis.__TAURI_INTERNALS__.invoke("orchestration_workers", { request: { ...scope, action } });
+      const run = (await call({ kind: "list" })).runs.find((entry) => entry.status === "waiting_paste");
+      await call({ kind: "dismissBrief", runId: run.runId, revision: run.revision });
+      return true;
+    }, scope);
   });
   await run.wait("the task is In progress", 10_000, async () => (await run.status(wide, 1)) === "In progress");
 
