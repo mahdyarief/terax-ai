@@ -457,7 +457,7 @@ it("puts the approval mode at the top and shows the allowed line with End once",
   expect(mode.textContent).toBe("Always allow");
   expect(
     view.getByText(
-      "Workers start without asking, at most 3 at once, at your cost.",
+      "Workers start without asking, at most 4 at once, at your cost.",
     ),
   ).toBeTruthy();
   expect(mode.closest("details")).toBeNull();

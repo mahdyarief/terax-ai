@@ -79,7 +79,7 @@ export function ApprovalMode(props: {
         </div>
         <Show when={value() === "always"}>
           <p class="break-words text-koma-dim">
-            Workers start without asking, at most 3 at once, at your cost.
+            Workers start without asking, at most 4 at once, at your cost.
           </p>
         </Show>
         <Show when={error()}>

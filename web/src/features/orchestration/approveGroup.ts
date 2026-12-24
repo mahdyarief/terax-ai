@@ -32,7 +32,9 @@ export type ApproveOutcome =
       requestId: string;
     };
 
-export const ALLOW_AT_ONCE = 3;
+/** As MAX_ACTIVE_WORKERS_PER_SPACE of the host. */
+export const MAX_WORKERS = 4;
+export const ALLOW_AT_ONCE = MAX_WORKERS;
 export const ALLOW_TOTAL = 10;
 
 export const GENERAL_ERROR = "That did not work. Try again.";
@@ -109,7 +111,7 @@ const ERROR_TEXT: Record<string, string> = {
   conflict:
     "Something else changed first, or a worker already has that name. Check the worker list, then try again.",
   limit_reached:
-    "Three workers are already open in this Space. A finished worker counts until you stop it or close its tab. End one, then try again.",
+    "Four workers are already open in this Space. A finished worker counts until you stop it or close its tab. End one, then try again.",
   cancelled: "This start was canceled. Review the workers again.",
   invalid_input:
     "That title or note is empty, too long or has characters that are not allowed.",
@@ -117,9 +119,9 @@ const ERROR_TEXT: Record<string, string> = {
     "The task text is empty, too long, or has characters that are not allowed.",
   "Missing task": "Write a task for each worker first.",
   "missing member": "This review no longer fits. Review the workers again.",
-  "Too many workers": "You can start one to three workers at a time.",
-  "expected one to three workers":
-    "You can start one to three workers at a time.",
+  "Too many workers": "You can start one to four workers at a time.",
+  "expected one to four workers":
+    "You can start one to four workers at a time.",
   "invalid or duplicate tab name":
     "Each worker needs its own short name. Change the names and try again.",
   "invalid worker name": "That worker name is not allowed. Choose another.",

@@ -9,7 +9,7 @@ use crate::modules::agent_command;
 use crate::modules::web_remote::access::AccessScope;
 use terax_state::settings::Settings;
 
-pub(super) const MAX_AT_ONCE: u32 = 3;
+pub(super) const MAX_AT_ONCE: u32 = crate::modules::agent_tasks::MAX_ACTIVE_WORKERS_PER_SPACE as u32;
 pub(super) const MAX_TOTAL: u32 = 10;
 
 /// The resolved command of a provider that an allowance remembers. Any saved
@@ -268,7 +268,7 @@ pub(super) fn auto_stop(
     approval == Approval::Always && own_worker(run, pty, space, epoch, host_session)
 }
 
-/// The 3-worker limit of a Space and activation, counted from live runs. A
+/// The 4-worker limit of a Space and activation, counted from live runs. A
 /// finished or taken-over worker that is still open holds its slot until it
 /// exits or is stopped.
 pub(super) fn at_capacity(live: &HashMap<String, Live>, space: &str, epoch: u64) -> bool {
@@ -301,7 +301,7 @@ pub(super) fn limit_reached(finished_own: bool, cli: Option<&str>) -> Value {
     let program = crate::modules::agent_adapters::reach::program(cli);
     let advice = if finished_own {
         format!(
-            "Three workers are already open, and at least one has finished. Give it this task with \
+            "Four workers are already open, and at least one has finished. Give it this task with \
              agent_assign, or run `{program} agent assign --tab <name> --brief <text> --request-id <id>` \
              on the command line. For another agent, use agent_stop, or the \
              same program with `agent stop --tab <name> --request-id <id>`, to end a finished worker, then \
@@ -309,7 +309,7 @@ pub(super) fn limit_reached(finished_own: bool, cli: Option<&str>) -> Value {
         )
     } else {
         format!(
-            "Three workers are already running. Use agent_wait, or run `{program} agent wait` on the \
+            "Four workers are already running. Use agent_wait, or run `{program} agent wait` on the \
              command line, and try again."
         )
     };
@@ -367,7 +367,7 @@ mod tests {
         let bare = limit_reached(false, None);
         assert_eq!(
             bare["advice"],
-            "Three workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
+            "Four workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
         );
     }
 

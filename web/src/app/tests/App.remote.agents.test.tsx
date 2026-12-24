@@ -1221,7 +1221,7 @@ it("keeps an approval error readable when waiting is 0 in /app", async () => {
   fireEvent.click(await view.findByRole("button", { name: "Approve 1" }));
   const alert = await view.findByRole("alert");
   expect(alert.textContent).toContain(
-    "Three workers are already open",
+    "Four workers are already open",
   );
   expect(view.getByText("coordinator wants 1 worker")).toBeTruthy();
 });

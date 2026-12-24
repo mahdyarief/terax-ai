@@ -240,13 +240,13 @@ closed tasks.
   loads one or more into the draft, then reviews and launches them via the
   normal Reserve → Approve flow. The model is shown before approval and is part
   of what is approved. A coordinator cannot approve its own request.
-- Loading uses the human-only action `claimProposals { ids }` with 1 to 3
+- Loading uses the human-only action `claimProposals { ids }` with 1 to 4
   distinct ids. It returns `members` in the requested order and is all or
   nothing: if one id is expired or already claimed, none is taken.
-- A Space runs at most 3 workers.
+- A Space runs at most 4 workers.
 - `agent_assign`/`task_create` target an existing worker and create a follow-up
   run in that worker's tab, under its name; they require human review before
-  launch. The run takes the old one's place, so it also works with 3 workers
+  launch. The run takes the old one's place, so it also works with 4 workers
   open. Their result has `delivery`, `name`, `sameTab` and `conversation`, and
   `conversationReason` when a new conversation is started. See
   [Continuing a conversation](#continuing-a-conversation) for when it gets a tab

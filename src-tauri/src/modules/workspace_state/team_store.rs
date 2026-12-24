@@ -68,7 +68,7 @@ pub(super) fn set_approval(path: &Path, approval: super::worker_roles::Approval)
 }
 
 pub(super) fn compose(team: &Team, members: &[Member]) -> Result<Vec<Member>, String> {
-    if members.len() > 3 {
+    if members.len() > crate::modules::agent_tasks::MAX_BATCH_MEMBERS {
         return Err("Too many workers".into());
     }
     members
