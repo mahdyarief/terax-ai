@@ -578,6 +578,17 @@ exec "$(dirname "$0")/claude" "$@"
     if (await show.count() && await show.isVisible().catch(() => false)) await show.click();
   }
 
+  /** Shows the main tab that holds a worker's sub tab; false when none does. */
+  async showWorker(page, name) {
+    const sub = page.getByRole("tablist", { name: "Workspace tabs" }).getByRole("tab", { name: new RegExp(name) }).filter({ visible: true });
+    if (await sub.count()) return true;
+    for (const main of await page.getByRole("tablist", { name: "Main tabs" }).getByRole("tab").filter({ visible: true }).all()) {
+      await main.click();
+      if (await sub.first().waitFor({ timeout: 700 }).then(() => true, () => false)) return true;
+    }
+    return false;
+  }
+
   /** Opens the reported file of a task from another tab and expects its text. */
   async openFile(page, id, step) {
     const row = this.panel(page).locator(`article[data-task-id="${id}"]`);

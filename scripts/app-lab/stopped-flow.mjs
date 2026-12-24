@@ -15,6 +15,7 @@ export async function stoppedFlow(run, check) {
   const look = async (name) => {
     for (const [, page] of pages) {
       await closePanel(page);
+      await run.showWorker(page, name);
       await tab(page, name).first().click();
     }
   };

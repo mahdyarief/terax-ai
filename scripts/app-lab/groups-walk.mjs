@@ -45,6 +45,12 @@ export async function walkFlow(run, check, { phone = false } = {}) {
   });
   let step = 0;
   const shot = async (name) => {
+    // Whatever stands beside it, the main tab in front shows some of its name.
+    const room = await page.evaluate(() => {
+      const list = [...document.querySelectorAll('[role=tablist][aria-label="Main tabs"]')].find((e) => e.getClientRects().length);
+      return list?.querySelector("[data-tab-active] [role=tab] > span.truncate")?.getBoundingClientRect().width;
+    });
+    if (room !== undefined) check(`${name}: the main tab in front shows its name`, room >= 12, `${Math.round(room)} px`);
     fs.mkdirSync(run.options.out, { recursive: true });
     for (const scheme of ["light", "dark"]) {
       await page.emulateMedia({ colorScheme: scheme });

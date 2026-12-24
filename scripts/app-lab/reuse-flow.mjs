@@ -5,7 +5,7 @@
 export async function reuseFlow(run, check) {
   const { wide, narrow } = run;
   const pages = [["wide", wide], ["narrow", narrow]];
-  const tabs = (page) => page.getByRole("tab").evaluateAll((all) => all.map((tab) => tab.textContent.trim()));
+  const tabs = (page) => page.getByRole("tablist", { name: /^(Main|Workspace) tabs$/ }).getByRole("tab").evaluateAll((all) => all.map((tab) => tab.textContent.trim()));
   const count = async (page, name) => (await tabs(page)).filter((tab) => tab.includes(name)).length;
   const answer = async (label) => (await run.waitEvent(`answer ${label}`, (e) => e.event === "answer" && e.label === label, 40_000)).answer;
   const task = (head) => run.waitEvent(`${head} runs`, (e) => e.event === "task" && e.head === head, 40_000);
@@ -44,6 +44,7 @@ export async function reuseFlow(run, check) {
   const closeList = async () => { if (await list(narrow).isVisible().catch(() => false)) await toggle(narrow); };
   const type = async (page, name, act) => {
     await closeList();
+    await run.showWorker(page, name);
     await page.getByRole("tab", { name: new RegExp(`^${name}|${name}`) }).first().click();
     await run.wait(`the keyboard is in ${name}`, 8000, async () => {
       await page.mouse.click(700, 400);
@@ -63,6 +64,7 @@ export async function reuseFlow(run, check) {
   const one = await task("oc one");
   check("task 1 starts a worker", (await answer("oc-1")).status === "starting");
   const before = await run.wait("the tab of task 1", 10_000, async () => {
+    await run.showWorker(wide, "builder");
     const seen = await tabs(wide);
     return seen.some((tab) => tab.includes("builder")) ? seen : null;
   });
@@ -76,9 +78,10 @@ export async function reuseFlow(run, check) {
   check("the next task goes on in the same tab and conversation", follow.name === "builder" && follow.sameTab === true && follow.conversation === "continues", JSON.stringify(follow));
   check("opencode resumed the same session after the old process ended", two.resumed && two.session === one.session && !two.oldAlive);
   for (const [name, page] of pages) {
+    await closePanel(page);
+    await run.showWorker(page, "builder");
     await run.wait(`one tab in ${name}`, 8000, async () => (await count(page, "builder")) === 1);
     check(`${name} has the same tabs as before`, JSON.stringify(await tabs(page)) === JSON.stringify(before) || page === narrow, JSON.stringify(await tabs(page)));
-    await closePanel(page);
     await page.getByRole("tab", { name: /builder/ }).first().click();
   }
   await run.shot("reuse-1-second-task");

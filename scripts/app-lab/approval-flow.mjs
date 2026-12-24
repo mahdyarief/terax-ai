@@ -104,7 +104,7 @@ export async function approvalFlow(run, check, { cli = false, own = false } = {}
   await gone("after Approve");
   await run.wait("the worker's tab", 15_000, async () => {
     await spaceOf("wide", "wide", wide, home.id);
-    return (await wide.getByRole("tab").allInnerTexts()).some((tab) => tab.includes(two));
+    return run.showWorker(wide, two);
   });
   check("the approved worker has its tab", true);
   await run.waitEvent("the kilo stand-in runs", (e) => e.agent === "kilo");
