@@ -633,7 +633,9 @@ export function TabBar(props: {
             {(tab, index) => {
               const active = () => tab().id === props.activeId;
               const canClose = () =>
-                total() > 1 || tab().kind === "git-history";
+                total() > 1 ||
+                tab().kind === "git-history" ||
+                tab().kind === "review";
               const preview = () => {
                 const item = tab();
                 return (

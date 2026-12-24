@@ -635,7 +635,14 @@ pub fn undo(
     if paths.iter().any(|p| current.lacks(p)) {
         return Ok(UndoOutcome::refused(UndoRefusal::Unsupported));
     }
-    let changed = differing(&repo, &to, &current.tree, &paths)?;
+    // Terax's own undos of these files may lie in between, a person's edit not.
+    let mut last = to.clone();
+    for undo in turn_marks::read(&repo)?.safety {
+        if !undo.after.is_empty() && differing(&repo, &last, &undo.snap.tree, &paths)?.is_empty() {
+            last = undo.after;
+        }
+    }
+    let changed = differing(&repo, &last, &current.tree, &paths)?;
     if !changed.is_empty() {
         return Ok(UndoOutcome::refused(UndoRefusal::Changed {
             paths: changed,

@@ -193,6 +193,29 @@ fn tab_close_disposes_split_leaves_and_prefers_previous_tab_with_right_fallback(
 }
 
 #[test]
+fn review_opens_once_per_repository_and_may_be_the_last_tab() {
+    let mut workspace = Workspace::new();
+    let a = create_space(&mut workspace, "a");
+    let (initial, _) = terminal(&mut workspace, &a);
+    let review = |root: &str| OpenTab::Review {
+        repo_root: root.into(),
+    };
+    let first = open(&mut workspace, &a, review("/repo"));
+    assert_eq!(open(&mut workspace, &a, review("/repo")), first);
+    let other = open(&mut workspace, &a, review("/other"));
+    assert_ne!(other, first);
+    for tab_id in [initial, other, first] {
+        let close = plan(&workspace, CloseTarget::Tab { tab_id });
+        finish(&mut workspace, close);
+    }
+    let space = &workspace.spaces[workspace.space_index(&a).unwrap()];
+    let [Tab { kind: TabKind::Terminal(terminal), .. }] = space.tabs.as_slice() else {
+        panic!("one terminal expected")
+    };
+    assert_eq!(terminal.cwd.as_deref(), Some("/repo"));
+}
+
+#[test]
 fn single_git_history_is_replaced_with_cold_terminal_in_background() {
     let mut workspace = Workspace::new();
     let a = create_space(&mut workspace, "a");

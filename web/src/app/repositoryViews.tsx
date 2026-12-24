@@ -22,6 +22,12 @@ export const GitDiffPane = lazy(() =>
   })),
 );
 
+export const ReviewPane = lazy(() =>
+  import("@/app/repositoryPanels").then((m) => ({
+    default: m.ReviewPane,
+  })),
+);
+
 export function AfterFirstShow(props: { visible: boolean; children: Element }) {
   const opened = createMemo(
     (seen: boolean | undefined): boolean => props.visible || !!seen,

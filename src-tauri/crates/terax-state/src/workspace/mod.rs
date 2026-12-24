@@ -101,6 +101,10 @@ pub enum TabKind {
     GitHistory {
         repo_root: String,
     },
+    /// What the agents changed in one repository.
+    Review {
+        repo_root: String,
+    },
     GitCommitFile {
         repo_root: String,
         sha: String,
@@ -159,6 +163,9 @@ pub enum OpenTab {
     GitHistory {
         repo_root: String,
         branch: Option<String>,
+    },
+    Review {
+        repo_root: String,
     },
     GitCommitFile {
         repo_root: String,
@@ -1139,6 +1146,18 @@ impl Workspace {
                     existing,
                     title,
                     TabKind::GitHistory { repo_root },
+                )?
+            }
+            OpenTab::Review { repo_root } => {
+                validate_name(&repo_root)?;
+                existing = tabs.iter().position(|tab| {
+                    matches!(&tab.kind, TabKind::Review { repo_root: candidate } if *candidate == repo_root)
+                });
+                self.make_or_update_tab(
+                    space_index,
+                    existing,
+                    "Review".to_owned(),
+                    TabKind::Review { repo_root },
                 )?
             }
             OpenTab::GitCommitFile {

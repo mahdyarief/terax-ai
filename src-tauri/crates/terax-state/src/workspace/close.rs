@@ -201,7 +201,7 @@ impl Workspace {
                 let (space, index) = self.tab_location(tab_id)?;
                 let space = &self.spaces[space];
                 let tab = &space.tabs[index];
-                if space.tabs.len() == 1 && !matches!(tab.kind, TabKind::GitHistory { .. }) {
+                if space.tabs.len() == 1 && !matches!(tab.kind, TabKind::GitHistory { .. } | TabKind::Review { .. }) {
                     return Err(WorkspaceError::LastTab);
                 }
                 plan.add_tab(space, tab);
@@ -434,7 +434,7 @@ impl Workspace {
                 continue;
             }
             let (cwd, replaced_id) = match (&space.tabs[0].kind, target) {
-                (TabKind::GitHistory { repo_root }, CloseTarget::Tab { .. }) => {
+                (TabKind::GitHistory { repo_root } | TabKind::Review { repo_root }, CloseTarget::Tab { .. }) => {
                     (Some(repo_root.clone()), Some(space.tabs[0].id))
                 }
                 _ => (space.meta.root.clone(), None),

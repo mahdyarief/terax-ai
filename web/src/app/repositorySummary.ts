@@ -72,6 +72,9 @@ export function repositorySummary(options: {
       active === "git-commit-file"
     )
       return { kind: active, repoRoot: tabPath() ?? "" };
+    // The review shows one repository too, so the Git panel follows it.
+    if (active === "review")
+      return { kind: "git-history", repoRoot: tabPath() ?? "" };
     return { kind: "other" };
   });
   createEffect(

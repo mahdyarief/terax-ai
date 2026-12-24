@@ -1348,19 +1348,27 @@ export type FolderTurns = FolderTurns_Serialize | FolderTurns_Deserialize;
 export type FolderTurns_Deserialize = {
 	/**  Turns are being kept here. */
 	following: boolean,
+	/**  The person switched them off here. Otherwise the panel starts them. */
+	off: boolean,
 	/**  Oldest first. */
 	turns: TurnView_Deserialize[],
 	/**  Why the last turn could not be kept. */
 	gaveUp?: GaveUp | null,
+	/**  The last undo, which can itself be undone. */
+	lastUndo?: LastUndo | null,
 };
 
 export type FolderTurns_Serialize = {
 	/**  Turns are being kept here. */
 	following: boolean,
+	/**  The person switched them off here. Otherwise the panel starts them. */
+	off: boolean,
 	/**  Oldest first. */
 	turns: TurnView_Serialize[],
 	/**  Why the last turn could not be kept. */
 	gaveUp: GaveUp | null,
+	/**  The last undo, which can itself be undone. */
+	lastUndo: LastUndo | null,
 };
 
 export type FrontendResponse = FrontendResponse_Serialize | FrontendResponse_Deserialize;
@@ -1910,6 +1918,12 @@ export type KeyBinding_Serialize = {
 	meta?: boolean,
 };
 
+export type LastUndo = {
+	id: number,
+	at: number,
+	files: number,
+};
+
 export type Layout = Layout_Serialize | Layout_Deserialize;
 
 export type Layout_Deserialize = {
@@ -2160,9 +2174,9 @@ export type OpenEditorView_Serialize = {
 
 export type OpenTab = OpenTab_Serialize | OpenTab_Deserialize;
 
-export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; blocks: boolean; private: boolean; shell?: string | null } | { kind: "agentGroup"; cwd?: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; title?: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch?: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null };
+export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; blocks: boolean; private: boolean; shell?: string | null } | { kind: "agentGroup"; cwd?: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; title?: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch?: string | null } | { kind: "review"; repoRoot: string } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null };
 
-export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: boolean; private: boolean; shell?: string } | { kind: "agentGroup"; cwd: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; title: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null };
+export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: boolean; private: boolean; shell?: string } | { kind: "agentGroup"; cwd: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; title: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch: string | null } | { kind: "review"; repoRoot: string } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null };
 
 /**
  *  Base stamp + pane for a fresh shell. Identity is recorded before the
@@ -3382,11 +3396,15 @@ export type TabKind = TabKind_Serialize | TabKind_Deserialize;
 
 export type TabKind_Deserialize = {
 	kind: "terminal",
-} & TerminalTab_Deserialize | ({ kind: "editor"; path: string; dirty: boolean; preview: boolean; overrideLanguage?: string | null }) & { mode?: never; originalPath?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "preview"; url: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never } | ({ kind: "markdown"; path: string; overrideLanguage?: string | null }) & { dirty?: never; mode?: never; originalPath?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-diff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; preview: boolean }) & { dirty?: never; overrideLanguage?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-history"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-commit-file"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null }) & { dirty?: never; mode?: never; overrideLanguage?: never; preview?: never; url?: never };
+} & TerminalTab_Deserialize | ({ kind: "editor"; path: string; dirty: boolean; preview: boolean; overrideLanguage?: string | null }) & { mode?: never; originalPath?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "preview"; url: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never } | ({ kind: "markdown"; path: string; overrideLanguage?: string | null }) & { dirty?: never; mode?: never; originalPath?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-diff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; preview: boolean }) & { dirty?: never; overrideLanguage?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-history"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } |
+/**  What the agents changed in one repository. */
+({ kind: "review"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-commit-file"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null }) & { dirty?: never; mode?: never; overrideLanguage?: never; preview?: never; url?: never };
 
 export type TabKind_Serialize = {
 	kind: "terminal",
-} & TerminalTab_Serialize | ({ kind: "editor"; path: string; dirty: boolean; preview: boolean; overrideLanguage: string | null }) & { mode?: never; originalPath?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "preview"; url: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never } | ({ kind: "markdown"; path: string; overrideLanguage: string | null }) & { dirty?: never; mode?: never; originalPath?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-diff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; preview: boolean }) & { dirty?: never; overrideLanguage?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-history"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-commit-file"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null }) & { dirty?: never; mode?: never; overrideLanguage?: never; preview?: never; url?: never };
+} & TerminalTab_Serialize | ({ kind: "editor"; path: string; dirty: boolean; preview: boolean; overrideLanguage: string | null }) & { mode?: never; originalPath?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "preview"; url: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never } | ({ kind: "markdown"; path: string; overrideLanguage: string | null }) & { dirty?: never; mode?: never; originalPath?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-diff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; preview: boolean }) & { dirty?: never; overrideLanguage?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-history"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } |
+/**  What the agents changed in one repository. */
+({ kind: "review"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-commit-file"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null }) & { dirty?: never; mode?: never; overrideLanguage?: never; preview?: never; url?: never };
 
 export type Tab_Deserialize = {
 	id: number,

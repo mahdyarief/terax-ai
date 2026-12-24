@@ -46,10 +46,21 @@ pub struct TurnView {
 pub struct FolderTurns {
     /// Turns are being kept here.
     pub following: bool,
+    /// The person switched them off here. Otherwise the panel starts them.
+    pub off: bool,
     /// Oldest first.
     pub turns: Vec<TurnView>,
     /// Why the last turn could not be kept.
     pub gave_up: Option<GaveUp>,
+    /// The last undo, which can itself be undone.
+    pub last_undo: Option<LastUndo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+pub struct LastUndo {
+    pub id: u64,
+    pub at: u64,
+    pub files: u32,
 }
 
 /// Where an agent is. Its own word for the folder wins over the pane's.
@@ -351,10 +362,18 @@ impl Turns {
     pub fn view(&self, root: &str, book: &Book) -> FolderTurns {
         let inner = self.lock();
         let active = inner.active.values().filter(|a| a.root == root);
+        let switch = turn_marks::switch(Path::new(root));
+        let last = book.safety.last().filter(|s| !s.after.is_empty());
         FolderTurns {
-            following: turn_marks::followed(Path::new(root)),
+            following: switch == Some(true),
+            off: switch == Some(false),
             turns: views(book, &active.map(|a| a.turn).collect()),
             gave_up: inner.folders.get(root).and_then(|f| f.gave_up),
+            last_undo: last.map(|s| LastUndo {
+                id: s.id,
+                at: s.at,
+                files: s.paths.len() as u32,
+            }),
         }
     }
 

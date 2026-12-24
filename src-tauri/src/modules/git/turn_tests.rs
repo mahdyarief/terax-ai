@@ -375,6 +375,35 @@ fn undoing_a_hunk_keeps_the_others_and_comes_back() {
 }
 
 #[test]
+fn pieces_of_a_finished_turn_are_undone_one_after_another() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", &numbered(1..40));
+    repo.commit_all("base");
+    let id = begin(&repo);
+    let both = numbered(1..40)
+        .replace("line 3\n", "THREE\n")
+        .replace("line 30\n", "THIRTY\n");
+    repo.write("a.txt", &both);
+    end(&repo, id);
+    let page = page(&repo, PageScope::Turn { id });
+    let ids = hunks(&repo, &page, "a.txt");
+    assert!(undo_in(&repo, &page, "a.txt", Some(ids[0].clone())).done);
+    let second = undo_in(&repo, &page, "a.txt", Some(ids[1].clone()));
+    assert!(second.done, "{second:?}");
+    assert_eq!(repo.read("a.txt"), numbered(1..40));
+    assert!(put_back(&repo, &second).done);
+    assert!(undo_in(&repo, &page, "a.txt", None).done);
+    // A person's own edit in between still stops it.
+    repo.write("a.txt", "mine\n");
+    let refused = undo_in(&repo, &page, "a.txt", None);
+    assert!(matches!(
+        refused.refusal,
+        Some(UndoRefusal::Changed { .. })
+    ));
+    assert_eq!(repo.read("a.txt"), "mine\n");
+}
+
+#[test]
 fn undoing_a_staged_hunk_unstages_it_too() {
     let repo = TestRepo::new();
     repo.write("a.txt", &numbered(0..60));

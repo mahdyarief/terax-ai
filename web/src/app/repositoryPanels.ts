@@ -3,3 +3,4 @@
 export { SourceControlPanel } from "@/features/source-control";
 export { GitHistoryPane } from "@/features/git-history";
 export { GitDiffPane } from "@/features/git-diff";
+export { ReviewPane } from "@/features/review";

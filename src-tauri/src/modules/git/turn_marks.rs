@@ -25,8 +25,9 @@ use super::utils::ResolvedGitDirectory;
 
 const PREFIX: &str = "refs/terax/turns/";
 const BOOK_FILE: &str = "marks.json";
-/// In the shared Git directory: there when the person switched turns on.
+/// In the shared Git directory: missing until the person has used the switch.
 const FOLLOWED_FILE: &str = "terax-turns";
+const OFF: &str = "off";
 const WRITE_ATTEMPTS: usize = 5;
 
 const MAX_TURNS: usize = 30;
@@ -445,30 +446,29 @@ fn worktree_ids(common: &Path) -> std::io::Result<BTreeSet<String>> {
 /// Whether turns are kept in the repository `folder` lies in. Asked at every
 /// turn of every agent, so it reads one small file and starts no Git.
 pub fn followed(folder: &Path) -> bool {
-    let Some(dot) = folder
+    switch(folder) == Some(true)
+}
+
+/// The switch of the repository `folder` lies in; nothing when never used.
+pub fn switch(folder: &Path) -> Option<bool> {
+    let dot = folder
         .ancestors()
         .map(|d| d.join(".git"))
-        .find(|d| d.exists())
-    else {
-        return false;
-    };
+        .find(|d| d.exists())?;
     let common = if dot.is_dir() {
         dot
     } else {
         // A linked worktree: `.git` names its directory, which names the shared one.
-        let Ok(text) = std::fs::read_to_string(&dot) else {
-            return false;
-        };
-        let Some(dir) = text.trim().strip_prefix("gitdir: ") else {
-            return false;
-        };
+        let text = std::fs::read_to_string(&dot).ok()?;
+        let dir = text.trim().strip_prefix("gitdir: ")?;
         let dir = dot.with_file_name("").join(dir);
         match std::fs::read_to_string(dir.join("commondir")) {
             Ok(common) => dir.join(common.trim()),
             Err(_) => dir,
         }
     };
-    common.join(FOLLOWED_FILE).is_file()
+    let text = std::fs::read_to_string(common.join(FOLLOWED_FILE)).ok()?;
+    Some(text != OFF)
 }
 
 /// Keeps turns from now on, in every worktree of the repository.
@@ -480,10 +480,8 @@ pub fn follow(repo: &ResolvedGitDirectory) -> Result<()> {
 
 pub fn unfollow(repo: &ResolvedGitDirectory) -> Result<()> {
     ensure_supported(repo)?;
-    match std::fs::remove_file(common_dir(repo)?.join(FOLLOWED_FILE)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
+    std::fs::write(common_dir(repo)?.join(FOLLOWED_FILE), OFF)?;
+    Ok(())
 }
 
 /// Deletes every mark and saved copy, in every worktree of the repository.

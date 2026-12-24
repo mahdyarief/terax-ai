@@ -1711,6 +1711,7 @@ impl SolidAccess {
             OpenTab::Terminal { cwd: Some(path), .. } => inside(path)?,
             OpenTab::Terminal { cwd: None, .. } => {}
             OpenTab::GitHistory { repo_root, .. }
+            | OpenTab::Review { repo_root }
             | OpenTab::GitCommitFile { repo_root, .. }
             | OpenTab::GitDiff { repo_root, .. } => {
                 inside(repo_root)?

@@ -151,7 +151,7 @@ fn nothing_is_kept_until_it_is_switched_on_and_nothing_after_it_is_off() {
     };
     folder.repo.write("a.txt", "1\n");
     assert!(folder.happen(1, "claude", Edge::Began, at).is_empty());
-    assert!(!folder.view().following);
+    assert!(!folder.view().following && !folder.view().off);
     assert_eq!(
         (refs(&folder.repo), objects(&folder.repo)),
         (String::new(), before)
@@ -168,7 +168,7 @@ fn nothing_is_kept_until_it_is_switched_on_and_nothing_after_it_is_off() {
     turn_marks::unfollow(&opened).unwrap();
     turn_marks::forget(&opened).unwrap();
     assert_eq!(refs(&folder.repo), "");
-    assert!(!folder.view().following);
+    assert!(!folder.view().following && folder.view().off);
 }
 
 #[test]

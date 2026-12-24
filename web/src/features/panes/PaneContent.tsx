@@ -57,6 +57,7 @@ const LABELS: Record<PaneKind, string> = {
   "git-diff": "Git diff",
   "git-history": "Git history",
   "git-commit-file": "Commit file",
+  review: "Review",
   explorer: "Explorer",
   "source-control": "Source control",
 };

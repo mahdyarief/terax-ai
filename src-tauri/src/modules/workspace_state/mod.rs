@@ -552,6 +552,13 @@ impl WorkspaceService {
                             space.meta.root.clone(),
                             Vec::new(),
                         ),
+                        TabKind::Review { .. } => (
+                            "review",
+                            tab.title.clone(),
+                            None,
+                            space.meta.root.clone(),
+                            Vec::new(),
+                        ),
                         TabKind::GitCommitFile { .. } => (
                             "git-commit-file",
                             tab.title.clone(),
@@ -2604,6 +2611,7 @@ pub(crate) fn remote_visible(kind: &TabKind) -> bool {
         | TabKind::Markdown { .. }
         | TabKind::Preview { .. }
         | TabKind::GitHistory { .. }
+        | TabKind::Review { .. }
         | TabKind::GitCommitFile { .. }
         | TabKind::GitDiff { .. }
     )
@@ -2635,6 +2643,7 @@ mod remote_visible_tests {
         assert!(remote_visible(&private));
         assert!(remote_visible(&TabKind::Preview { url: "http://localhost:3000".into() }));
         assert!(remote_visible(&TabKind::GitHistory { repo_root: "/w".into() }));
+        assert!(remote_visible(&TabKind::Review { repo_root: "/w".into() }));
         assert!(remote_visible(&TabKind::GitDiff {
             path: "/w/a.rs".into(),
             repo_root: "/w".into(),

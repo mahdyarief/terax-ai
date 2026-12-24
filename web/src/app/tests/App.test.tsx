@@ -658,7 +658,7 @@ it("attaches a terminal renderer to the Rust-provisioned managed agent tab", asy
       terminals={() => ({
         Terminal: (props) => <span>{`PTY leaf ${props.leaf.id}`}</span>,
         launch: vi.fn(),
-        insert: vi.fn(async () => {}),
+        insert: vi.fn(async () => true),
         dispose: vi.fn(),
         Prompt: () => null,
         pathDrop: {
