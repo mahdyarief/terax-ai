@@ -113,6 +113,21 @@ pub struct ShellControlEnv {
     pub cli_bin_dir: Option<PathBuf>,
 }
 
+/// Lets a terminal's hooks report without its token: good for `METHOD_HOOK` and
+/// nothing else, and the token cannot be read back from it. CommandCode removes
+/// every variable with TOKEN in its name before it runs a hook.
+pub(crate) fn hook_key(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(format!("terax-hook:{token}")))
+}
+
+/// Whether the request carries `token`, or, for a hook, the key made from it.
+fn carries(request: &ControlRequest, token: &str) -> bool {
+    constant_time_eq(request.token.as_bytes(), token.as_bytes())
+        || request.method == METHOD_HOOK
+            && constant_time_eq(request.token.as_bytes(), hook_key(token).as_bytes())
+}
+
 pub struct PendingShell {
     state: ControlState,
     token: String,
@@ -605,10 +620,10 @@ fn authenticate(
         .0
         .started
         .wait_timeout_while(starting, FRONTEND_TIMEOUT, |tokens| {
-            tokens.contains(&request.token)
+            tokens.iter().any(|token| carries(request, token))
         })
         .unwrap_or_else(|e| e.into_inner());
-    if timeout.timed_out() && starting.contains(&request.token) {
+    if timeout.timed_out() && starting.iter().any(|token| carries(request, token)) {
         return Err(ControlResponse::failure(
             request.id.clone(),
             "server_unavailable",
@@ -627,9 +642,7 @@ fn authenticate(
     let credentials = panes.get_mut(&pane).ok_or_else(unauthorized)?;
     let index = credentials
         .iter()
-        .position(|credential| {
-            constant_time_eq(request.token.as_bytes(), credential.token.as_bytes())
-        })
+        .position(|credential| carries(request, &credential.token))
         .ok_or_else(unauthorized)?;
     let credential = &mut credentials[index];
     if host.pane(pane, Some(credential.pty_id)).is_none() {

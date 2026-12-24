@@ -218,6 +218,7 @@ fn apply_common(
     if let Some(control) = control {
         cmd.env("TERAX_CONTROL_ADDR", &control.address);
         cmd.env("TERAX_CONTROL_TOKEN", &control.token);
+        cmd.env("TERAX_HOOK_KEY", crate::modules::control::hook_key(&control.token));
         cmd.env("TERAX_PANE_ID", control.pane_id.to_string());
         if let Some(path) = &control.cli_path {
             cmd.env("TERAX_CLI", path);

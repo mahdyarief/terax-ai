@@ -253,6 +253,19 @@ pub(crate) mod hook_end_to_end {
         }
     }
 
+    impl Server {
+        /// What the terminal of this server's pane gets.
+        pub(crate) fn shell(&self) -> ShellControlEnv {
+            ShellControlEnv {
+                address: self.address.clone(),
+                token: self.token.clone(),
+                pane_id: 3,
+                cli_path: None,
+                cli_bin_dir: None,
+            }
+        }
+    }
+
     pub(crate) fn environment(server: &Server, token: &str) -> HookEnvironment {
         HookEnvironment {
             pane_id: 3,
@@ -293,6 +306,31 @@ pub(crate) mod hook_end_to_end {
             caller: terax_control_protocol::CallerContext { pane_id: Some(3) },
         };
         assert!(authenticate(&request, &server.state, server.host.as_ref()).is_err());
+    }
+
+    #[test]
+    fn a_hook_key_reports_hooks_for_its_own_pane_and_does_nothing_else() {
+        let server = serve();
+        let key = hook_key(&server.token);
+        assert_ne!(key, server.token);
+        let ask = |id: &str, method: &str, pane: u32, token: &str| {
+            let request = ControlRequest {
+                protocol: PROTOCOL_VERSION,
+                id: id.into(),
+                token: token.into(),
+                method: method.into(),
+                params: json!({}),
+                caller: terax_control_protocol::CallerContext { pane_id: Some(pane) },
+            };
+            authenticate(&request, &server.state, server.host.as_ref()).ok()
+        };
+        assert_eq!(ask("a", METHOD_HOOK, 3, &key), Some(Some(9)));
+        assert_eq!(ask("b", METHOD_HOOK, 4, &key), None);
+        for method in METHODS.iter().filter(|method| **method != METHOD_HOOK) {
+            assert_eq!(ask("c", method, 3, &key), None, "{method}");
+        }
+        // The key made from the desktop's own token opens nothing either.
+        assert_eq!(ask("d", METHOD_HOOK, 3, &hook_key(TOKEN)), None);
     }
 
     #[test]

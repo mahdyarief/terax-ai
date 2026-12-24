@@ -19,7 +19,7 @@ pub(crate) use super::type_brief::TypeBrief;
 use super::PtyState;
 use crate::modules::agent_adapters::Launch;
 use crate::modules::agent_events::TauriAgentHost;
-use crate::modules::control::{ControlState, ShellControlEnv};
+use crate::modules::control::{hook_key, ControlState, ShellControlEnv};
 use crate::modules::lsp;
 
 const WORKER_COLS: u16 = 120;
@@ -27,15 +27,16 @@ const WORKER_ROWS: u16 = 30;
 
 /// Inherited credentials or control settings must never point at another
 /// pane's shell; the worker only gets its own launch environment.
-const INHERITED_CONTROL_VARS: [&str; 5] = [
+const INHERITED_CONTROL_VARS: [&str; 6] = [
     "TERAX_CONTROL_ADDR",
     "TERAX_CONTROL_TOKEN",
+    "TERAX_HOOK_KEY",
     "TERAX_PANE_ID",
     "TERAX_CLI",
     "TERAX_TERMINAL",
 ];
 
-fn command_for(
+pub(crate) fn command_for(
     launch: &Launch,
     root: &Path,
     login_path: Option<&str>,
@@ -64,6 +65,7 @@ fn command_for(
     if let Some(control) = control {
         command.env("TERAX_CONTROL_ADDR", &control.address);
         command.env("TERAX_CONTROL_TOKEN", &control.token);
+        command.env("TERAX_HOOK_KEY", hook_key(&control.token));
         command.env("TERAX_PANE_ID", control.pane_id.to_string());
         if let Some(cli) = &control.cli_path {
             command.env("TERAX_CLI", cli);

@@ -40,6 +40,13 @@ fn the_environment_requires_every_terax_variable() {
             "{skip}"
         );
     }
+    let key_only = [
+        ("TERAX_PANE_ID", "7"),
+        ("TERAX_CONTROL_ADDR", "127.0.0.1:4000"),
+        ("TERAX_HOOK_KEY", "key"),
+    ];
+    let environment = HookEnvironment::from_lookup(lookup(Box::leak(Box::new(key_only)))).unwrap();
+    assert_eq!(environment.token, "key");
     assert_eq!(
         HookEnvironment::from_lookup(lookup(&[
             ("TERAX_PANE_ID", "x"),

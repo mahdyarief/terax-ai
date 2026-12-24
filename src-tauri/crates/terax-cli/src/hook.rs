@@ -53,7 +53,10 @@ impl HookEnvironment {
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
         let pane_id = get("TERAX_PANE_ID")?.trim().parse::<u32>().ok()?;
         let address = get("TERAX_CONTROL_ADDR").filter(|value| !value.is_empty())?;
-        let token = get("TERAX_CONTROL_TOKEN").filter(|value| !value.is_empty())?;
+        // CommandCode keeps the token from its hooks; the key only reports them.
+        let token = ["TERAX_CONTROL_TOKEN", "TERAX_HOOK_KEY"]
+            .into_iter()
+            .find_map(|name| get(name).filter(|value| !value.is_empty()))?;
         let decision_secs = get("TERAX_HOOK_TIMEOUT")
             .and_then(|value| value.trim().parse::<u32>().ok())
             .map_or(DEFAULT_DECISION_SECS, |secs| {
