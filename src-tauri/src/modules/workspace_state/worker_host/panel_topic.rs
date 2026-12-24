@@ -1055,7 +1055,7 @@ mod tests {
             .unwrap();
         let id = model.active_id().unwrap().to_owned();
         toggle(model, &id, true);
-        let staged = super::super::worker_tabs::stage(model, &id, "one").unwrap();
+        let staged = super::super::worker_tabs::stage(model, &id, "one", Some("codex")).unwrap();
         let (tab, pane) = (staged.tab, staged.leaf);
         *model = staged.model;
         (id, tab, pane, dir)

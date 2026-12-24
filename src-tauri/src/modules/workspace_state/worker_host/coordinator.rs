@@ -232,7 +232,7 @@ pub(super) fn start_run(ctx: Start<'_, '_>) -> Result<Value, String> {
     let reach = Reach::for_launch(reach_tools, ctx.cli);
     let text = start_text(&team, ctx.settings, reach)?;
     let title = tab_title(&ctx.state.model, ctx.space_id);
-    let mut staged = super::super::worker_tabs::stage(&ctx.state.model, ctx.space_id, &title)?;
+    let mut staged = super::super::worker_tabs::stage(&ctx.state.model, ctx.space_id, &title, None)?;
     if staged.root.canonicalize().ok().as_ref() != Some(&staged.root)
         || !(ctx.deps.authorized)(&staged.root)
     {
@@ -1368,6 +1368,38 @@ mod tests {
         let new_tab = tabs.iter().find(|(_, title, _)| title.starts_with("coordinator")).unwrap();
         assert_eq!(new_tab.1, "coordinator");
         assert!(!new_tab.2, "the coordinator tab is ordinary, not private");
+    }
+
+    #[test]
+    fn a_coordinator_has_a_main_tab_of_its_own_beside_workers_of_its_agent() {
+        let mut rig = rig();
+        let space = rig.space.clone();
+        let service = rig.service.clone();
+        let worker = |title: &str| {
+            service
+                .with_session(|state| {
+                    let staged =
+                        super::super::super::worker_tabs::stage(&state.model, &space, title, Some("codex"))?;
+                    state.model = staged.model;
+                    Ok(staged.tab)
+                })
+                .unwrap()
+        };
+        let one = worker("one");
+        let spawn = fake_spawn(Arc::new(AtomicUsize::new(0)));
+        let deps = Deps {
+            spawn: &spawn,
+            record_target: &ok_record,
+            rollback: &noop_rollback,
+            pane_present: &|_, _| true,
+            authorized: &all_authorized,
+        };
+        rig.run("r1", "codex", &rig.command.clone(), false, deps).unwrap();
+        let two = worker("two");
+        let model = rig.model();
+        let own = rig.host.coordinators[&rig.space].tab;
+        assert_eq!(model.spaces()[0].main_tab_members(own), [own]);
+        assert_eq!(model.spaces()[0].main_tab_members(one), [one, two]);
     }
 
     #[test]
