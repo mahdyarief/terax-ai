@@ -2996,6 +2996,14 @@ mod owner_tests {
         let (phone, phone_epoch) = device_with_spaces(&store, "phone", Grant::default(), &[]);
         store.browser_update_checked(&caller, epoch, &phone, phone_epoch, Grant::ALL).unwrap();
         assert_eq!(snapshot(&store, &phone).space_ids, set(&["s1"]));
+
+        // In a Space where the giver may only look, the device may only look too.
+        let (tab, tab_epoch) = device_with_spaces(&store, "tab", Grant::default(), &[]);
+        let look = OrchestrationGrant { view: true, ..Default::default() };
+        store.set_orchestration_grant(&caller, epoch, "s1", look).unwrap();
+        let epoch = snapshot(&store, &caller).grant_epoch;
+        store.browser_update_checked(&caller, epoch, &tab, tab_epoch, Grant::ALL).unwrap();
+        assert_eq!(snapshot(&store, &tab).effective_orchestration("s1"), Some(look));
     }
 
     #[test]
