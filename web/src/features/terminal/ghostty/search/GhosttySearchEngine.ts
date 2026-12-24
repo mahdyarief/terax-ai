@@ -3,7 +3,6 @@ import type {
   GhosttySearchStatus,
   GhosttyTerminalModelApi,
 } from "../GhosttyTerminalModel";
-import { requestTerminalFrame } from "../terminalAnimationFrame";
 
 const SEARCH_STEP_BUDGET = 256;
 
