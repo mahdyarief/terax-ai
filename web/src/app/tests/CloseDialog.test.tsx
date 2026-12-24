@@ -120,6 +120,13 @@ it.each([
     message: "discard the changes and terminate the process",
   },
   {
+    target: { kind: "group", tabId: 9 },
+    title: "Close All 2 Tabs?",
+    dirty: [9],
+    busy: [12],
+    message: "ends what still runs there. 1 file has unsaved changes",
+  },
+  {
     target: { kind: "window" },
     title: "Quit Terax?",
     dirty: [9],
@@ -149,6 +156,7 @@ it.each([
             target.kind === "deletedPaths"
               ? { ...target, paths: [...target.paths] }
               : target,
+          ...(target.kind === "group" && { closeTabIds: [9, 10] }),
           dirtyTabIds: [...dirty],
           busyLeafIds: [...busy],
         }}

@@ -111,6 +111,17 @@ function describe(
               : `${busy === 1 ? "A process is running" : busyText} in ${place}. Closing will terminate ${busy === 1 ? "it" : "them"}. Close anyway?`;
     return { ...close, title, message };
   }
+  const all = plan.closeTabIds.length;
+  if (target === "group" && all > 1 && (dirty || busy)) {
+    const files = dirty
+      ? ` ${unsaved[0].toUpperCase()}${unsaved.slice(1)}, which will be lost.`
+      : "";
+    return {
+      ...close,
+      title: `Close All ${all} Tabs?`,
+      message: `This closes every tab of this main tab${busy ? " and ends what still runs there" : ""}.${files}`,
+    };
+  }
   if (dirty) {
     return {
       ...close,
