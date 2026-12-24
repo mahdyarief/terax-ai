@@ -207,6 +207,27 @@ it("commits the insertion gap only for a completed tab drag", () => {
   });
 });
 
+it("offers to join cards only where the app allows it", () => {
+  const cards = {
+    many: false, total: 2, canSplit: false, use: async () => {}, split: vi.fn(), toNextCard: vi.fn(),
+    place: vi.fn(), dragOver: vi.fn(() => false), dropAt: vi.fn(() => false),
+  };
+  const join = vi.fn();
+  for (const given of [undefined, join]) {
+    const ui = render(() => (
+      <TabBar tabs={[terminal(1, "One"), terminal(2, "Two")]} activeId={1} spaces={[]} spaceId="a" cards={{ ...cards, join: given }} onClose={vi.fn()} />
+    ));
+    flush();
+    fireEvent.contextMenu(ui.getByRole("tab", { name: "Two" }));
+    flush();
+    const item = screen.queryByRole("menuitem", { name: "Join cards" });
+    expect(!!item).toBe(!!given);
+    if (item) fireEvent.click(item);
+    ui.unmount();
+  }
+  expect(join).toHaveBeenCalledExactlyOnceWith(2);
+});
+
 it("moves a tab within its card or drops it on another one", () => {
   const cards = {
     many: true, total: 3, canSplit: true, use: async () => {}, split: vi.fn(), toNextCard: vi.fn(),

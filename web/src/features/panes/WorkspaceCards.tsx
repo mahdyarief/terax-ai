@@ -5,6 +5,7 @@ import {
 import { Icon } from "@/ui/Icon";
 import { resizeDivider } from "@/ui/resizable/layout";
 import {
+  CombineIcon,
   LayoutTwoColumnIcon,
   LayoutTwoRowIcon,
 } from "@hugeicons/core-free-icons";
@@ -32,6 +33,8 @@ export function WorkspaceCards(props: {
   focus(tabId: number): void;
   /** Opens a terminal beside the card that shows this tab; absent on a phone. */
   split?(tabId: number, edge: "right" | "down"): void;
+  /** Joins the card that shows this tab with its neighbour; absent on a phone. */
+  join?(tabId: number): void;
   resize(splitId: number, ratios: number[]): Promise<unknown>;
   children: (card: () => CardNode) => Element;
 }) {
@@ -84,6 +87,13 @@ export function WorkspaceCards(props: {
                       name="Split down"
                       icon={LayoutTwoRowIcon}
                       onClick={() => props.split?.(id(), "down")}
+                    />
+                  </Show>
+                  <Show when={props.join && model.many()}>
+                    <SplitButton
+                      name="Join with neighbouring card"
+                      icon={CombineIcon}
+                      onClick={() => props.join?.(id())}
                     />
                   </Show>
                   <Show when={model.many()}>

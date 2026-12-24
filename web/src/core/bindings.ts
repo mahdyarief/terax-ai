@@ -3485,7 +3485,7 @@ export type ShellInfo = {
 	integrated: boolean,
 };
 
-export type ShortcutId = "terminal.clear" | "terminal.scrollToBottom" | "terminal.historyPrev" | "terminal.historyNext" | "commandPalette.open" | "commandPalette.files" | "commandPalette.content" | "settings.open" | "tab.new" | "tab.newBlock" | "tab.newPrivate" | "tab.newPreview" | "tab.newEditor" | "tab.close" | "pane.splitRight" | "pane.splitDown" | "pane.focusNext" | "pane.focusPrev" | "pane.swapLeft" | "pane.swapRight" | "pane.swapUp" | "pane.swapDown" | "pane.source" | "blocks.prev" | "blocks.next" | "tab.next" | "tab.prev" | "tab.selectByIndex" | "space.next" | "space.prev" | "space.overview" | "explorer.search" | "search.focus" | "agent.focusAttention" | "agents.togglePanel" | "sidebar.toggle" | "explorer.focus" | "explorer.toggleHidden" | "view.zoomIn" | "view.zoomOut" | "view.zoomReset" | "view.zenMode" | "editor.undo" | "editor.redo" | "editor.save" | "editor.codeComplete";
+export type ShortcutId = "terminal.clear" | "terminal.scrollToBottom" | "terminal.historyPrev" | "terminal.historyNext" | "commandPalette.open" | "commandPalette.files" | "commandPalette.content" | "settings.open" | "tab.new" | "tab.newBlock" | "tab.newPrivate" | "tab.newPreview" | "tab.newEditor" | "tab.close" | "pane.splitRight" | "pane.splitDown" | "pane.joinCard" | "pane.focusNext" | "pane.focusPrev" | "pane.swapLeft" | "pane.swapRight" | "pane.swapUp" | "pane.swapDown" | "pane.source" | "blocks.prev" | "blocks.next" | "tab.next" | "tab.prev" | "tab.selectByIndex" | "space.next" | "space.prev" | "space.overview" | "explorer.search" | "search.focus" | "agent.focusAttention" | "agents.togglePanel" | "sidebar.toggle" | "explorer.focus" | "explorer.toggleHidden" | "view.zoomIn" | "view.zoomOut" | "view.zoomReset" | "view.zenMode" | "editor.undo" | "editor.redo" | "editor.save" | "editor.codeComplete";
 
 export type SidebarView = "source-control" | "explorer" | "other";
 
@@ -4126,7 +4126,11 @@ export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; 
 /**  Moves the main tab that holds `tab_id`; `gap` counts main tabs. */
 { kind: "reorderWorkspaceByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } |
 /**  A new card with `tab_id`, beside the card of `target_tab_id`. */
-{ kind: "splitCard"; tabId: number; targetTabId: number; edge: PaneDirection } | { kind: "resizeCards"; spaceId: string; splitId: number; ratios: (number | null)[] } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
+{ kind: "splitCard"; tabId: number; targetTabId: number; edge: PaneDirection } |
+/**  Moves every tab of the card of `tab_id` to the card beside it, after its tabs. */
+{ kind: "joinCard"; tabId: number;
+/**  Brings `tab_id` in front; a page does that for itself only. */
+activate: boolean } | { kind: "resizeCards"; spaceId: string; splitId: number; ratios: (number | null)[] } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
 
 export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root: string | null } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "setSpaceView"; spaceId: string; view: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } |
 /**  Opens a terminal as a new main tab, at the end of the strip. */
@@ -4138,7 +4142,11 @@ export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; ro
 /**  Moves the main tab that holds `tab_id`; `gap` counts main tabs. */
 { kind: "reorderWorkspaceByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } |
 /**  A new card with `tab_id`, beside the card of `target_tab_id`. */
-{ kind: "splitCard"; tabId: number; targetTabId: number; edge: PaneDirection } | { kind: "resizeCards"; spaceId: string; splitId: number; ratios: (number | null)[] } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
+{ kind: "splitCard"; tabId: number; targetTabId: number; edge: PaneDirection } |
+/**  Moves every tab of the card of `tab_id` to the card beside it, after its tabs. */
+{ kind: "joinCard"; tabId: number;
+/**  Brings `tab_id` in front; a page does that for itself only. */
+activate: boolean } | { kind: "resizeCards"; spaceId: string; splitId: number; ratios: (number | null)[] } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
 
 export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string } |
 /**

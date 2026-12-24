@@ -114,7 +114,7 @@ impl Workspace {
             CreateSpace { .. } | ReorderSpaces { .. } if label != "main" => {
                 return Err(WorkspaceError::InvalidValue)
             }
-            SetOrchestration { .. } | SwitchSpace { .. } | FocusTab { .. } | FocusTabByIndex { .. } | OpenTab { .. } | OpenWorkspace { .. } => {
+            SetOrchestration { .. } | SwitchSpace { .. } | FocusTab { .. } | FocusTabByIndex { .. } | OpenTab { .. } | OpenWorkspace { .. } | JoinCard { .. } => {
                 for id in self.affected_spaces(&command) {
                     if self.spaces[self.space_index(&id)?].meta.window() != label {
                         return Err(WorkspaceError::InvalidValue);

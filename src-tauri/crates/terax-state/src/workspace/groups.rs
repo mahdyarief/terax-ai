@@ -93,7 +93,7 @@ impl Space {
         self.main_tabs().last().map(|tab| self.front_of(*tab))
     }
 
-    fn set_order(&mut self, order: &[TabId]) {
+    pub(super) fn set_order(&mut self, order: &[TabId]) {
         self.tabs.sort_by_key(|tab| order.iter().position(|id| *id == tab.id));
     }
 
@@ -296,7 +296,7 @@ impl Workspace {
     }
 
     /// The tabs of a Space keep their places in the combined order, in its new order.
-    fn follow_strip(&mut self, space: usize) {
+    pub(super) fn follow_strip(&mut self, space: usize) {
         let ids = self.spaces[space].tab_ids();
         let slots = self.tab_order.iter_mut().filter(|id| ids.contains(id));
         for (slot, id) in slots.zip(&ids) {

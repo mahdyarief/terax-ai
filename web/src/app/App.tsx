@@ -755,6 +755,27 @@ export function App(props: {
     const last = card?.tabs.at(-1);
     if (last !== undefined && (await placeTab(tabId, last))) focusTab(tabId);
   };
+  /** The main tab in front has several cards; a phone shows them as one. */
+  const hasCards = () => {
+    const id = shownTabId() ?? -1;
+    return !!shownView()?.tabGroups?.find((group) => group.tabs.includes(id))?.layout;
+  };
+  /** Undoes a split: every tab of the card goes to the card beside it. */
+  const joinWithNeighbour = async (tabId: number) => {
+    // On a phone the tab in front stays there, whichever tab the menu was of.
+    const activate = !drawerMode();
+    const own = cards.cardOf(tabId)?.tabs.slice() ?? [];
+    const run = () => cardCommand({ kind: "joinCard", tabId, activate });
+    if (!(await cards.join(tabId, run)) || !activate) return;
+    // The button had the keyboard and is gone with its card.
+    for (let wait = 0; wait < 60; wait++) {
+      const card = cards.cardOf(tabId);
+      if (shownTabId() === tabId && card?.tabs.some((id) => !own.includes(id))) break;
+      await new Promise((done) => setTimeout(done, 25));
+    }
+    await new Promise((done) => requestAnimationFrame(done));
+    if (shownTabId() === tabId) paneRuntime.focusTab(tabId);
+  };
   const nextCard = (delta = 1) => {
     const all = cards.layout()?.cards ?? [];
     const at = all.findIndex((card) =>
@@ -1623,6 +1644,10 @@ export function App(props: {
     "space.prev": () => cycleSpace(-1),
     "pane.splitRight": () => splitByKey("right"),
     "pane.splitDown": () => splitByKey("down"),
+    "pane.joinCard": () => {
+      const id = shownTabId();
+      if (id != null && hasCards()) void joinWithNeighbour(id);
+    },
     "pane.focusNext": () => cyclePane(true),
     "pane.focusPrev": () => cyclePane(false),
     "pane.swapLeft": () => swap("left"),
@@ -2701,6 +2726,11 @@ export function App(props: {
                 const at = all.findIndex((c) => c.tabs.includes(id));
                 void joinCard(id, all[(at + 1) % all.length]);
               },
+              get join() {
+                return drawerMode() && hasCards()
+                  ? (id: number) => void joinWithNeighbour(id)
+                  : undefined;
+              },
               place: (id, target, edge) => void placeTab(id, target, edge),
               dragOver: (id, point) => {
                 const drop = point && usefulDrop(id, dropAt(point));
@@ -2843,6 +2873,9 @@ export function App(props: {
               drawerMode()
                 ? undefined
                 : (id, edge) => void openBeside(id, edge)
+            }
+            join={
+              drawerMode() ? undefined : (id) => void joinWithNeighbour(id)
             }
             resize={resizeCards}
           >
@@ -3363,6 +3396,7 @@ export function App(props: {
               tabs={space()?.tabs ?? []}
               activeTab={active()}
               searchable={!!paneRuntime.search()}
+              joinable={hasCards()}
               root={explorerRoot()}
               env={environment() ?? { kind: "local" }}
               showHidden={!!prefs?.value?.showHidden}

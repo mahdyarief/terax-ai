@@ -170,6 +170,11 @@ beforeEach(() => {
       ] } }]);
       return null;
     }
+    if (arg?.kind === "joinCard") {
+      groupsSignal[1]([{ tabs: tabsSignal[0]().map((t: any) => t.id), activeTabId: arg.tabId }]);
+      activeSignal[1](arg.tabId);
+      return null;
+    }
     return null;
   });
   ipc.explorerOpen.mockResolvedValue("root-id");
@@ -250,6 +255,32 @@ it("keeps the content of a tab mounted while the cards change", async () => {
   flush();
   await waitFor(() => expect(divider()).not.toBeNull());
   expect(view.getAllByTestId("body")).toEqual(before);
+});
+
+it("joins a card with its neighbour in one command, also when maximized", async () => {
+  tabsSignal[1]([file(1), file(2)]);
+  const view = render(() => <App registry={{ editor: () => <i data-testid="body" /> }} />);
+  await screen.findAllByTestId("body");
+  const before = view.getAllByTestId("body");
+  expect(screen.queryByRole("button", { name: "Join with neighbouring card" })).toBeNull();
+  for (const maximized of [false, true]) {
+    await (ipc.workspaceCommand as any)({ kind: "splitCard", tabId: 2 });
+    flush();
+    await waitFor(() => expect(divider()).not.toBeNull());
+    if (maximized) {
+      fireEvent.click(screen.getAllByRole("button", { name: "Maximize pane" })[1]);
+      await waitFor(() => expect(divider()).toBeNull());
+    }
+    (ipc.workspaceCommand as any).mockClear();
+    const buttons = [...view.container.querySelectorAll<HTMLElement>("[data-card]:not([hidden])")]
+      .map((row) => within(row).getByRole("button", { name: "Join with neighbouring card" }));
+    fireEvent.click(buttons.at(-1)!);
+    await waitFor(() => expect(rowTabs()).toEqual(["File 1", "File 2"]));
+    expect(sent()).toEqual([{ kind: "joinCard", tabId: 2, activate: true }]);
+    expect(divider()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore panes" })).toBeNull();
+    expect(view.getAllByTestId("body")).toEqual(before);
+  }
 });
 
 it("opens a terminal beside a card in the home of its own environment only", async () => {

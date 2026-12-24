@@ -1768,6 +1768,15 @@ mod tests {
         assert_eq!(group["activeTabId"], fixture.tab_a);
         assert_eq!(group["layout"]["children"][1]["activeTabId"], fixture.tab_a);
         assert_eq!(group["layout"]["children"][0]["activeTabId"], fixture.tab_b);
+
+        let stamp = service.with_session(|s| Ok(s.stamp.clone())).unwrap();
+        let join = || WorkspaceCommand::JoinCard { tab_id: fixture.tab_a, activate: false };
+        let refused = service.remote_edit_tab(app, &only_a, fixture.tab_a, join(), &stamp);
+        assert_eq!(refused.unwrap_err().code, "not_found");
+        service.remote_edit_tab(app, &fixture.scope, fixture.tab_a, join(), &stamp).unwrap();
+        let view = service.remote_space_view(&fixture.scope, &fixture.space_b, Some(fixture.tab_a)).unwrap();
+        assert!(view["tabGroups"][0].get("layout").is_none());
+        assert_eq!(view["tabGroups"][0]["tabs"], serde_json::json!([fixture.tab_b, fixture.tab_a]));
     }
 
     #[test]

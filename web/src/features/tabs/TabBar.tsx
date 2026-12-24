@@ -22,6 +22,7 @@ import {
   BotIcon,
   Cancel01Icon,
   CancelCircleIcon,
+  CombineIcon,
   ComputerTerminal02Icon,
   Folder01Icon,
   GitBranchIcon,
@@ -104,6 +105,9 @@ export function TabBar(props: {
     /** Makes this the card in use: a new tab joins that one. */
     use(): Promise<void>;
     toNextCard(tabId: number): void;
+    /** Joins the card of the tab with its neighbour. Only on a phone, which has no
+     * button for it, and with two or more cards. */
+    join?(tabId: number): void;
     place(tabId: number, targetId: number, edge: "before" | "after"): void;
     /** A dragged tab outside this strip; false when it is over it. */
     dragOver(tabId: number, point?: { x: number; y: number }): boolean;
@@ -524,6 +528,12 @@ export function TabBar(props: {
           label: "Move to the next card",
           icon: ArrowRight01Icon,
           select: () => cards.toNextCard(tab.id),
+        });
+      if (cards.join)
+        actions.push({
+          label: "Join cards",
+          icon: CombineIcon,
+          select: () => cards.join?.(tab.id),
         });
       actions.push({ label: "separator", kind: "separator" });
     }

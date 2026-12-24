@@ -95,6 +95,31 @@ it("waits for the focus of a card that was not in use, and stays when a tab of i
   expect(model.maximized()).toBe(false);
 });
 
+it("ends the maximize in the same step as a join, and keeps it when that fails", async () => {
+  const [tree, setTree] = createSignal<WorkspaceLayout>(
+    split(1, "row", [0.4, 0.3, 0.3], card(1), card(2), card(3)),
+  );
+  let model!: ReturnType<typeof createCardLayout>;
+  render(() => { model = createCardLayout(tree, () => 2); return null; });
+  model.setMax(2);
+  flush();
+  await model.join(2, async () => false);
+  flush();
+  expect(model.maximized()).toBe(true);
+  const done = model.join(2, async () => true);
+  flush();
+  expect(model.maximized()).toBe(true);
+  setTree(split(1, "row", [0.7, 0.3], { kind: "card", tabs: [1, 2], activeTabId: 2 }, card(3)));
+  flush();
+  expect(model.maximized()).toBe(false);
+  await done;
+  flush();
+  expect(model.maximized()).toBe(false);
+  model.setMax(2);
+  flush();
+  expect(model.maximized()).toBe(true);
+});
+
 it("keeps the row of a single card, with split buttons and nothing to maximize", () => {
   const { setLayout, shown, view, divide } = setup(four);
   expect(view.container.querySelectorAll(".card-header")).toHaveLength(4);

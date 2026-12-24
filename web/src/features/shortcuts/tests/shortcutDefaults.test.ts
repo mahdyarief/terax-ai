@@ -36,6 +36,7 @@ tab.newEditor: Cmd+e
 tab.close: Cmd+w
 pane.splitRight: Cmd+d
 pane.splitDown: Shift+Cmd+d
+pane.joinCard:
 pane.focusNext: Cmd+]
 pane.focusPrev: Cmd+[
 pane.swapLeft: Alt+Cmd+ArrowLeft
@@ -202,8 +203,9 @@ describe("Windows and Linux defaults", () => {
     "view.zoomIn",
     "editor.redo",
   ]);
-  /** Deliberately unbound: Ctrl+K is readline's kill-line. */
-  const UNBOUND: ReadonlySet<ShortcutId> = new Set(["terminal.clear"]);
+  /** Deliberately unbound: Ctrl+K is readline's kill-line, and upstream has no
+   * command that joins cards. */
+  const UNBOUND: ReadonlySet<ShortcutId> = new Set(["terminal.clear", "pane.joinCard"]);
 
   it("covers every shortcut", () => {
     expect(Object.keys(table).sort()).toEqual([...ids].sort());

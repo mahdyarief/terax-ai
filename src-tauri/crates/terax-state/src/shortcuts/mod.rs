@@ -38,6 +38,8 @@ pub enum ShortcutId {
     PaneSplitRight,
     #[serde(rename = "pane.splitDown")]
     PaneSplitDown,
+    #[serde(rename = "pane.joinCard")]
+    PaneJoinCard,
     #[serde(rename = "pane.focusNext")]
     PaneFocusNext,
     #[serde(rename = "pane.focusPrev")]

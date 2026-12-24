@@ -39,6 +39,7 @@ it("routes catalogue and workspace rows to their shell actions and keeps context
     tabs: [tab],
     root: null,
     searchable: false,
+    joinable: false,
   };
   const rows = paletteActions(ctx);
   const row = (id: string) => {
@@ -49,6 +50,7 @@ it("routes catalogue and workspace rows to their shell actions and keeps context
   expect(new Set(rows.map((item) => item.id)).size).toBe(rows.length);
   for (const item of rows) expect(typeof item.run, item.id).toBe("function");
   expect(row("pane.splitRight").disabledReason).toBe("No terminal tab");
+  expect(row("pane.joinCard").disabledReason).toBe("Only one card");
   expect(row("explorer.search").disabledReason).toBe("No workspace root");
   expect(row("tab.close").disabledReason).toBe("Last tab");
   expect(row("spaces.switch.a").disabledReason).toBe("Current space");
@@ -89,6 +91,7 @@ it("separates openFolder and openFolderAsSpace", () => {
     tabs: [],
     root: "/",
     searchable: false,
+    joinable: true,
     openFolder,
     openFolderAsSpace,
   };

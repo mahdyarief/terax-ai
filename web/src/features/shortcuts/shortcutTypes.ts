@@ -20,6 +20,7 @@ export type ShortcutId =
   | "space.overview"
   | "pane.splitRight"
   | "pane.splitDown"
+  | "pane.joinCard"
   | "pane.focusNext"
   | "pane.focusPrev"
   | "pane.swapLeft"

@@ -71,6 +71,27 @@ impl WorkspaceLayout {
         Some(layout)
     }
 
+    /// Takes out the card of `tab` and gives its room to the card beside it: the one
+    /// before it in the innermost split, else the one after. A place that was split
+    /// again counts as its first card, which is the one it held before. Returns the
+    /// card and a tab of the other one.
+    fn take_card(&mut self, tab: TabId) -> Option<(Card, TabId)> {
+        let Self::Split { children, ratios, .. } = self else { return None };
+        let at = children.iter_mut().position(|c| c.card_mut(tab).is_some())?;
+        if matches!(children[at], Self::Split { .. }) {
+            return children[at].take_card(tab);
+        }
+        let beside = if at == 0 { 1 } else { at - 1 };
+        let target = children.get(beside)?.cards()[0].tabs[0];
+        ratios[beside] += ratios[at];
+        ratios.remove(at);
+        let Self::Card(card) = children.remove(at) else { return None };
+        if children.len() == 1 {
+            *self = children.remove(0);
+        }
+        Some((card, target))
+    }
+
     fn max_split_id(&self) -> u32 {
         match self {
             Self::Card(_) => 0,
@@ -213,6 +234,26 @@ impl Space {
         self.tab_groups.push(group);
         Ok(())
     }
+
+    fn join_card(&mut self, tab: TabId) -> Result<(), WorkspaceError> {
+        let mut order = self.tab_ids();
+        let layout = self
+            .tab_groups
+            .iter_mut()
+            .find(|group| group.tabs.contains(&tab))
+            .and_then(|group| group.layout.as_mut())
+            .ok_or(WorkspaceError::InvalidValue)?;
+        let (card, target) = layout.take_card(tab).ok_or(WorkspaceError::InvalidValue)?;
+        let beside = layout.card_mut(target).ok_or(WorkspaceError::InvalidValue)?;
+        // A card lists its tabs in the order of the Space.
+        order.retain(|id| !card.tabs.contains(id));
+        let end = order.iter().rposition(|id| beside.tabs.contains(id)).map_or(0, |at| at + 1);
+        order.splice(end..end, card.tabs.iter().copied());
+        beside.tabs.extend(card.tabs);
+        beside.active_tab_id = card.active_tab_id;
+        self.set_order(&order);
+        Ok(())
+    }
 }
 
 impl WorkspaceLayout {
@@ -264,6 +305,12 @@ impl Workspace {
             return Err(WorkspaceError::InvalidValue);
         }
         self.spaces[space].split_card(tab, target, edge)
+    }
+
+    pub(super) fn join_card(&mut self, space: usize, tab: TabId) -> Result<(), WorkspaceError> {
+        self.spaces[space].join_card(tab)?;
+        self.follow_strip(space);
+        Ok(())
     }
 
     pub(super) fn resize_cards(

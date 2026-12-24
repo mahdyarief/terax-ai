@@ -278,6 +278,12 @@ pub enum WorkspaceCommand {
         target_tab_id: TabId,
         edge: pane::PaneDirection,
     },
+    /// Moves every tab of the card of `tab_id` to the card beside it, after its tabs.
+    JoinCard {
+        tab_id: TabId,
+        /// Brings `tab_id` in front; a page does that for itself only.
+        activate: bool,
+    },
     ResizeCards {
         space_id: SpaceId,
         split_id: u32,
@@ -1342,7 +1348,7 @@ impl Workspace {
                 }
                 affected
             }
-            FocusTab { tab_id } | SplitCard { tab_id, .. } | ReorderTabByGap { tab_id, .. } | ReorderWorkspaceByGap { tab_id, .. } | RenameTab { tab_id, .. } |
+            FocusTab { tab_id } | SplitCard { tab_id, .. } | JoinCard { tab_id, .. } | ReorderTabByGap { tab_id, .. } | ReorderWorkspaceByGap { tab_id, .. } | RenameTab { tab_id, .. } |
             PinTab { tab_id } | SetEditorDirty { tab_id, .. } | SetOverrideLanguage { tab_id, .. } |
             SetMarkdownView { tab_id, .. } | SetPreviewUrl { tab_id, .. } =>
                 self.tab_location(*tab_id).map(id_of).into_iter().collect(),
@@ -1512,6 +1518,13 @@ impl Workspace {
             }
             SplitCard { tab_id, target_tab_id, edge } => {
                 self.split_card(tab_id, target_tab_id, edge)?;
+            }
+            JoinCard { tab_id, activate } => {
+                let (space, _) = self.tab_location(tab_id)?;
+                self.join_card(space, tab_id)?;
+                if activate {
+                    self.focus_tab(space, tab_id)?;
+                }
             }
             ResizeCards { space_id, split_id, ratios } => {
                 self.resize_cards(&space_id, split_id, &ratios)?;

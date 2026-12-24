@@ -98,6 +98,11 @@ const SHORTCUT_META: Omit<Shortcut, "defaultBindings">[] = [
     group: "Panes",
   },
   {
+    id: "pane.joinCard",
+    label: "Join with neighbouring card",
+    group: "Panes",
+  },
+  {
     id: "pane.focusNext",
     label: "Focus next pane",
     group: "Panes",

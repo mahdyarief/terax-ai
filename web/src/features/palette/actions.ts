@@ -12,6 +12,7 @@ import {
 import { tabLabel } from "@/features/tabs";
 import {
   Cancel01Icon,
+  CombineIcon,
   DashboardSquare01Icon,
   FileEditIcon,
   Folder01Icon,
@@ -159,6 +160,14 @@ const catalogue: Entry[] = [
     shortcutId: "pane.splitDown",
   },
   {
+    id: "pane.joinCard",
+    title: "Join with neighbouring card",
+    group: "Panes",
+    keywords: ["card", "pane", "join", "merge", "unsplit", "split"],
+    icon: CombineIcon,
+    shortcutId: "pane.joinCard",
+  },
+  {
     id: "git.graph",
     title: "Open git graph",
     group: "Git",
@@ -244,6 +253,8 @@ type Context = {
   activeTab?: Tab_Serialize;
   root: string | null;
   searchable: boolean;
+  /** The main tab in front has two or more cards. */
+  joinable: boolean;
 };
 
 export function paletteActions(ctx: Context): PaletteAction[] {
@@ -264,6 +275,7 @@ export function paletteActions(ctx: Context): PaletteAction[] {
     "search.focus": ctx.searchable ? undefined : "No searchable view",
     "pane.splitRight": splitReason,
     "pane.splitDown": splitReason,
+    "pane.joinCard": ctx.joinable ? undefined : "Only one card",
     "remote.connect": ctx.connectSsh ? undefined : "Unavailable here",
     "workspace.openFolder": ctx.openFolder ? undefined : "Unavailable here",
     "spaces.openFolderAsSpace": ctx.openFolderAsSpace ? undefined : "Unavailable here",

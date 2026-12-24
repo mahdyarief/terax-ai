@@ -1747,6 +1747,33 @@ impl SolidAccess {
                 self.workspace_service()
                     .remote_split_card(&self.app, scope, tab_id, target_tab_id, edge, &stamp)?;
             }
+            "joinCard" => {
+                let parsed: terax_state::workspace::WorkspaceCommand =
+                    serde_json::from_value(command.clone())
+                        .map_err(|_| AccessError::invalid_request("invalid joinCard"))?;
+                let terax_state::workspace::WorkspaceCommand::JoinCard { tab_id, activate } = parsed
+                else {
+                    return Err(AccessError::invalid_request("invalid joinCard"));
+                };
+                let service = self.workspace_service();
+                if activate {
+                    let tokens = self.scoped_doc_tokens(scope)?;
+                    let shown = self.shown_space(scope, &tokens)?;
+                    let view = |id: &str| service.remote_space_view(scope, id, Some(tab_id));
+                    let Some((space_id, _)) =
+                        space_with_tab(&shown, &scope.space_ids, tab_id, view)?
+                    else {
+                        return Err(service.remote_missing_tab(tab_id));
+                    };
+                    // Before the join, so that the page gets both in one picture.
+                    service.remote_use_card(space_id, tab_id)?;
+                    let mut docs = self.documents.lock().unwrap();
+                    select_docs_for_scope(&mut docs, scope, space_id, tab_id)?;
+                }
+                // The tab in front of the desktop stays as it is.
+                let join = terax_state::workspace::WorkspaceCommand::JoinCard { tab_id, activate: false };
+                service.remote_edit_tab(&self.app, scope, tab_id, join, &stamp)?;
+            }
             "resizeCards" => {
                 let parsed: terax_state::workspace::WorkspaceCommand =
                     serde_json::from_value(command.clone())

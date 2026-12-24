@@ -183,3 +183,92 @@ fn a_file_open_in_another_card_is_shown_there_under_either_spelling() {
     let other = open(&mut ws, "d:/project/other.ts");
     assert_eq!(shape(&ws).last().unwrap(), &(other, vec![file, other]));
 }
+
+fn join(ws: &mut Workspace, tab: TabId) -> Result<Option<TabId>, WorkspaceError> {
+    ws.apply(WorkspaceCommand::JoinCard { tab_id: tab, activate: true }, 0.0)
+}
+
+#[test]
+fn joining_undoes_a_split_to_the_right_or_down() {
+    for edge in [PaneDirection::Right, PaneDirection::Down] {
+        let (mut ws, t) = workspace(3);
+        split(&mut ws, t[1], t[0], edge).unwrap();
+        join(&mut ws, t[1]).unwrap();
+        assert!(tree(&ws).is_none(), "one card is no layout");
+        // After the tabs of the other card, with the tab in front still in front.
+        assert_eq!(ws.spaces[0].tab_ids(), [t[0], t[2], t[1]]);
+        assert_eq!(ws.spaces[0].active_tab_id, Some(t[1]));
+        assert_eq!(ws.spaces[0].tab_groups[0].tabs, [t[0], t[2], t[1]]);
+        assert_eq!(ws.tab_order, ws.spaces[0].tab_ids());
+        assert_eq!(join(&mut ws, t[1]), Err(WorkspaceError::InvalidValue));
+    }
+}
+
+#[test]
+fn the_first_card_joins_the_next_one() {
+    let (mut ws, t) = workspace(4);
+    split(&mut ws, t[2], t[0], PaneDirection::Right).unwrap();
+    ws.apply(WorkspaceCommand::PlaceTab { tab_id: t[3], target_tab_id: t[2], edge: TabEdge::After }, 0.0).unwrap();
+    join(&mut ws, t[1]).unwrap();
+    assert!(tree(&ws).is_none());
+    assert_eq!(ws.spaces[0].tab_ids(), [t[2], t[3], t[0], t[1]]);
+    assert_eq!(ws.spaces[0].active_tab_id, Some(t[1]));
+}
+
+#[test]
+fn a_joined_card_gives_its_room_to_the_card_it_was_split_from() {
+    let (mut ws, t) = workspace(4);
+    split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
+    split(&mut ws, t[2], t[0], PaneDirection::Right).unwrap();
+    let three = shape(&ws);
+    assert_eq!(three.len(), 3);
+    split(&mut ws, t[3], t[1], PaneDirection::Down).unwrap();
+    // Four cards: back to the card above, not to the previous column.
+    join(&mut ws, t[3]).unwrap();
+    assert_eq!(shape(&ws), [(t[0], vec![t[0]]), (t[2], vec![t[2]]), (t[3], vec![t[1], t[3]])]);
+    // Three: the room goes back too, so the others keep their size.
+    join(&mut ws, t[2]).unwrap();
+    assert_eq!(shape(&ws), [(t[2], vec![t[0], t[2]]), (t[3], vec![t[1], t[3]])]);
+    assert!(matches!(tree(&ws), Some(WorkspaceLayout::Split { ratios, .. }) if ratios == &[0.5, 0.5]));
+}
+
+#[test]
+fn a_card_beside_a_place_split_again_joins_its_first_card() {
+    let (mut ws, t) = workspace(3);
+    split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
+    split(&mut ws, t[2], t[0], PaneDirection::Down).unwrap();
+    join(&mut ws, t[1]).unwrap();
+    assert_eq!(shape(&ws), [(t[1], vec![t[0], t[1]]), (t[2], vec![t[2]])]);
+}
+
+#[test]
+fn a_joined_card_moves_all_its_tabs_of_any_kind_and_survives_a_restart() {
+    let (mut ws, t) = workspace(2);
+    split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
+    ws.apply(WorkspaceCommand::FocusTab { tab_id: t[1] }, 0.0).unwrap();
+    let mut open = |tab| {
+        ws.apply(WorkspaceCommand::OpenTab { space_id: "a".into(), tab, activate: false }, 0.0).unwrap().unwrap()
+    };
+    let blocks = open(OpenTab::Terminal { cwd: None, blocks: true, private: false, shell: None });
+    let review = open(OpenTab::Review { repo_root: "/repo".into() });
+    assert_eq!(shape(&ws)[1], (t[1], vec![t[1], blocks, review]));
+    let before: Vec<_> = ws.spaces[0].tabs.clone();
+    join(&mut ws, t[1]).unwrap();
+    assert!(tree(&ws).is_none());
+    assert_eq!(ws.spaces[0].tabs, before, "no tab is changed, closed or put to sleep");
+    assert_eq!(ws.spaces[0].active_tab_id, Some(t[1]));
+    let again = load_workspace(&save_workspace(&ws).unwrap()).unwrap();
+    assert!(tree(&again).is_none());
+    // A Review tab is never saved.
+    assert_eq!(again.spaces[0].tab_groups[0].tabs.len(), 3);
+}
+
+#[test]
+fn a_page_joins_cards_without_changing_the_tab_in_front_of_the_desktop() {
+    let (mut ws, t) = workspace(3);
+    split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
+    split(&mut ws, t[2], t[1], PaneDirection::Down).unwrap();
+    ws.apply(WorkspaceCommand::JoinCard { tab_id: t[2], activate: false }, 0.0).unwrap();
+    assert_eq!(ws.spaces[0].active_tab_id, Some(t[0]));
+    assert_eq!(shape(&ws), [(t[0], vec![t[0]]), (t[2], vec![t[1], t[2]])]);
+}

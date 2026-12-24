@@ -102,6 +102,8 @@ export function createCardLayout(
   const [edit, setEdit] = createSignal<SizeEdit>();
   /** A tab of the maximized card. */
   const [max, setMax] = createSignal<number>();
+  /** The tabs of the maximized card while it joins its neighbour. */
+  const [joining, setJoining] = createSignal<readonly number[]>();
   const layout = createMemo(() => {
     const node = tree();
     return node && projectCards(node, edit());
@@ -112,6 +114,9 @@ export function createCardLayout(
   // On a page the focus follows a moment after the button, so the card waits for it.
   const maximized = () => {
     const card = many() ? cardOf(max()) : undefined;
+    const own = joining();
+    // Ends together with the join, not a frame before or after it.
+    if (own && card?.tabs.some((id) => !own.includes(id))) return false;
     return !!card?.tabs.includes(active() ?? -1);
   };
   // Going to a tab of another card shows it where it is. Closing a tab of the
@@ -123,10 +128,12 @@ export function createCardLayout(
       many: many(),
       now: active(),
       tabs: cardOf(active())?.tabs.slice() ?? [],
+      joined: joining() !== undefined,
     }),
-    ({ id, on, many, now, tabs }, before) => {
+    ({ id, on, many, now, tabs, joined }, before) => {
       if (id === undefined || on || !before) return;
-      if (many && before.on && tabs.some((tab) => before.tabs.includes(tab)))
+      if (joined) setJoining(undefined);
+      if (!joined && many && before.on && tabs.some((tab) => before.tabs.includes(tab)))
         setMax(now);
       else if (before.on || before.now !== now) setMax(undefined);
     },
@@ -137,6 +144,13 @@ export function createCardLayout(
         ? FULL
         : undefined
       : layout()?.rects.get(id);
-  return { layout, many, cardOf, maximized, setMax, setEdit, rect };
+  /** Runs a join of the card of `id`, which ends the maximize when it is done. */
+  const join = async (id: number, run: () => Promise<boolean>) => {
+    if (maximized()) setJoining(cardOf(id)?.tabs.slice());
+    const ok = await run();
+    if (!ok) setJoining(undefined);
+    return ok;
+  };
+  return { layout, many, cardOf, maximized, setMax, setEdit, rect, join };
 }
 export type CardModel = ReturnType<typeof createCardLayout>;
