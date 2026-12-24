@@ -798,6 +798,32 @@ impl WorkspaceService {
         self.remote_transfer_tab(app, scope, command, tab_id, Some(target_space_id), None, expected_stamp)
     }
 
+    /// Moves a tab into a new card beside another card of its Space.
+    pub(crate) fn remote_split_card<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        scope: &AccessScope,
+        tab_id: u32,
+        target_tab_id: u32,
+        edge: terax_state::workspace::pane::PaneDirection,
+        expected_stamp: &Stamp,
+    ) -> Result<(), AccessError> {
+        let command = WorkspaceCommand::SplitCard { tab_id, target_tab_id, edge };
+        self.remote_transfer_tab(app, scope, command, tab_id, None, Some(target_tab_id), expected_stamp)
+    }
+
+    /// Remembers the tab a page uses, so that its next new tab joins that card.
+    pub(crate) fn remote_use_card(&self, space_id: &str, tab_id: u32) -> Result<(), AccessError> {
+        self.with_session_access(|session: &mut Session| {
+            if let Some(space) =
+                session.model.spaces_mut().iter_mut().find(|space| space.meta.id == space_id)
+            {
+                space.use_card_of(tab_id);
+            }
+            Ok(())
+        })
+    }
+
     /// Applies a `PlaceTab` within or across granted Spaces for `/app/`.
     pub(crate) fn remote_place_tab<R: tauri::Runtime>(
         &self,
@@ -1598,6 +1624,36 @@ mod tests {
             )
             .is_ok());
         let _ = SplitDir::Row;
+    }
+
+    #[test]
+    fn a_page_splits_cards_of_granted_spaces_only() {
+        use terax_state::workspace::pane::PaneDirection;
+        let fixture = pane_fixture(crate::modules::web_remote::Grant::ALL);
+        let (service, app) = (&fixture.service, fixture.app.handle());
+        service
+            .remote_move_tab(app, &fixture.scope, fixture.tab_a, &fixture.space_b, &fixture.stamp)
+            .unwrap();
+        let stamp = service.with_session(|s| Ok(s.stamp.clone())).unwrap();
+        let edge = PaneDirection::Right;
+        let only_a = AccessScope {
+            space_ids: [fixture.space_a.clone()].into_iter().collect(),
+            ..fixture.scope.clone()
+        };
+        for (scope, stamp, code) in
+            [(&only_a, &stamp, "not_found"), (&fixture.scope, &fixture.stamp, "stale_revision")]
+        {
+            let refused =
+                service.remote_split_card(app, scope, fixture.tab_a, fixture.tab_b, edge, stamp);
+            assert_eq!(refused.unwrap_err().code, code);
+        }
+        service
+            .remote_split_card(app, &fixture.scope, fixture.tab_a, fixture.tab_b, edge, &stamp)
+            .unwrap();
+        let view = service.remote_space_view(&fixture.scope, &fixture.space_b, Some(fixture.tab_a)).unwrap();
+        assert_eq!(view["activeTabId"], fixture.tab_a);
+        assert_eq!(view["cards"]["children"][0]["activeTabId"], fixture.tab_b);
+        assert_eq!(view["cards"]["children"][1]["activeTabId"], fixture.tab_a);
     }
 
     #[test]

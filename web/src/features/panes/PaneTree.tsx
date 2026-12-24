@@ -74,6 +74,10 @@ export function capturePaneBounds(container: ParentNode): PaneBounds[] {
 type TerminalProps = {
   tab: TerminalTab;
   visible: boolean;
+  /** Its card is the one in use. */
+  current: boolean;
+  /** A phone: one pane at a time. */
+  single: boolean;
   maximized: number | undefined;
   toggleMaximize(leafId: number): void;
   focusLeaf(leafId: number): void;
@@ -97,6 +101,7 @@ function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
       // Terminal text selection and other child gestures own their events.
       if (
         props.terminal.tab.tree.kind === "split" &&
+        !props.terminal.single &&
         (event.target === element ||
           (event.target instanceof Element &&
             event.target.closest('[data-pane-placeholder="terminal"]')))
@@ -107,6 +112,7 @@ function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
     if (
       focused() &&
       visible() &&
+      props.terminal.current &&
       element.ownerDocument.activeElement === element.ownerDocument.body
     ) {
       element.focus({ preventScroll: true });
@@ -139,13 +145,17 @@ function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
             return visible();
           },
           get focused() {
-            return focused() && visible();
+            return focused() && visible() && props.terminal.current;
           },
         }}
         registry={props.terminal.registry}
         runtime={props.terminal.runtime}
       />
       <Show when={props.terminal.tab.tree.kind === "split"}>
+        <Show
+          when={!props.terminal.single}
+          fallback={<NextPane terminal={props.terminal} />}
+        >
         <MaximizeButton
           maximized={props.terminal.maximized === props.leaf.id}
           class={[
@@ -154,8 +164,29 @@ function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
           ]}
           onClick={() => props.terminal.toggleMaximize(props.leaf.id)}
         />
+        </Show>
       </Show>
     </div>
+  );
+}
+
+/** On a phone: which pane of the tab this is, and a press for the next one. */
+function NextPane(props: { terminal: TerminalProps }) {
+  const ids = () => paneLeafIds(props.terminal.tab.tree);
+  const at = () => ids().indexOf(props.terminal.tab.activeLeafId);
+  return (
+    <button
+      type="button"
+      aria-label={`Pane ${at() + 1} of ${ids().length}, show the next`}
+      title="Next pane"
+      class="absolute top-0 right-0 z-10 h-7 min-w-11 rounded-md border border-koma-border bg-koma-panel px-2 text-[11px] tabular-nums text-koma-fg outline-none focus-visible:ring-2 focus-visible:ring-koma-accent/60"
+      onClick={() => {
+        const next = ids()[(at() + 1) % ids().length];
+        if (next !== undefined) props.terminal.focusLeaf(next);
+      }}
+    >
+      {at() + 1}/{ids().length}
+    </button>
   );
 }
 
@@ -294,6 +325,8 @@ function TerminalNode(props: { node: PaneNode; terminal: TerminalProps }) {
 function TerminalTree(props: {
   tab: TerminalTab;
   visible: boolean;
+  current: boolean;
+  single: boolean;
   registry?: PaneContentRegistry;
   runtime?: PaneRuntime;
   onError?(error: unknown): void;
@@ -302,6 +335,8 @@ function TerminalTree(props: {
   let element!: HTMLDivElement;
   const [maximizedLeaf, setMaximizedLeaf] = createSignal<number>();
   const maximized = () => {
+    if (props.single && props.tab.tree.kind === "split")
+      return props.tab.activeLeafId;
     const id = maximizedLeaf();
     return id !== undefined &&
       props.tab.tree.kind === "split" &&
@@ -355,7 +390,7 @@ function TerminalTree(props: {
   }
 
   const activeLeaf = createMemo(() =>
-    props.visible ? props.tab.activeLeafId : undefined,
+    props.visible && props.current ? props.tab.activeLeafId : undefined,
   );
   createEffect(
     () => props.tab.activeLeafId,
@@ -378,7 +413,9 @@ function TerminalTree(props: {
     <div
       ref={element}
       data-pane-tab={props.tab.id}
-      data-pane-split={props.tab.tree.kind === "split" ? "" : undefined}
+      data-pane-split={
+        props.tab.tree.kind === "split" && !props.single ? "" : undefined
+      }
       class="relative h-full w-full"
     >
       <TerminalNode
@@ -389,6 +426,12 @@ function TerminalTree(props: {
           },
           get visible() {
             return props.visible;
+          },
+          get current() {
+            return props.current;
+          },
+          get single() {
+            return props.single;
           },
           get maximized() {
             return maximized();
@@ -418,6 +461,8 @@ function TerminalTree(props: {
 export function PaneTree(props: {
   tab: Tab;
   visible?: boolean;
+  current?: boolean;
+  single?: boolean;
   registry?: PaneContentRegistry;
   runtime?: PaneRuntime;
   onError?(error: unknown): void;
@@ -443,6 +488,8 @@ export function PaneTree(props: {
       <TerminalTree
         tab={props.tab as TerminalTab}
         visible={props.visible ?? true}
+        current={props.current ?? true}
+        single={props.single ?? false}
         registry={props.registry}
         runtime={props.runtime}
         onError={props.onError}

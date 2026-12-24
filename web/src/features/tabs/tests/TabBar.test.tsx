@@ -154,6 +154,69 @@ it("commits the insertion gap only for a completed tab drag", () => {
   });
 });
 
+it("moves a tab within its card or drops it on another one", () => {
+  const cards = {
+    many: true, total: 3, canSplit: true, use: async () => {}, split: vi.fn(), toNextCard: vi.fn(),
+    place: vi.fn(), dragOver: vi.fn((_: number, point?: object) => !!point), dropAt: vi.fn(() => true),
+  };
+  const ui = render(() => (
+    <TabBar
+      tabs={[terminal(1, "One"), terminal(2, "Two")]}
+      activeId={1}
+      spaces={[]}
+      spaceId="a"
+      cards={cards}
+      onClose={vi.fn()}
+    />
+  ));
+  flush();
+  const tab = ui.getByRole("tab", { name: "One" });
+  const strip = ui.getByRole("tablist").parentElement?.parentElement as HTMLElement;
+  vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 28));
+  ui.container.querySelectorAll("[data-tab-id]").forEach((cell, index) => {
+    vi.spyOn(cell, "getBoundingClientRect").mockReturnValue(new DOMRect(index * 100, 0, 100, 28));
+  });
+  const drag = (x: number, y: number) => {
+    fireEvent.pointerDown(tab, { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(tab, { pointerId: 1, clientX: x, clientY: y });
+    fireEvent.pointerUp(tab, { button: 0, pointerId: 1, clientX: x, clientY: y });
+  };
+  drag(185, 10);
+  expect(cards.place).toHaveBeenCalledExactlyOnceWith(1, 2, "after");
+  expect(cards.dropAt).not.toHaveBeenCalled();
+  drag(12, 200);
+  expect(cards.dropAt).toHaveBeenCalledExactlyOnceWith(1, { x: 12, y: 200 });
+  expect(cards.dragOver).toHaveBeenLastCalledWith(1);
+  expect(cards.place).toHaveBeenCalledOnce();
+  expect(commands.workspaceCommand).not.toHaveBeenCalled();
+});
+
+it("uses the card before a new tab opens in it", async () => {
+  const steps: string[] = [];
+  const cards = { many: true, total: 2, canSplit: true, use: async () => void steps.push("use") } as never;
+  const ui = render(() => (
+    <TabBar tabs={[terminal(1, "One")]} activeId={1} spaces={[]} spaceId="a" cards={cards} onClose={vi.fn()} onNewEditor={() => steps.push("editor")} />
+  ));
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "New tab" }));
+  flush();
+  expect(steps).toEqual([]);
+  await vi.dynamicImportSettled();
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^Editor/ }));
+  await vi.waitFor(() => expect(steps).toEqual(["use", "editor"]));
+});
+
+it("can close the only tab of a card while the Space has others", () => {
+  const onClose = vi.fn();
+  const cards = { many: true, total: 2, canSplit: false } as never;
+  const ui = render(() => (
+    <TabBar tabs={[terminal(1, "One")]} activeId={1} spaces={[]} spaceId="a" cards={cards} onClose={onClose} />
+  ));
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Close tab" }));
+  expect(onClose).toHaveBeenCalledWith({ kind: "tab", tabId: 1 });
+});
+
 it("keeps a short press on its original tab through unrelated pointer events", () => {
   const ui = render(() => (
     <TabBar

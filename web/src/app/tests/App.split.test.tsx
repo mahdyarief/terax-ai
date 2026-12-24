@@ -81,6 +81,7 @@ let tabsSignal: ReturnType<typeof createSignal<any[]>>;
 let activeSignal: ReturnType<typeof createSignal<number>>;
 let spaceIdSignal: ReturnType<typeof createSignal<string>>;
 let nodesSignal: ReturnType<typeof createSignal<Record<string, any>>>;
+let cardsSignal: ReturnType<typeof createSignal<any>>;
 let metaSignal: ReturnType<typeof createSignal<any>>;
 
 beforeEach(() => {
@@ -110,6 +111,7 @@ beforeEach(() => {
   ]);
   activeSignal = createSignal(1);
   spaceIdSignal = createSignal("a");
+  cardsSignal = createSignal<any>(undefined);
   nodesSignal = createSignal<Record<string, any>>({});
   metaSignal = createSignal<any>({ root: "/work", expanded: [], preferences: { showHidden: false, gitDecorations: true } });
 
@@ -139,6 +141,7 @@ beforeEach(() => {
             tabs: tabsSignal[0](),
             tabMru: tabsSignal[0]().map((t: any) => t.id),
             activeTabId: activeSignal[0](),
+            cards: name === "space:a" ? cardsSignal[0]() : undefined,
           };
         },
       };
@@ -157,6 +160,14 @@ beforeEach(() => {
       activeSignal[1](arg.tabId);
       return null;
     }
+    if (arg?.kind === "splitCard") {
+      const rest = tabsSignal[0]().map((t: any) => t.id).filter((id: number) => id !== arg.tabId);
+      cardsSignal[1]({ kind: "split", id: 1, dir: "row", ratios: [0.5, 0.5], children: [
+        { kind: "card", tabs: rest, activeTabId: rest[0] },
+        { kind: "card", tabs: [arg.tabId], activeTabId: arg.tabId },
+      ] });
+      return null;
+    }
     return null;
   });
   ipc.explorerOpen.mockResolvedValue("root-id");
@@ -171,124 +182,85 @@ afterEach(() => {
 });
 
 function divider() {
-  return screen.queryByRole("separator", { name: "Resize split view" });
+  return screen.queryByRole("separator", { name: "Resize columns" });
 }
 
-it("a: open to the side stays split when tab enters state later", async () => {
+const file = (id: number) => ({ id, kind: "editor", title: `File ${id}`, path: `/work/${id}.txt`, preview: false, cold: false, dirty: false, overrideLanguage: null });
+const sent = () => (ipc.workspaceCommand as any).mock.calls.map((c: any[]) => c[0]);
+
+it("opens a file to the side in a card of its own", async () => {
   render(() => <App registry={{ editor: () => null }} />);
-  const btn = await screen.findByTestId("mock-open-to-side");
-  fireEvent.click(btn);
-  await waitFor(() => {
-    const calls = (ipc.workspaceCommand as any).mock.calls.map((c: any[]) => c[0]);
-    expect(
-      calls.some(
-        (c: any) =>
-          c?.kind === "openTab" &&
-          c?.spaceId === "a" &&
-          c?.activate === false &&
-          c?.tab?.kind === "editor" &&
-          c?.tab?.path === "/work/file.txt",
-      ),
-    ).toBe(true);
-  });
-  flush();
-  await new Promise((r) => setTimeout(r, 0));
-  flush();
-  // now tab enters state later
-  tabsSignal[1]([
-    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-    { id: 2, kind: "editor", title: "file.txt", path: "/work/file.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-  ]);
-  flush();
+  fireEvent.click(await screen.findByTestId("mock-open-to-side"));
+  await waitFor(() =>
+    expect(sent()).toContainEqual({ kind: "splitCard", tabId: 2, targetTabId: 1, edge: "right" }),
+  );
+  expect(sent().find((c: any) => c.kind === "openTab")).toMatchObject({ activate: false, tab: { kind: "editor", path: "/work/file.txt" } });
   await waitFor(() => expect(divider()).not.toBeNull());
 });
 
-it("b: closing right tab removes split", async () => {
-  tabsSignal[1]([
-    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-    { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-  ]);
-  activeSignal[1](1);
-  // create split via tab context menu
-  render(() => <App registry={{ editor: () => null }} />);
-  const tab = await screen.findByRole("tab", { name: "File 1" });
-  fireEvent.contextMenu(tab);
-  const splitItem = await screen.findByText("Split right");
-  fireEvent.click(splitItem);
+it("splits a tab off with its own strip, per Space", async () => {
+  tabsSignal[1]([file(1), file(2)]);
+  const view = render(() => <App registry={{ editor: () => null }} />);
+  fireEvent.contextMenu(await screen.findByRole("tab", { name: "File 2" }));
+  fireEvent.click(await screen.findByText("Split right"));
   await waitFor(() => expect(divider()).not.toBeNull());
-  // close right tab (remove from state)
-  tabsSignal[1]([
-    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-  ]);
-  flush();
-  await waitFor(() => expect(divider()).toBeNull());
-});
-
-it("d: right tab becoming active removes split", async () => {
-  tabsSignal[1]([
-    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-    { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-  ]);
-  activeSignal[1](1);
-  render(() => <App registry={{ editor: () => null }} />);
-  const tab = await screen.findByRole("tab", { name: "File 1" });
-  fireEvent.contextMenu(tab);
-  const splitItem = await screen.findByText("Split right");
-  fireEvent.click(splitItem);
-  await waitFor(() => expect(divider()).not.toBeNull());
-  activeSignal[1](1);
-  flush();
-  await waitFor(() => expect(divider()).toBeNull());
-});
-
-it("c: split is per space", async () => {
-  tabsSignal[1]([
-    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-    { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-  ]);
-  activeSignal[1](1);
-  render(() => <App registry={{ editor: () => null }} />);
-  const tab = await screen.findByRole("tab", { name: "File 1" });
-  fireEvent.contextMenu(tab);
-  const splitItem = await screen.findByText("Split right");
-  fireEvent.click(splitItem);
-  await waitFor(() => expect(divider()).not.toBeNull());
-  // switch space
+  const strips = [...view.container.querySelectorAll("[data-card] [role=tablist]")];
+  expect(strips.map((s) => s.textContent)).toEqual(["File 1", "File 2"]);
+  expect(view.container.querySelectorAll(".card-content:not([hidden])")).toHaveLength(2);
+  await waitFor(() => expect(sent()).toContainEqual({ kind: "focusTab", tabId: 2 }));
   spaceIdSignal[1]("b");
-  // ensure workspace signal updates
   flush();
   await waitFor(() => expect(divider()).toBeNull());
-  // switch back
   spaceIdSignal[1]("a");
   flush();
   await waitFor(() => expect(divider()).not.toBeNull());
 });
 
-it("e: divider pointer release cleans up", async () => {
-  tabsSignal[1]([
-    { id: 1, kind: "editor", title: "File 1", path: "/work/1.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-    { id: 2, kind: "editor", title: "File 2", path: "/work/2.txt", preview: false, cold: false, dirty: false, overrideLanguage: null },
-  ]);
-  activeSignal[1](1);
-  const view = render(() => <App registry={{ editor: () => null }} />);
-  const tab = await screen.findByRole("tab", { name: "File 1" });
-  fireEvent.contextMenu(tab);
-  const splitItem = await screen.findByText("Split right");
-  fireEvent.click(splitItem);
-  await waitFor(() => expect(divider()).not.toBeNull());
-  const sep = divider()!;
-  fireEvent.pointerDown(sep, { button: 0, clientX: 100 });
-  // drag changes cursor
-  expect(document.body.style.cursor).toBe("col-resize");
-  fireEvent.pointerMove(window, { clientX: 140 });
-  expect(document.body.style.cursor).toBe("col-resize");
-  // unmount while still dragging
-  view.unmount();
+it("opens a terminal beside a tab that is alone in its card", async () => {
+  render(() => <App registry={{ editor: () => null }} />);
+  fireEvent.contextMenu(await screen.findByRole("tab", { name: "File 1" }));
+  fireEvent.click(await screen.findByText("Split down"));
+  await waitFor(() =>
+    expect(sent()).toContainEqual({ kind: "splitCard", tabId: 2, targetTabId: 1, edge: "down" }),
+  );
+  expect(sent().find((c: any) => c.kind === "openTab")).toMatchObject({ activate: false, tab: { kind: "terminal" } });
+});
+
+it("keeps the content of a tab mounted while the cards change", async () => {
+  tabsSignal[1]([file(1), file(2)]);
+  const view = render(() => <App registry={{ editor: () => <i data-testid="body" /> }} />);
+  await screen.findAllByTestId("body");
+  const before = view.getAllByTestId("body");
+  await (ipc.workspaceCommand as any)({ kind: "splitCard", tabId: 2 });
   flush();
-  expect(document.body.style.cursor).not.toBe("col-resize");
-  // subsequent pointermove has no effect
-  fireEvent.pointerMove(window, { clientX: 200 });
-  expect(document.body.style.cursor).not.toBe("col-resize");
+  await waitFor(() => expect(divider()).not.toBeNull());
+  expect(view.getAllByTestId("body")).toEqual(before);
+});
+
+it("has one row of tabs in the top bar until the cards are two", async () => {
+  tabsSignal[1]([file(1), file(2)]);
+  const view = render(() => <App registry={{ editor: () => null }} />);
+  await screen.findByRole("tab", { name: "File 2" });
+  const inCards = () => view.container.querySelectorAll("[data-card] [role=tab]").length;
+  expect([screen.getAllByRole("tab").length, inCards()]).toEqual([2, 0]);
+  await (ipc.workspaceCommand as any)({ kind: "splitCard", tabId: 2 });
+  await waitFor(() => expect(inCards()).toBe(2));
+  expect(screen.getAllByRole("tab")).toHaveLength(2);
+  cardsSignal[1](undefined);
+  flush();
+  await waitFor(() => expect(inCards()).toBe(0));
+  expect(screen.getAllByRole("tab")).toHaveLength(2);
+});
+
+it("uses the card a person presses", async () => {
+  tabsSignal[1]([file(1), file(2)]);
+  await (ipc.workspaceCommand as any)({ kind: "splitCard", tabId: 2 });
+  const view = render(() => <App registry={{ editor: () => null }} />);
+  await waitFor(() => expect(divider()).not.toBeNull());
+  fireEvent.pointerDown(view.container.querySelectorAll(".card-content")[1]);
+  await waitFor(() => expect(sent()).toContainEqual({ kind: "focusTab", tabId: 2 }));
+  flush();
+  expect(view.container.querySelector("[data-current]")?.getAttribute("data-card")).toBe("2");
 });
 
 it("moves the explorer with the terminal while git and authorization keep the Space folder", async () => {

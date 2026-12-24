@@ -59,6 +59,15 @@ import {
   type PaneContentData,
   type PaneContentRegistry,
   PaneTree,
+  type CardDrop,
+  type CardNode,
+  cardStyle,
+  createCardLayout,
+  dropEdge,
+  type Edge,
+  FULL,
+  MAX_CARDS,
+  WorkspaceCards,
 } from "@/features/panes";
 import { previewRegistry } from "@/features/preview";
 import { isAllowedPreviewUrl } from "@/features/preview/lib/previewUrl";
@@ -99,7 +108,6 @@ const TransferToast = lazy(() => import("@/features/web-remote/transfers/Transfe
   export: "TransferToast",
 });
 import { loadAgentLauncher, TabBar } from "@/features/tabs";
-import { planSplitRight, reconcileSecondary, slotOf, slotStyle, withSecondary } from "@/features/tabs/splitView";
 
 
 import type { createTerminalFeature } from "@/features/terminal";
@@ -646,69 +654,146 @@ export function App(props: {
   const active = createMemo(() =>
     space()?.tabs.find((tab) => tab.id === space()?.activeTabId),
   );
-  // Split view state, kept per space like React.
-  const [secondaryBySpace, setSecondaryBySpace] = createSignal<
-    Record<string, number>
-  >({});
-  const splitSpace = () => meta()?.id ?? "default";
-  const rawSecondaryTabId = () => secondaryBySpace()[splitSpace()] ?? null;
-  const setSecondaryTabId = (id: number | null) => {
-    const space = splitSpace();
-    setSecondaryBySpace((map) => withSecondary(map, space, id));
+  /** A change of the cards; on a page it waits for the ones before it. */
+  const cardCommand = (command: WorkspaceCommand_Deserialize): Promise<boolean> =>
+    remote
+      ? (remoteTabs?.run(command) ?? Promise.resolve(false))
+      : commands.workspaceCommand(command).then(
+          () => true,
+          (error) => {
+            reportError(error);
+            return false;
+          },
+        );
+  /** The tab in front of the first card that is not in use. */
+  const secondaryTabId = () => {
+    const current = cards.cardOf(space()?.activeTabId ?? undefined);
+    return (
+      cards.layout()?.cards.find((card) => card !== current)?.activeTabId ??
+      null
+    );
   };
-  const [splitRatio, setSplitRatio] = createSignal(0.5);
-  const tabsForSplit = (): {
-    id: number;
-    kind: string;
-    spaceId: string;
-    title?: string;
-    activeLeafId?: number;
-  }[] =>
-    (space()?.tabs ?? []).map((t) => ({
-      id: t.id,
-      kind: t.kind,
-      spaceId: meta()?.id ?? "default",
-      title: t.title,
-    }));
-  const secondaryTabId = createMemo(() => {
-    const raw = rawSecondaryTabId();
-    const activeId = space()?.activeTabId ?? 0;
-    return reconcileSecondary(tabsForSplit(), activeId, raw);
-  });
-  const splitTabRight = (tabId: number) => {
-    const current = space()?.activeTabId ?? 0;
-    const tabs = tabsForSplit();
-    const plan = planSplitRight(tabs, current, tabId);
-    if (!plan) return;
-    if (plan.activeId !== current) {
-      if (remote) remoteTabs?.focusTab(plan.activeId);
-      else
-        void commands.workspaceCommand({ kind: "focusTab", tabId: plan.activeId } as never);
+  const splitTab = async (tabId: number, edge: Edge, targetId?: number) => {
+    const own = cards.cardOf(tabId);
+    const target = targetId ?? own?.tabs.find((id) => id !== tabId);
+    return (
+      target !== undefined &&
+      cardCommand({ kind: "splitCard", tabId, targetTabId: target, edge })
+    );
+  };
+  /** Splits a tab off its card, or opens a terminal beside a tab that is alone. */
+  const splitOrOpen = async (tabId: number, edge: "right" | "down") => {
+    let moved = tabId;
+    let target: number | undefined;
+    if (cards.cardOf(tabId)?.tabs.length === 1) {
+      const folder = cwd() ?? root();
+      const id = remote
+        ? await remoteTabs?.newTab("terminal")
+        : await commands
+            .workspaceCommand({
+              kind: "openTab",
+              spaceId: meta()?.id ?? "",
+              activate: false,
+              tab: { kind: "terminal", cwd: folder, blocks: false, private: false },
+            })
+            .catch(reportError);
+      if (typeof id !== "number") return;
+      moved = id;
+      target = tabId;
     }
-    setSecondaryTabId(plan.secondaryId);
+    if (await splitTab(moved, edge, target)) focusTab(moved);
   };
-  const closeSplit = () => setSecondaryTabId(null);
-  // Keep unseen ids (open-to-side may set before tab appears in state).
-  const seenSplitTabs = new Set<number>();
-  createEffect(
-    () => space()?.tabs,
-    (tabs) => {
-      for (const t of tabs ?? []) seenSplitTabs.add(t.id);
-    },
-  );
-  createEffect(
-    () => ({ raw: rawSecondaryTabId(), rec: secondaryTabId() }),
-    ({ raw, rec }) => {
-      if (raw !== null && rec === null && seenSplitTabs.has(raw))
-        setSecondaryBySpace((m) => withSecondary(m, splitSpace(), null));
-    },
-  );
+  const placeTab = (
+    tabId: number,
+    targetTabId: number,
+    edge: "before" | "after" = "after",
+  ) => cardCommand({ kind: "placeTab", tabId, targetTabId, edge });
+  const joinCard = async (tabId: number, card: CardNode | undefined) => {
+    const last = card?.tabs.at(-1);
+    if (last !== undefined && (await placeTab(tabId, last))) focusTab(tabId);
+  };
+  const nextCard = (delta = 1) => {
+    const all = cards.layout()?.cards ?? [];
+    const at = all.findIndex((card) =>
+      card.tabs.includes(space()?.activeTabId ?? -1),
+    );
+    return all[(at + delta + all.length) % all.length];
+  };
+  /** Resolves when the tab is in front and its terminal has the keyboard, so
+   * that a menu or dialog opened next keeps it. */
+  const useCardOf = async (id: number | null) => {
+    if (id === null || id === shownTabId()) return;
+    focusTab(id);
+    for (let wait = 0; wait < 60 && shownTabId() !== id; wait++)
+      await new Promise((done) => setTimeout(done, 25));
+    await new Promise((done) => requestAnimationFrame(done));
+  };
+  const resizeCards = (splitId: number, ratios: number[]) =>
+    cardCommand({
+      kind: "resizeCards",
+      spaceId: meta()?.id ?? "",
+      splitId,
+      ratios,
+    });
+  const [cardDrop, setCardDrop] = createSignal<CardDrop>();
+  /** What a tab dropped at this point of the cards does. */
+  const dropAt = ({ x, y }: { x: number; y: number }): CardDrop | undefined => {
+    for (const frame of surface.querySelectorAll<HTMLElement>("[data-card]")) {
+      const box = frame.getBoundingClientRect();
+      if (x < box.left || x > box.right || y < box.top || y > box.bottom)
+        continue;
+      const bar = frame.firstElementChild?.getBoundingClientRect().height ?? 0;
+      return {
+        card: Number(frame.dataset.card),
+        edge:
+          y < box.top + bar
+            ? "center"
+            : dropEdge(new DOMRect(box.x, box.y + bar, box.width, box.height - bar), x, y),
+      };
+    }
+  };
+  /** Nothing happens where the drop would leave the cards as they are. */
+  const usefulDrop = (tabId: number, drop: CardDrop | undefined) => {
+    const own = cards.cardOf(tabId);
+    const same = drop !== undefined && !!own?.tabs.includes(drop.card);
+    if (!drop || !own || (same && (drop.edge === "center" || own.tabs.length === 1)))
+      return;
+    const full = (cards.layout()?.cards.length ?? 0) >= MAX_CARDS;
+    return drop.edge !== "center" && full && own.tabs.length > 1 ? undefined : drop;
+  };
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
   if (workspaceAvailable) {
     const pageRequests = remote ? useTopic("control-requests") : undefined;
     installControlBridge({
       requests: pageRequests && (() => pageRequests.value),
-      toolView:()=>({space:meta()?.id??"",tabs:space()?.tabs??[],active:space()?.activeTabId??undefined,secondary:secondaryTabId(),ratio:splitRatio(),split:setSecondaryTabId,resize:setSplitRatio,focus:async(tabId)=>commands.workspaceCommand({kind:"focusTab",tabId})}),
+      toolView: () => {
+        const secondary = secondaryTabId();
+        const top = cards.layout()?.dividers[0]?.split;
+        return {
+          space: meta()?.id ?? "",
+          tabs: space()?.tabs ?? [],
+          active: space()?.activeTabId ?? undefined,
+          secondary,
+          ratio: top?.ratios[0] ?? 0.5,
+          split: (id) => {
+            const current = space()?.activeTabId;
+            if (current == null) return;
+            if (id !== null)
+              void (cards.many()
+                ? undefined
+                : splitTab(id, "right", current));
+            else
+              for (const tab of cards.cardOf(secondary ?? undefined)?.tabs ?? [])
+                void placeTab(tab, current);
+          },
+          resize: (ratio) => {
+            if (top?.ratios.length === 2)
+              void resizeCards(top.id, [ratio, 1 - ratio]);
+          },
+          focus: async (tabId) =>
+            commands.workspaceCommand({ kind: "focusTab", tabId }),
+        };
+      },
       secondary: !!props.spaceWindowId,
       ready: () => workspace()?.activeId != null,
       navigate: paneRuntime.navigateEditor,
@@ -722,8 +807,8 @@ export function App(props: {
       )?.tab.id,
       beside: (spaceId,origin,tabId)=>{
         if (meta()?.id!==spaceId || space()?.activeTabId!==origin ||
-            window.innerWidth<900 || (secondaryTabId()!=null && secondaryTabId()!==tabId)) return false;
-        setSecondaryTabId(tabId);
+            window.innerWidth<900 || origin===null || cards.many()) return false;
+        void splitTab(tabId, "right", origin);
         return true;
       },
     });
@@ -800,10 +885,8 @@ export function App(props: {
       return ()=>{live=false};
     });
   }
-  const [visible, setVisible] = createSignal<{
-    tab: number;
-    leaves: readonly number[];
-  }>();
+  /** Panes on screen, by tab. */
+  const visible = new Map<number, readonly number[]>();
   let explorer: FileExplorerHandle | undefined;
   let pendingSearch = false;
   let explorerSearch: (() => void) | undefined;
@@ -1107,7 +1190,7 @@ export function App(props: {
     root,
     agents: () => entities?.value,
     visiblePaneIds: () =>
-      visible()?.tab === active()?.id ? visible()?.leaves : undefined,
+      [...visible].flatMap(([id, leaves]) => (cards.rect(id) ? leaves : [])),
     activateAgent: (notification) => {
       if (notification.tabId != null)
         activateAgent(notification.tabId, notification.leafId);
@@ -1251,6 +1334,23 @@ export function App(props: {
         .map(({ tab }) => tab),
     ];
   });
+  // Until a Space entered again has sent its tabs, the ones it had show.
+  const shownView = () => space() ?? heldSpace(viewedSpace() ?? "");
+  const cards = createCardLayout(
+    () => {
+      const id = shownTabId();
+      if (id == null) return;
+      const saved = drawerMode() ? undefined : shownView()?.cards;
+      return (
+        saved ?? {
+          kind: "card",
+          tabs: (shownView()?.tabs ?? []).map((tab) => tab.id),
+          activeTabId: id,
+        }
+      );
+    },
+    () => shownTabId() ?? undefined,
+  );
   const openEditor = createEditorOpener({
     spaceId: () => meta()?.id,
     root: explorerRoot,
@@ -1293,9 +1393,6 @@ export function App(props: {
       setRemotePathDrop(mod.createRemoteTerminalFileDrop());
     });
   }
-  const SplitDivider = lazy(() => import("@/app/SplitDivider"), {
-    export: "SplitDivider",
-  });
   const RemoteBlockPrompt = remote
     ? lazy(() => import("@/features/terminal/BlockPrompt"))
     : undefined;
@@ -1393,6 +1490,14 @@ export function App(props: {
     const index = hosted.findIndex((s) => s.id === meta()?.id);
     switchRemoteSpace(hosted[(index + delta + hosted.length) % hosted.length].id);
   }
+  /** The next pane of a split tab, else the next card. */
+  function cyclePane(forward: boolean) {
+    const tab = active();
+    const card = nextCard(forward ? 1 : -1);
+    if (cards.many() && card && !(tab?.kind === "terminal" && tab.tree.kind === "split"))
+      return focusTab(card.activeTabId);
+    pane({ kind: "cycle", forward });
+  }
   const shellHandlers: ShortcutHandlers = {
     "tab.new": () => terminal(),
     "tab.newBlock": () => terminal(true),
@@ -1421,8 +1526,8 @@ export function App(props: {
     "space.prev": () => cycleSpace(-1),
     "pane.splitRight": () => pane({ kind: "split", direction: "row" }),
     "pane.splitDown": () => pane({ kind: "split", direction: "col" }),
-    "pane.focusNext": () => pane({ kind: "cycle", forward: true }),
-    "pane.focusPrev": () => pane({ kind: "cycle", forward: false }),
+    "pane.focusNext": () => cyclePane(true),
+    "pane.focusPrev": () => cyclePane(false),
     "pane.swapLeft": () => swap("left"),
     "pane.swapRight": () => swap("right"),
     "pane.swapUp": () => swap("up"),
@@ -1533,8 +1638,9 @@ export function App(props: {
     });
     if (id == null) return;
     const current = space()?.activeTabId ?? 0;
-    if (id === current) splitTabRight(id);
-    else setSecondaryTabId(id);
+    if (cards.many()) await joinCard(id, nextCard());
+    else if (id !== current) await splitTab(id, "right", current);
+    else await splitTab(id, "right");
     if (!existed && isMarkdownPath(path)) {
       void commands
         .workspaceCommand({ kind: "setMarkdownView", tabId: id, rendered: true })
@@ -2388,22 +2494,127 @@ export function App(props: {
   /** A split terminal draws its own frames, so it needs less room around it. */
   const paneInset = (tab: Tab_Serialize) =>
     tab.kind === "terminal" &&
-    (tab.tree.kind === "split" ? "p-1" : "px-3 pt-2 pb-2");
+    (tab.tree.kind === "split" && !drawerMode() ? "p-1" : "px-3 pt-2 pb-2");
+  /** One row of tabs in the top bar; a row per card only when split. */
+  const tabsOnTop = () => drawerMode() || !cards.many();
+  const tabBar = (view: {
+    tabs: () => readonly Tab_Serialize[];
+    active: () => number | null;
+    compact: () => boolean;
+    inCard?: boolean;
+  }) => (
+    <TabBar
+      tabs={view.tabs()}
+      activeId={view.active()}
+      cards={
+        view.inCard
+          ? {
+              get many() {
+                return cards.many();
+              },
+              get total() {
+                return space()?.tabs.length ?? 0;
+              },
+              get canSplit() {
+                return (cards.layout()?.cards.length ?? 0) < MAX_CARDS;
+              },
+              split: (id, edge) => void splitOrOpen(id, edge),
+              use: () => useCardOf(view.active()),
+              toNextCard: (id) => {
+                const all = cards.layout()?.cards ?? [];
+                const at = all.findIndex((c) => c.tabs.includes(id));
+                void joinCard(id, all[(at + 1) % all.length]);
+              },
+              place: (id, target, edge) => void placeTab(id, target, edge),
+              dragOver: (id, point) => {
+                const drop = point && usefulDrop(id, dropAt(point));
+                setCardDrop(drop);
+                return drop !== undefined;
+              },
+              dropAt: (id, point) => {
+                const at = dropAt(point);
+                const drop = usefulDrop(id, at);
+                if (!drop) return at !== undefined;
+                if (drop.edge === "center")
+                  void joinCard(id, cards.cardOf(drop.card));
+                else {
+                  const own = cards.cardOf(id);
+                  const target = own?.tabs.includes(drop.card)
+                    ? undefined
+                    : drop.card;
+                  void splitTab(id, drop.edge, target).then(
+                    (ok) => ok && focusTab(id),
+                  );
+                }
+                return true;
+              },
+            }
+          : undefined
+      }
+      onSelectTab={(id) => {
+        const inView = !!cards.rect(id);
+        focusTab(id);
+        if (inView) paneRuntime.focusTab(id);
+      }}
+      spaceId={meta()?.id ?? null}
+      spaces={workspace()?.spaces ?? []}
+      agents={entities?.value}
+      compact={view.compact()}
+      onClose={requestClose}
+      onNewTab={(mode) => remoteTabs?.newTab(mode)}
+      onFocusTab={(tabId) => {
+        remoteTabs?.focusTab(tabId);
+        setDrawer(false);
+      }}
+      terminalCwd={root()}
+      shortcut={(id) => shortcut(id).split(" ").join(KEY_SEP)}
+      onNewEditor={() => setDialog({ kind: "editor" })}
+      onLaunchAgents={launchAgents}
+      onOpenNewTabMenu={() => {
+        if (agentLaunchDialog()?.anchor) setDialog(null);
+      }}
+      onNewGitGraph={() => void openGitHistory().catch(reportError)}
+      shells={shells()}
+      terminalShell={native ? prefs?.value?.terminalShell : remotePrefs?.value?.terminalShell}
+      spaceEnv={meta()?.env}
+      onPickShell={
+        remote
+          ? (shell) => remoteTabs?.newTab("terminal", shell)
+          : (shell) =>
+              open({
+                kind: "terminal",
+                cwd: root(),
+                blocks: false,
+                private: false,
+                shell,
+              })
+      }
+    />
+  );
   const paneChildren = () => (
     <div class="h-full min-h-0">
-      <div class="terax-pane flex h-full min-h-0 flex-col">
+      <div
+        class={[
+          "flex h-full min-h-0 flex-col",
+          drawerMode() && "terax-pane",
+        ]}
+      >
         <div
           ref={surface}
           data-terminal-stack=""
+          data-cards={
+            drawerMode() ? undefined : tabsOnTop() ? "bare" : ""
+          }
           class="relative min-h-0 flex-1"
-          style={{ "--terax-split": `${splitRatio() * 100}%` }}
         >
           <div
             data-terminal-area=""
             aria-hidden="true"
             class={[
               "zoom-exempt pointer-events-none absolute inset-0 overflow-hidden",
-              !activeTerminal() && "opacity-0",
+              !panels().some(
+                (tab) => tab.kind === "terminal" && cards.rect(tab.id),
+              ) && "opacity-0",
             ]}
           />
           <For each={panels()} keyed={(tab) => tab.id}>
@@ -2413,62 +2624,63 @@ export function App(props: {
                   !tab().cold ||
                   // The host's own window decides `cold`, not what this page showed.
                   (remote && tab().kind === "terminal") ||
-                  tab().id === shownTabId() ||
-                  tab().id === secondaryTabId()
+                  !!cards.rect(tab().id)
                 }
               >
                 <div
                   data-active-panel={String(tab().id === shownTabId())}
-                  data-current={tab().id === shownTabId() ? "" : undefined}
-                  hidden={
-                    tab().id !== shownTabId() &&
-                    tab().id !== secondaryTabId()
-                  }
-                  style={slotStyle(
-                    slotOf(
-                      tab().id,
-                      shownTabId() ?? 0,
-                      secondaryTabId(),
-                    ),
-                    secondaryTabId() != null,
-                  )}
-                  class={[
-                    "absolute inset-0",
-                    paneInset(tab()),
-                    secondaryTabId() != null && "workspace-card",
-                  ]}
+                  hidden={!cards.rect(tab().id)}
+                  style={cardStyle(cards.rect(tab().id) ?? FULL)}
+                  class={["card-content absolute", paneInset(tab())]}
+                  ref={(element) => {
+                    // Capture: a terminal keeps its own pointer events.
+                    element.addEventListener(
+                      "pointerdown",
+                      () => {
+                        if (tab().id !== shownTabId()) focusTab(tab().id);
+                      },
+                      true,
+                    );
+                  }}
                 >
                   <PaneTree
                     tab={tab()}
-                    visible={
-                      tab().id === shownTabId() ||
-                      tab().id === secondaryTabId()
-                    }
+                    visible={!!cards.rect(tab().id)}
+                    current={tab().id === shownTabId()}
+                    single={drawerMode()}
                     registry={registry}
                     runtime={paneRuntime}
                     onError={reportError}
                     onVisibleLeavesChanged={(id, leaves) => {
-                      if (id === space()?.activeTabId)
-                        setVisible({ tab: id, leaves });
+                      visible.set(id, leaves);
                     }}
                   />
                 </div>
               </Show>
             )}
           </For>
-          <Show when={secondaryTabId() != null}>
-            <SplitDivider
-              ratio={splitRatio()}
-              surface={surface}
-              onCommit={(next) => {
-                surface.style.setProperty("--terax-split", `${next * 100}%`);
-                setSplitRatio(next);
-              }}
-              onReset={() => {
-                surface.style.setProperty("--terax-split", "50%");
-                setSplitRatio(0.5);
-              }}
-            />
+          <Show when={!drawerMode()}>
+            <WorkspaceCards
+              model={cards}
+              active={shownTabId() ?? undefined}
+              drop={cardDrop()}
+              focus={focusTab}
+              resize={resizeCards}
+            >
+              {(card) =>
+                tabBar({
+                  tabs: () => {
+                    const ids = card().tabs;
+                    return (shownView()?.tabs ?? []).filter((tab) =>
+                      ids.includes(tab.id),
+                    );
+                  },
+                  active: () => card().activeTabId,
+                  compact: () => false,
+                  inCard: true,
+                })
+              }
+            </WorkspaceCards>
           </Show>
         </div>
         <div ref={setBarSlot} class="contents" />
@@ -2679,54 +2891,14 @@ export function App(props: {
             />
           }
           renderTabs={(compact) => (
-            <TabBar
-              tabs={space()?.tabs ?? []}
-              activeId={space()?.activeTabId ?? null}
-              splitTabId={secondaryTabId()}
-              onSplitRight={(tabId) => splitTabRight(tabId)}
-              onCloseSplit={() => closeSplit()}
-              onSelectTab={(id) => {
-                if (id !== secondaryTabId()) {
-                  if (remote) remoteTabs?.focusTab(id);
-                  else void commands.workspaceCommand({ kind: "focusTab", tabId: id } as never);
-                  return;
-                }
-                paneRuntime.focusTab(id);
-              }}
-              spaceId={meta()?.id ?? null}
-              spaces={workspace()?.spaces ?? []}
-              agents={entities?.value}
-              compact={compact()}
-              onClose={requestClose}
-              onNewTab={(mode) => remoteTabs?.newTab(mode)}
-              onFocusTab={(tabId) => {
-                remoteTabs?.focusTab(tabId);
-                setDrawer(false);
-              }}
-              terminalCwd={root()}
-              shortcut={(id) => shortcut(id).split(" ").join(KEY_SEP)}
-              onNewEditor={() => setDialog({ kind: "editor" })}
-              onLaunchAgents={launchAgents}
-              onOpenNewTabMenu={() => {
-                if (agentLaunchDialog()?.anchor) setDialog(null);
-              }}
-              onNewGitGraph={() => void openGitHistory().catch(reportError)}
-              shells={shells()}
-              terminalShell={native ? prefs?.value?.terminalShell : remotePrefs?.value?.terminalShell}
-              spaceEnv={meta()?.env}
-              onPickShell={
-                remote
-                  ? (shell) => remoteTabs?.newTab("terminal", shell)
-                  : (shell) =>
-                      open({
-                        kind: "terminal",
-                        cwd: root(),
-                        blocks: false,
-                        private: false,
-                        shell,
-                      })
-              }
-            />
+            <Show when={tabsOnTop()}>
+              {tabBar({
+                tabs: () => space()?.tabs ?? [],
+                active: () => space()?.activeTabId ?? null,
+                compact,
+                inCard: !drawerMode(),
+              })}
+            </Show>
           )}
         />
       </Show>

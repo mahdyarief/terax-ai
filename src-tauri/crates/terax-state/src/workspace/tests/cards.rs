@@ -1,0 +1,158 @@
+use super::*;
+use crate::workspace::persistence::{load_workspace, save_workspace};
+use serde_json::{json, Value};
+
+fn workspace(tabs: usize) -> (Workspace, Vec<TabId>) {
+    let tabs: Vec<_> = (0..tabs)
+        .map(|i| json!({"kind": "terminal", "tree": {"kind": "leaf", "cwd": format!("/t{i}"), "active": true}}))
+        .collect();
+    let bytes = serde_json::to_vec(&json!({
+        "version": 1, "schemaVersion": 1, "activeId": "a",
+        "spaces": [{"id": "a", "name": "A", "root": null, "env": {"kind": "local"}, "createdAt": 0, "updatedAt": 0}],
+        "state:a": {"tabs": tabs, "activeTabIndex": 0}
+    }))
+    .unwrap();
+    let mut ws = load_workspace(&bytes).unwrap();
+    ws.select_space("a").unwrap();
+    let ids = ws.spaces[0].tab_ids();
+    (ws, ids)
+}
+
+fn split(ws: &mut Workspace, tab: TabId, target: TabId, edge: PaneDirection) -> Result<Option<TabId>, WorkspaceError> {
+    ws.apply(WorkspaceCommand::SplitCard { tab_id: tab, target_tab_id: target, edge }, 0.0)
+}
+
+/// Tabs of each card, the one in front first.
+fn shape(ws: &Workspace) -> Vec<(TabId, Vec<TabId>)> {
+    ws.spaces[0].cards.as_ref().map_or_else(Vec::new, |layout| {
+        layout.cards().iter().map(|c| (c.active_tab_id, c.tabs.clone())).collect()
+    })
+}
+
+#[test]
+fn a_tab_moves_to_a_card_of_its_own_and_back() {
+    let (mut ws, t) = workspace(3);
+    assert!(ws.spaces[0].cards.is_none());
+    split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
+    assert_eq!(shape(&ws), [(t[0], vec![t[0], t[2]]), (t[1], vec![t[1]])]);
+    assert_eq!(ws.spaces[0].active_tab_id, Some(t[0]), "a split keeps the focus");
+    assert!(ws.spaces[0].tabs[..2].iter().all(|tab| !tab.cold));
+
+    ws.apply(WorkspaceCommand::PlaceTab { tab_id: t[2], target_tab_id: t[1], edge: TabEdge::Before }, 0.0).unwrap();
+    assert_eq!(shape(&ws), [(t[0], vec![t[0]]), (t[1], vec![t[2], t[1]])]);
+    // Closing the others stays within the card.
+    let policy = crate::workspace::close::ClosePolicy { confirm_running_terminal: false };
+    let others = crate::workspace::close::CloseTarget::OtherTabs { anchor_id: t[1] };
+    assert_eq!(ws.close_plan(others, policy, |_| false).unwrap().close_tab_ids, [t[2]]);
+
+    ws.apply(WorkspaceCommand::PlaceTab { tab_id: t[0], target_tab_id: t[2], edge: TabEdge::Before }, 0.0).unwrap();
+    assert!(ws.spaces[0].cards.is_none(), "one card is no layout");
+}
+
+#[test]
+fn splits_nest_by_direction_and_stop_at_four_cards() {
+    let (mut ws, t) = workspace(6);
+    split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
+    split(&mut ws, t[2], t[1], PaneDirection::Down).unwrap();
+    split(&mut ws, t[3], t[0], PaneDirection::Left).unwrap();
+    let Some(WorkspaceLayout::Split { dir: SplitDir::Row, children, ratios, .. }) = &ws.spaces[0].cards else { panic!() };
+    assert_eq!(ratios, &[0.25, 0.25, 0.5]);
+    assert!(matches!(&children[2], WorkspaceLayout::Split { dir: SplitDir::Col, .. }));
+    let before = ws.clone();
+    assert_eq!(split(&mut ws, t[4], t[0], PaneDirection::Up), Err(WorkspaceError::InvalidValue));
+    assert_eq!(ws, before);
+    // A tab alone in its card may still move at the limit.
+    split(&mut ws, t[3], t[1], PaneDirection::Right).unwrap();
+    assert_eq!(shape(&ws).len(), 4);
+}
+
+#[test]
+fn a_tab_cannot_split_off_from_itself() {
+    let (mut ws, t) = workspace(1);
+    assert_eq!(split(&mut ws, t[0], t[0], PaneDirection::Right), Err(WorkspaceError::InvalidValue));
+    assert!(ws.spaces[0].cards.is_none());
+}
+
+#[test]
+fn a_new_tab_joins_the_card_in_use_and_a_closed_card_gives_its_room() {
+    let (mut ws, t) = workspace(2);
+    split(&mut ws, t[1], t[0], PaneDirection::Down).unwrap();
+    ws.apply(WorkspaceCommand::FocusTab { tab_id: t[1] }, 0.0).unwrap();
+    let open = |ws: &mut Workspace, activate| {
+        let tab = OpenTab::Terminal { cwd: None, blocks: false, private: false, shell: None };
+        ws.apply(WorkspaceCommand::OpenTab { space_id: "a".into(), tab, activate }, 0.0).unwrap().unwrap()
+    };
+    let new = open(&mut ws, true);
+    let quiet = open(&mut ws, false);
+    assert_eq!(shape(&ws), [(t[0], vec![t[0]]), (new, vec![t[1], new, quiet])]);
+
+    let target = crate::workspace::close::CloseTarget::Tab { tab_id: t[0] };
+    let policy = crate::workspace::close::ClosePolicy { confirm_running_terminal: false };
+    let plan = ws.close_plan(target, policy, |_| false).unwrap();
+    ws.apply_close(plan, policy, |_| false).unwrap();
+    assert!(ws.spaces[0].cards.is_none());
+}
+
+#[test]
+fn a_new_tab_of_a_page_joins_the_card_the_page_uses() {
+    let (mut ws, t) = workspace(2);
+    split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
+    ws.spaces[0].use_card_of(t[1]);
+    let tab = OpenTab::Terminal { cwd: None, blocks: false, private: false, shell: None };
+    let new = ws.apply_for_browser(WorkspaceCommand::OpenTab { space_id: "a".into(), tab, activate: false }, 0.0);
+    assert_eq!(shape(&ws)[1], (t[1], vec![t[1], new.unwrap().unwrap()]));
+    assert_eq!(ws.spaces[0].active_tab_id, Some(t[0]));
+}
+
+#[test]
+fn ratios_are_checked() {
+    let (mut ws, t) = workspace(2);
+    split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
+    let resize = |ws: &mut Workspace, ratios: Vec<f64>| {
+        ws.apply(WorkspaceCommand::ResizeCards { space_id: "a".into(), split_id: 1, ratios }, 0.0)
+    };
+    resize(&mut ws, vec![3.0, 1.0]).unwrap();
+    assert!(matches!(&ws.spaces[0].cards, Some(WorkspaceLayout::Split { ratios, .. }) if ratios == &[0.75, 0.25]));
+    for bad in [vec![1.0], vec![1.0, 0.0], vec![f64::NAN, 1.0]] {
+        assert_eq!(resize(&mut ws, bad), Err(WorkspaceError::InvalidValue));
+    }
+}
+
+#[test]
+fn cards_survive_a_restart_and_old_or_damaged_data_keeps_every_tab() {
+    let (mut ws, t) = workspace(3);
+    let plain: Value = serde_json::from_slice(&save_workspace(&ws).unwrap()).unwrap();
+    assert!(plain["state:a"].get("cards").is_none(), "nothing new is written for one card");
+    split(&mut ws, t[2], t[0], PaneDirection::Right).unwrap();
+    let bytes = save_workspace(&ws).unwrap();
+    let again = load_workspace(&bytes).unwrap();
+    assert!(again.retained.is_canonical());
+    let ids = again.spaces[0].tab_ids();
+    assert_eq!(shape(&again), [(ids[0], vec![ids[0], ids[1]]), (ids[2], vec![ids[2]])]);
+    assert!(again.spaces[0].tabs.iter().all(|tab| tab.cold), "loading starts no shell");
+    assert_eq!(save_workspace(&again).unwrap(), bytes);
+
+    let store: Value = serde_json::from_slice(&bytes).unwrap();
+    for bad in [
+        json!(7),
+        json!({"kind": "split", "id": 1, "dir": "row", "ratios": [0.5], "children": []}),
+        json!({"kind": "split", "id": 1, "dir": "row", "ratios": [0.5, 0.5], "children": [
+            {"kind": "card", "tabs": [0], "activeTabId": 0}, {"kind": "card", "tabs": [0], "activeTabId": 0}]}),
+    ] {
+        let mut store = store.clone();
+        store["state:a"]["cards"] = bad;
+        let ws = load_workspace(&serde_json::to_vec(&store).unwrap()).unwrap();
+        assert!(ws.spaces[0].cards.is_none());
+        assert_eq!(ws.spaces[0].tabs.len(), 3);
+    }
+}
+
+#[test]
+fn a_page_sees_only_its_tabs_and_its_own_choice_in_front() {
+    let (mut ws, t) = workspace(4);
+    split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
+    let space = &ws.spaces[0];
+    let Some(WorkspaceLayout::Split { children, .. }) = space.card_layout(&[t[0], t[1], t[3]], Some(t[3])) else { panic!() };
+    assert_eq!(children[0], WorkspaceLayout::Card(Card { tabs: vec![t[0], t[3]], active_tab_id: t[3] }));
+    assert!(space.card_layout(&[t[0], t[3]], None).is_none());
+}

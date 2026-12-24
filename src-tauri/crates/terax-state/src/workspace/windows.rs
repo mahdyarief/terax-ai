@@ -177,6 +177,7 @@ impl Workspace {
         } else if let Some(tab) = space.active_tab_id {
             space.select_tab(tab);
         }
+        self.sync_cards();
         Ok((affected, stayed))
     }
 

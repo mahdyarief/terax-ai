@@ -1,0 +1,115 @@
+import type { WorkspaceLayout } from "@/core/commands";
+import { createEffect, createMemo, createSignal } from "solid-js";
+
+export type CardNode = Extract<WorkspaceLayout, { kind: "card" }>;
+type CardSplit = Extract<WorkspaceLayout, { kind: "split" }>;
+/** In percent of the place all cards share. */
+export type Rect = { left: number; top: number; width: number; height: number };
+export type Divider = { split: CardSplit; index: number; parent: Rect; line: Rect };
+/** Sizes shown while a divider moves, until the host sends other ones than `from`. */
+export type SizeEdit = { id: number; from: readonly number[]; ratios: number[] };
+export type Edge = "left" | "right" | "up" | "down";
+export const FULL: Rect = { left: 0, top: 0, width: 100, height: 100 };
+export const MAX_CARDS = 4;
+
+const same = (a: readonly number[], b: readonly number[]) =>
+  a.length === b.length && a.every((value, index) => value === b[index]);
+
+/**
+ * Where every card and divider goes. The tabs themselves stay in their own DOM
+ * nodes: only these rectangles change, so no terminal is built again.
+ */
+export function projectCards(node: WorkspaceLayout, edit?: SizeEdit) {
+  const cards: CardNode[] = [];
+  const rects = new Map<number, Rect>();
+  const dividers: Divider[] = [];
+  function visit(next: WorkspaceLayout, rect: Rect) {
+    if (next.kind === "card") {
+      cards.push(next);
+      rects.set(next.activeTabId, rect);
+      return;
+    }
+    const sizes =
+      edit?.id === next.id && same(edit.from, next.ratios)
+        ? edit.ratios
+        : next.ratios;
+    const [start, span] =
+      next.dir === "row"
+        ? (["left", "width"] as const)
+        : (["top", "height"] as const);
+    let edge = rect[start];
+    next.children.forEach((child, index) => {
+      if (index)
+        dividers.push({
+          split: next,
+          index,
+          parent: rect,
+          line: { ...rect, [start]: edge, [span]: 0 },
+        });
+      const length = rect[span] * sizes[index];
+      visit(child, { ...rect, [start]: edge, [span]: length });
+      edge += length;
+    });
+  }
+  visit(node, FULL);
+  return { cards, rects, dividers };
+}
+
+export function cardStyle({ left, top, width, height }: Rect) {
+  return {
+    left: `${left}%`,
+    top: `${top}%`,
+    right: `${100 - left - width}%`,
+    bottom: `${100 - top - height}%`,
+  };
+}
+
+/** The half of a card a dragged tab would take, or "center" to join it. */
+export function dropEdge(box: DOMRect, x: number, y: number): Edge | "center" {
+  const across = (x - box.left) / box.width;
+  const down = (y - box.top) / box.height;
+  const [distance, edge] = (
+    [
+      [across, "left"],
+      [1 - across, "right"],
+      [down, "up"],
+      [1 - down, "down"],
+    ] as [number, Edge][]
+  ).reduce((a, b) => (b[0] < a[0] ? b : a));
+  return distance < 0.25 ? edge : "center";
+}
+
+export function createCardLayout(
+  tree: () => WorkspaceLayout | undefined,
+  active: () => number | undefined,
+) {
+  const [edit, setEdit] = createSignal<SizeEdit>();
+  const [max, setMax] = createSignal(false);
+  const layout = createMemo(() => {
+    const node = tree();
+    return node && projectCards(node, edit());
+  });
+  const many = () => (layout()?.cards.length ?? 0) > 1;
+  const cardOf = (id: number | undefined) =>
+    layout()?.cards.find((card) => id !== undefined && card.tabs.includes(id));
+  const maximized = () => max() && many();
+  // Going to a tab of another card shows it where it is.
+  createEffect(
+    () => (max() ? cardOf(active())?.tabs.slice() : undefined),
+    (tabs, before) => {
+      if (tabs && before && !tabs.some((id) => before.includes(id)))
+        setMax(false);
+    },
+  );
+  createEffect(many, (value) => {
+    if (!value) setMax(false);
+  });
+  const rect = (id: number) =>
+    maximized()
+      ? id === active()
+        ? FULL
+        : undefined
+      : layout()?.rects.get(id);
+  return { layout, many, cardOf, maximized, setMax, setEdit, rect };
+}
+export type CardModel = ReturnType<typeof createCardLayout>;

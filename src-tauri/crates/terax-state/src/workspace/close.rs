@@ -230,8 +230,9 @@ impl Workspace {
                 let (space, anchor) = self.tab_location(anchor_id)?;
                 let space = &self.spaces[space];
                 for (index, tab) in space.tabs.iter().enumerate() {
-                    if index > anchor
-                        || (index < anchor && matches!(target, CloseTarget::OtherTabs { .. }))
+                    if space.same_card(anchor_id, tab.id)
+                        && (index > anchor
+                            || (index < anchor && matches!(target, CloseTarget::OtherTabs { .. })))
                     {
                         plan.add_tab(space, tab);
                     }
@@ -360,6 +361,7 @@ impl Workspace {
         {
             self.prune_tab_order();
         }
+        self.sync_cards();
         Ok(CloseOutcome {
             dispose_leaf_ids: if close_window { Vec::new() } else { leaf_ids },
             affected_space_ids,
@@ -459,7 +461,9 @@ impl Workspace {
                         .iter()
                         .rev()
                         .chain(&space.tabs[index + 1..])
-                        .find(|tab| !close_ids.contains(&tab.id))
+                        .filter(|tab| !close_ids.contains(&tab.id))
+                        // The first of the nearest, so a neighbour in the same card wins.
+                        .min_by_key(|tab| !space.same_card(active, tab.id))
                         .map(|tab| tab.id)
                 });
                 if let Some(next) = next {

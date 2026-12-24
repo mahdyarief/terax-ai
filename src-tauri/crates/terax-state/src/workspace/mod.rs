@@ -1,3 +1,4 @@
+pub mod cards;
 mod windows;
 pub mod close;
 pub mod identity;
@@ -251,6 +252,17 @@ pub enum WorkspaceCommand {
         target_tab_id: TabId,
         edge: TabEdge,
     },
+    /// A new card with `tab_id`, beside the card of `target_tab_id`.
+    SplitCard {
+        tab_id: TabId,
+        target_tab_id: TabId,
+        edge: pane::PaneDirection,
+    },
+    ResizeCards {
+        space_id: SpaceId,
+        split_id: u32,
+        ratios: Vec<f64>,
+    },
     RenameTab {
         tab_id: TabId,
         title: String,
@@ -356,6 +368,10 @@ pub struct Space {
     pub active_tab_id: Option<TabId>,
     pub tab_mru: Vec<TabId>,
     pub(crate) persisted_active_tab_id: Option<TabId>,
+    /// `None` is one card with every tab.
+    pub(crate) cards: Option<cards::WorkspaceLayout>,
+    /// The tab a browser page used last, whose card its new tabs join. Not saved.
+    pub(crate) page_tab: Option<TabId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -390,6 +406,8 @@ pub struct SpaceView<'a> {
     pub tabs: &'a [Tab],
     pub active_tab_id: Option<TabId>,
     pub tab_mru: Vec<TabId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards: Option<cards::WorkspaceLayout>,
 }
 
 impl Space {
@@ -417,6 +435,7 @@ impl Space {
 
     pub(crate) fn remember_tab(&mut self, id: TabId) {
         self.active_tab_id = Some(id);
+        self.page_tab = None;
         touch(&mut self.tab_mru, id);
     }
 
@@ -546,6 +565,7 @@ impl Workspace {
             tabs: &space.tabs,
             active_tab_id: space.active_tab_id,
             tab_mru: space.tab_switcher_order(),
+            cards: space.cards.clone(),
         })
     }
 
@@ -662,6 +682,7 @@ impl Workspace {
         space.active_tab_id = Some(id);
         space.tab_mru = vec![id];
         space.persisted_active_tab_id = Some(id);
+        space.cards = None;
         self.prune_tab_order();
         Ok(disposed)
     }
@@ -854,6 +875,8 @@ impl Workspace {
             active_tab_id: Some(tab_id),
             tab_mru: vec![tab_id],
             persisted_active_tab_id: Some(tab_id),
+            cards: None,
+            page_tab: None,
         });
         self.select_space(&id)?;
         Ok(tab_id)
@@ -1259,7 +1282,7 @@ impl Workspace {
                 };
                 vec![existing.map_or_else(|| space_id.clone(), id_of)]
             }
-            SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } | SetSpaceRoot { space_id, .. } | SetSpaceView { space_id, .. } | SetOrchestration { space_id, .. } => vec![space_id.clone()],
+            SwitchSpace { space_id } | FocusTabByIndex { space_id, .. } | SetSpaceRoot { space_id, .. } | SetSpaceView { space_id, .. } | SetOrchestration { space_id, .. } | ResizeCards { space_id, .. } => vec![space_id.clone()],
             RetargetPath { from, env, .. } => {
                 let from = normalize_path(from);
                 self.spaces.iter().filter(|space| {
@@ -1290,7 +1313,7 @@ impl Workspace {
                 }
                 affected
             }
-            FocusTab { tab_id } | ReorderTabByGap { tab_id, .. } | RenameTab { tab_id, .. } |
+            FocusTab { tab_id } | SplitCard { tab_id, .. } | ReorderTabByGap { tab_id, .. } | RenameTab { tab_id, .. } |
             PinTab { tab_id } | SetEditorDirty { tab_id, .. } | SetOverrideLanguage { tab_id, .. } |
             SetMarkdownView { tab_id, .. } | SetPreviewUrl { tab_id, .. } =>
                 self.tab_location(*tab_id).map(id_of).into_iter().collect(),
@@ -1299,6 +1322,16 @@ impl Workspace {
     }
 
     pub fn apply(
+        &mut self,
+        command: WorkspaceCommand,
+        now: f64,
+    ) -> Result<Option<TabId>, WorkspaceError> {
+        let result = self.apply_command(command, now);
+        self.sync_cards();
+        result
+    }
+
+    fn apply_command(
         &mut self,
         command: WorkspaceCommand,
         now: f64,
@@ -1432,7 +1465,14 @@ impl Workspace {
                         anchor + usize::from(edge == TabEdge::After),
                     )?;
                     self.place_tab_order(tab_id, target_tab_id, edge);
+                    self.spaces[target].join_card(tab_id, target_tab_id);
                 }
+            }
+            SplitCard { tab_id, target_tab_id, edge } => {
+                self.split_card(tab_id, target_tab_id, edge)?;
+            }
+            ResizeCards { space_id, split_id, ratios } => {
+                self.resize_cards(&space_id, split_id, &ratios)?;
             }
             RenameTab { tab_id, title } => {
                 let tab = self.tab_mut(tab_id)?;

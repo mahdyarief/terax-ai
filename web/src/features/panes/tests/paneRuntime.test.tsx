@@ -110,6 +110,7 @@ it("binds search, terminal/editor shortcuts, and directory navigation to the act
     class {
       observe() {}
       disconnect() {}
+      unobserve() {}
     },
   );
   const undo = vi.fn();

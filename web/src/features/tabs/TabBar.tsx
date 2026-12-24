@@ -24,6 +24,7 @@ import {
   ComputerTerminal02Icon,
   GitBranchIcon,
   LayoutTwoColumnIcon,
+  LayoutTwoRowIcon,
   Globe02Icon,
   IncognitoIcon,
   PencilEdit02Icon,
@@ -66,9 +67,21 @@ export function TabBar(props: {
   /** Remote mode: create a terminal through POST /api/tabs. */
   onNewTab?: (mode: "terminal" | "blocks" | "private") => void;
   onFocusTab?: (tabId: number) => void;
-  splitTabId?: number | null;
-  onSplitRight?: (tabId: number) => void;
-  onCloseSplit?: () => void;
+  /** Set when the Space shows cards: this strip then holds the tabs of one. */
+  cards?: {
+    many: boolean;
+    /** Tabs of the whole Space: the last one stays. */
+    total: number;
+    canSplit: boolean;
+    split(tabId: number, edge: "right" | "down"): void;
+    /** Makes this the card in use: a new tab joins that one. */
+    use(): Promise<void>;
+    toNextCard(tabId: number): void;
+    place(tabId: number, targetId: number, edge: "before" | "after"): void;
+    /** A dragged tab outside this strip; false when it is over it. */
+    dragOver(tabId: number, point?: { x: number; y: number }): boolean;
+    dropAt(tabId: number, point: { x: number; y: number }): boolean;
+  };
   onSelectTab?: (tabId: number) => void;
   terminalCwd?: string | null;
   /**
@@ -240,6 +253,7 @@ export function TabBar(props: {
     drag = {
       pointerId: event.pointerId,
       startX: event.clientX,
+      startY: props.cards ? event.clientY : undefined,
       fromId: id,
       active: false,
       target,
@@ -257,16 +271,27 @@ export function TabBar(props: {
   function move(event: PointerEvent) {
     if (!drag || drag.pointerId !== event.pointerId) return;
     if (!drag.active) {
-      if (!tabDragStarted(drag, event.clientX)) return;
+      if (!tabDragStarted(drag, event.clientX, event.clientY)) return;
       drag.active = true;
       previousUserSelect = document.body.style.userSelect;
       document.body.style.userSelect = "none";
     }
     event.preventDefault();
-    setDrop({ id: drag.fromId, gap: gapAtX(event.clientX) });
+    const outside = props.cards?.dragOver(drag.fromId, pointOutside(event));
+    setDrop(
+      outside ? undefined : { id: drag.fromId, gap: gapAtX(event.clientX) },
+    );
+  }
+  function pointOutside(event: PointerEvent) {
+    const box = scroll.getBoundingClientRect();
+    return event.clientY < box.top || event.clientY > box.bottom ||
+      event.clientX < box.left || event.clientX > box.right
+      ? { x: event.clientX, y: event.clientY }
+      : undefined;
   }
   function endDrag(pointerId: number) {
     if (!drag || drag.pointerId !== pointerId) return;
+    if (drag.active) props.cards?.dragOver(drag.fromId);
     const { target } = drag;
     drag = null;
     if (target.hasPointerCapture?.(pointerId))
@@ -281,13 +306,21 @@ export function TabBar(props: {
     const commit = finishTabPointerGesture(drag, event.pointerId, event.button);
     if (!commit) return;
     const gap = commit.reorder ? gapAtX(event.clientX) : null;
+    const outside = commit.reorder ? pointOutside(event) : undefined;
     endDrag(event.pointerId);
+    if (outside && props.cards?.dropAt(commit.tabId, outside)) return;
     if (gap === null) {
       activate(commit.tabId);
       return;
     }
     const index = props.tabs.findIndex((tab) => tab.id === commit.tabId);
-    if (index >= 0 && gap !== index && gap !== index + 1)
+    if (index < 0 || gap === index || gap === index + 1) return;
+    if (props.cards?.many) {
+      const next = props.tabs[gap];
+      const target = next ?? props.tabs[gap - 1];
+      if (target)
+        props.cards.place(commit.tabId, target.id, next ? "before" : "after");
+    } else
       void workspaceAction({
         kind: "reorderTabByGap",
         tabId: commit.tabId,
@@ -375,6 +408,7 @@ export function TabBar(props: {
       itemClass: "terax-new-tab-item",
     });
   }
+  const total = () => props.cards?.total ?? props.tabs.length;
   function actionsFor(tab: Tab_Serialize): MenuAction[] {
     const index = props.tabs.findIndex((entry) => entry.id === tab.id);
     const actions: MenuAction[] = [];
@@ -384,7 +418,7 @@ export function TabBar(props: {
         icon: PencilEdit02Icon,
         select: () => setEditing(tab.id),
       });
-      if (props.tabs.length > 1)
+      if (total() > 1)
         actions.push(
           { label: "Close actions", kind: "separator" },
           {
@@ -394,24 +428,30 @@ export function TabBar(props: {
           },
         );
     }
-    let hasSplitAction = false;
-    if (props.splitTabId === tab.id && props.onCloseSplit) {
-      hasSplitAction = true;
-      actions.push({
-        label: "Close split view",
-        icon: LayoutTwoColumnIcon,
-        select: () => props.onCloseSplit?.(),
-      });
-    } else if (props.onSplitRight) {
-      hasSplitAction = true;
-      actions.push({
-        label: props.splitTabId == null ? "Split right" : "Show on the right",
-        icon: LayoutTwoColumnIcon,
-        disabled: props.tabs.length <= 1,
-        select: () => props.onSplitRight?.(tab.id),
-      });
+    const cards = props.cards;
+    if (cards) {
+      actions.push(
+        {
+          label: "Split right",
+          icon: LayoutTwoColumnIcon,
+          disabled: !cards.canSplit,
+          select: () => cards.split(tab.id, "right"),
+        },
+        {
+          label: "Split down",
+          icon: LayoutTwoRowIcon,
+          disabled: !cards.canSplit,
+          select: () => cards.split(tab.id, "down"),
+        },
+      );
+      if (cards.many)
+        actions.push({
+          label: "Move to the next card",
+          icon: ArrowRight01Icon,
+          select: () => cards.toNextCard(tab.id),
+        });
+      actions.push({ label: "separator", kind: "separator" });
     }
-    if (hasSplitAction) actions.push({ label: "separator", kind: "separator" });
     actions.push(
       {
         label: "Close tabs to the right",
@@ -467,7 +507,16 @@ export function TabBar(props: {
       ),
     ];
   }
-  const newActions = (): MenuAction[] => [
+  const inThisCard = (action: MenuAction): MenuAction => ({
+    ...action,
+    submenu: action.submenu?.map(inThisCard),
+    select:
+      action.select &&
+      (() => void props.cards?.use().then(() => action.select?.())),
+  });
+  const newActions = () =>
+    props.cards ? newTabActions().map(inThisCard) : newTabActions();
+  const newTabActions = (): MenuAction[] => [
     {
       label: "Terminal",
       shortcut: props.shortcut?.("tab.new"),
@@ -564,6 +613,7 @@ export function TabBar(props: {
         >
           <span
             aria-hidden="true"
+            data-tab-pill=""
             class="pointer-events-none absolute left-0 top-1/2 h-7 rounded-none border-t-2 border-koma-accent bg-koma-active"
             style={
               pill()
@@ -583,7 +633,7 @@ export function TabBar(props: {
             {(tab, index) => {
               const active = () => tab().id === props.activeId;
               const canClose = () =>
-                props.tabs.length > 1 || tab().kind === "git-history";
+                total() > 1 || tab().kind === "git-history";
               const preview = () => {
                 const item = tab();
                 return (
@@ -746,20 +796,6 @@ export function TabBar(props: {
                                 aria-label="Unsaved changes"
                                 class="size-1.5 shrink-0 rounded-full bg-koma-accent"
                               />
-                            </Show>
-                            <Show when={props.splitTabId === tab().id}>
-                              <span
-                                role="img"
-                                aria-label="Shown on the right of the split view"
-                                title="Shown on the right of the split view"
-                                class="flex shrink-0 text-koma-accent"
-                              >
-                                <Icon
-                                  icon={LayoutTwoColumnIcon}
-                                  size={12}
-                                  strokeWidth={1.75}
-                                />
-                              </span>
                             </Show>
                           </button>
                           <Show when={canClose()}>
