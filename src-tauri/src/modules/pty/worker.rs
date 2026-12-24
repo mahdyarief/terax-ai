@@ -238,6 +238,60 @@ pub(crate) fn spawn_worker(
     spawned
 }
 
+fn continued_command(
+    root: &Path,
+    login_path: Option<&str>,
+    identity: &terax_state::workspace::AgentSessionRef,
+) -> Result<CommandBuilder, String> {
+    use crate::modules::agent_resume::resume_argv;
+    use terax_control_protocol::hook::AgentName;
+
+    let argv = AgentName::parse(&identity.agent)
+        .and_then(|name| resume_argv(name, &identity.session_id))
+        .ok_or("Invalid session identity.")?;
+    let launch = Launch { command: String::new(), argv, env: Vec::new(), manual: true, auto: false };
+    command_for(&launch, root, login_path, None)
+}
+
+/// Starts a past conversation without a shell. It gets no control settings, so
+/// the agent's hooks cannot report its session id to this app.
+pub(crate) fn spawn_continued(
+    app: &AppHandle,
+    window: &str,
+    tab_id: u32,
+    pane_id: u32,
+    root: &Path,
+    identity: &terax_state::workspace::AgentSessionRef,
+) -> Result<u32, String> {
+    let command = continued_command(root, lsp::login_path(), identity)?;
+    let state = app.state::<PtyState>();
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let owner: Arc<str> = Arc::from(window);
+    state.begin_open(id, owner.clone(), || app.get_webview_window(window).is_some())?;
+
+    let spawned = (|| {
+        let host = session::app_host(
+            id, app.clone(), owner, state.hub.clone(), PresentationClass::Hidden,
+            WORKER_COLS, WORKER_ROWS, false, None, Some(pane_id), Some(tab_id),
+            cfg!(feature = "native-vt"),
+        )?;
+        let signal = host.signal.clone();
+        host.link.arm();
+        // The model and raw replay both receive bytes from this filtered reader.
+        // Do not report spawn errors with argv or the agent's diagnostic text.
+        session::spawn_with_redaction(
+            host,
+            PtySize { rows: WORKER_ROWS, cols: WORKER_COLS, pixel_width: 0, pixel_height: 0 },
+            move || Ok(command),
+            identity.session_id.as_bytes(),
+        ).map_err(|_| "Could not start the agent. Check that it is installed and on PATH.")?;
+        signal(super::agent_detect::Transition::Started { agent: identity.agent.clone() });
+        Ok(id)
+    })();
+    state.cancel_open(id);
+    spawned
+}
+
 /// After a stop, the process may ignore the hangup for a while. Wait for its
 /// end on a short-lived thread and wake the topic once; a worker that ends on
 /// its own already wakes the topic through its waiter's reap.
@@ -410,6 +464,28 @@ mod tests {
             manual: false,
             auto: false,
         }
+    }
+
+    #[test]
+    fn a_continued_session_starts_directly_and_without_hook_settings() {
+        let root = std::env::current_dir().unwrap();
+        let identity = |agent: &str, id: &str| terax_state::workspace::AgentSessionRef {
+            agent: agent.into(),
+            session_id: id.into(),
+        };
+        for (agent, expected) in [
+            ("claude", ["claude", "--resume", "made-up"]),
+            ("codex", ["codex", "resume", "made-up"]),
+        ] {
+            let command = continued_command(&root, None, &identity(agent, "made-up")).unwrap();
+            assert_eq!(command.get_argv(), &expected.map(OsString::from));
+            for name in INHERITED_CONTROL_VARS {
+                assert_eq!(command.get_env(name), None, "{name}");
+            }
+            assert!(!command.iter_full_env_as_str().any(|(_, value)| value.contains("made-up")));
+        }
+        assert!(continued_command(&root, None, &identity("claude", "--help")).is_err());
+        assert!(continued_command(&root, None, &identity("claude", "a; b")).is_err());
     }
 
     #[cfg(unix)]

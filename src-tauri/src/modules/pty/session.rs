@@ -1204,11 +1204,37 @@ pub(super) fn spawn_with(
     spawn_with_resume(host, size, build_command, None)
 }
 
+/// A resumed CLI may print its own identity, including at shutdown.
+pub(super) fn spawn_with_redaction(
+    host: Host,
+    size: PtySize,
+    build_command: impl FnOnce() -> Result<CommandBuilder, String>,
+    identity: &[u8],
+) -> Result<Arc<Session>, String> {
+    spawn_local(
+        host,
+        size,
+        build_command,
+        None,
+        Some(OutputRedaction::new(identity)),
+    )
+}
+
 pub(super) fn spawn_with_resume(
     host: Host,
     size: PtySize,
     build_command: impl FnOnce() -> Result<CommandBuilder, String>,
     resume: Option<ResumeLine>,
+) -> Result<Arc<Session>, String> {
+    spawn_local(host, size, build_command, resume, None)
+}
+
+fn spawn_local(
+    host: Host,
+    size: PtySize,
+    build_command: impl FnOnce() -> Result<CommandBuilder, String>,
+    resume: Option<ResumeLine>,
+    redaction: Option<OutputRedaction>,
 ) -> Result<Arc<Session>, String> {
     #[cfg(windows)]
     let _spawn_guard = lock_lifecycle(&CONPTY_LIFECYCLE_LOCK);
@@ -1231,7 +1257,7 @@ pub(super) fn spawn_with_resume(
         super::unix_reader::UnixPtyReader::new(pair.master.as_ref()).map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     guard.disarm();
-    run(
+    run_filtered(
         host,
         Parts {
             master: pair.master,
@@ -1247,12 +1273,62 @@ pub(super) fn spawn_with_resume(
             hosted: false,
         },
         resume,
+        redaction,
     )
 }
 
 /// Runs a terminal's pieces: the output queue, and the writer, reader and
 /// waiter threads.
 pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Result<Arc<Session>, String> {
+    run_filtered(host, parts, resume, None)
+}
+
+/// Keep only the suffix that could complete a match on the next PTY read.
+/// shortcut: such a suffix (often one character) shows with the next output;
+/// add a flush timer if an agent leaves its last frame on one.
+struct OutputRedaction {
+    identity: Vec<u8>,
+    pending: Vec<u8>,
+    visible: Vec<u8>,
+}
+
+impl OutputRedaction {
+    fn new(identity: &[u8]) -> Self {
+        debug_assert!(!identity.is_empty());
+        Self {
+            identity: identity.to_vec(),
+            pending: Vec::new(),
+            visible: Vec::new(),
+        }
+    }
+
+    fn filter(&mut self, bytes: &[u8], eof: bool) -> &[u8] {
+        self.pending.extend_from_slice(bytes);
+        self.visible.clear();
+        let mut end = 0;
+        while end < self.pending.len() {
+            let rest = &self.pending[end..];
+            if rest.starts_with(&self.identity) {
+                self.visible.extend_from_slice(b"[redacted]");
+                end += self.identity.len();
+            } else if !eof && self.identity.starts_with(rest) {
+                break;
+            } else {
+                self.visible.push(rest[0]);
+                end += 1;
+            }
+        }
+        self.pending.drain(..end);
+        &self.visible
+    }
+}
+
+fn run_filtered(
+    host: Host,
+    parts: Parts,
+    resume: Option<ResumeLine>,
+    mut redaction: Option<OutputRedaction>,
+) -> Result<Arc<Session>, String> {
     let Host {
         id,
         owner,
@@ -1421,13 +1497,25 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
             let mut first_byte = false;
             loop {
                 match reader.read(&mut buf) {
-                    Ok(0) => break,
                     Ok(n) => {
+                        if n == 0 && (redaction.is_none() || output_r.is_closed()) {
+                            break;
+                        }
                         if output_r.is_closed() {
                             #[cfg(windows)]
                             continue;
                             #[cfg(not(windows))]
                             break;
+                        }
+                        let read = match redaction.as_mut() {
+                            Some(filter) => filter.filter(&buf[..n], n == 0),
+                            None => &buf[..n],
+                        };
+                        if read.is_empty() {
+                            if n == 0 {
+                                break;
+                            }
+                            continue;
                         }
                         if !first_byte {
                             first_byte = true;
@@ -1439,7 +1527,6 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
                         if link_r.note_output(agent_state::now_ms()) {
                             signal(Transition::Output);
                         }
-                        let read = &buf[..n];
                         let mut moved = None;
                         agent_detect.process(read, |event| match event {
                             Signal::Cwd(path) => moved = Some(path),
@@ -1481,6 +1568,9 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
                                 queue_reply(&input, model.feed(read, &output_r));
                                 Ok(())
                             });
+                            if n == 0 {
+                                break;
+                            }
                             continue;
                         }
                         let chunk: &[u8] = if da_filter.passes_through(read) {
@@ -1494,13 +1584,15 @@ pub(super) fn run(host: Host, parts: Parts, resume: Option<ResumeLine>) -> Resul
                             });
                             &filtered
                         };
-                        if chunk.is_empty() {
-                            continue;
-                        }
-                        if !output_r.push(chunk) {
+                        if !chunk.is_empty() && !output_r.push(chunk) {
                             #[cfg(windows)]
-                            continue;
+                            if n != 0 {
+                                continue;
+                            }
                             #[cfg(not(windows))]
+                            break;
+                        }
+                        if n == 0 {
                             break;
                         }
                     }
@@ -1618,3 +1710,21 @@ mod cancellable_input_tests;
 #[cfg(all(test, unix))]
 #[path = "tests/session.rs"]
 mod tests;
+
+#[cfg(test)]
+mod output_redaction_tests {
+    use super::OutputRedaction;
+
+    #[test]
+    fn redacts_repeated_ids_across_every_read_boundary() {
+        let id = b"fake-session-id";
+        let raw = b"Keep fake-session-id fake-session-id and fake-sess";
+        for split in 0..raw.len() {
+            let mut filter = OutputRedaction::new(id);
+            let mut output = filter.filter(&raw[..split], false).to_vec();
+            output.extend_from_slice(filter.filter(&raw[split..], false));
+            output.extend_from_slice(filter.filter(b"", true));
+            assert_eq!(output, b"Keep [redacted] [redacted] and fake-sess");
+        }
+    }
+}
