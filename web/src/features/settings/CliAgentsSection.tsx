@@ -544,6 +544,12 @@ function AgentDialog(props: {
             {commandError() ??
               "Typed into a new terminal; aliases and flags work."}
           </span>
+          <Show when={draft().id === "commandcode"}>
+            <span class="text-[11px] text-muted-foreground">
+              As a worker or coordinator it runs without permission questions,
+              unless the command sets another permission mode.
+            </span>
+          </Show>
           <span class="text-[11px] text-muted-foreground">
             Paired devices with full app access can read commands, so do not put
             passwords or keys in them.

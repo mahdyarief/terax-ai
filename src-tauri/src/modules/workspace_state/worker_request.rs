@@ -611,6 +611,41 @@ pub(super) mod tests {
         assert_eq!(launch("terax-two-folders").err().unwrap(), "CLI unavailable");
     }
 
+    /// Read as from terax-settings.json: only what is under `stored` counts.
+    #[test]
+    fn a_stored_command_of_any_built_in_agent_reaches_the_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope =
+            ReviewScope { root: "/root", session: "doc", epoch: 1, coordinator: None, cli: None };
+        for (id, args) in [
+            ("claude", "--verbose"),
+            ("codex", "--search"),
+            ("openclaude", "--verbose"),
+            ("commandcode", "--trust --yolo --skip-onboarding"),
+        ] {
+            let program = copy_program(dir.path(), id);
+            let command = format!("'{program}' {args}");
+            let overrides = serde_json::json!({"overrides": {id: {"command": command}}});
+            let read = |agents: serde_json::Value| {
+                let file = serde_json::json!({"cliAgents": agents});
+                Settings::from_store(file.as_object().unwrap().clone())
+            };
+            let task = Member {
+                provider: id.into(),
+                tab_name: "a".into(),
+                brief: "b".into(),
+                ..Member::default()
+            };
+            let settings = read(serde_json::json!({"stored": overrides}));
+            let made = review(&scope, &Team::default(), &settings, &[task], &[]).unwrap();
+            let expected: Vec<&str> =
+                std::iter::once(program.as_str()).chain(args.split(' ')).chain(["b"]).collect();
+            assert_eq!(made.launches[0].argv, expected);
+            let misplaced = read(overrides).agent_launch(id, "local").unwrap();
+            assert_eq!(misplaced.command, id);
+        }
+    }
+
     #[test]
     fn rejects_caller_selected_identity_or_program() {
         let mut value = serde_json::json!({"spaceId":"a","activationEpoch":1,"bootId":"boot","action":{"kind":"list"}});

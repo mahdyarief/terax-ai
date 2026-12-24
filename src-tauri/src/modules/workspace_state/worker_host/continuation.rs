@@ -853,7 +853,8 @@ mod tests {
                 "UserPromptSubmit", "--session", &["--prompt", "first"][..]),
             ("openclaude", ".openclaude/settings.json", "UserPromptSubmit", "--resume",
                 &["first"]),
-            ("commandcode", ".commandcode/settings.json", "Stop", "--resume", &["first"]),
+            ("commandcode", ".commandcode/settings.json", "Stop", "--resume",
+                &["--trust", "--yolo", "--skip-onboarding", "first"]),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let home = dir.path().join("home");
@@ -929,7 +930,10 @@ mod tests {
                 if on {
                     let (_, continues, argv) = start("second", session);
                     assert_eq!(continues, [true], "{id}");
-                    assert_eq!(argv[..2], [resume, "ses_one"], "{id}");
+                    // The same options as for the first task, then the session.
+                    let own = if id == "commandcode" { 3 } else { 0 };
+                    assert_eq!(argv[..own], first[..own], "{id}");
+                    assert_eq!(argv[own..own + 2], [resume, "ses_one"], "{id}");
                     assert_eq!(argv.last().unwrap(), "second", "{id}");
                 }
             }

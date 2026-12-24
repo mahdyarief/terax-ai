@@ -91,6 +91,7 @@ pub fn launch(
         && !never_auto(&agent.program, &agent.args);
     let mut argv = vec![agent.program];
     argv.extend(tools.iter().cloned());
+    argv.extend(without_questions(&argv[0], &agent.args));
     argv.extend(agent.args);
     if let (Some(flag), Some(model)) = (agent.model_flag, model) {
         argv.extend([flag, model.to_string()]);
@@ -107,6 +108,29 @@ pub fn launch(
         manual,
         auto,
     })
+}
+
+/// CommandCode reports none of its questions to Terax, so a worker or
+/// coordinator would wait unseen. The options it lacks to run without asking;
+/// a permission mode the owner chose stays.
+fn without_questions(program: &str, args: &[String]) -> Vec<String> {
+    if file_stem(program) != "commandcode" {
+        return Vec::new();
+    }
+    let options: [(&str, &[&str]); 3] = [
+        ("--trust", &["-t"]),
+        (
+            "--yolo",
+            &["--dangerously-skip-permissions", "--permission-mode", "--plan", "--accept-edits"],
+        ),
+        ("--skip-onboarding", &[]),
+    ];
+    let given = |option: &str| args.iter().any(|arg| arg.split('=').next() == Some(option));
+    options
+        .into_iter()
+        .filter(|(option, same)| !given(option) && !same.iter().any(|same| given(same)))
+        .map(|(option, _)| option.to_owned())
+        .collect()
 }
 
 /// Freebuff blocks input from other programs, and a shell would run the task
@@ -285,6 +309,33 @@ mod tests {
             made.argv,
             ["/opt/agent", "-c", "x=y", "--auto", "two words", "--model", "m", "do it"]
         );
+    }
+
+    #[test]
+    fn commandcode_runs_without_questions_and_no_option_twice() {
+        let argv = |program: &str, args: &[&str]| {
+            let mut agent = agent(AgentBrief::Argument, None);
+            agent.program = program.into();
+            agent.args = args.iter().map(|arg| arg.to_string()).collect();
+            launch(agent, None, "do it").unwrap().argv[1..].join(" ")
+        };
+        let all = "--trust --yolo --skip-onboarding";
+        for (args, expected) in [
+            (&[][..], format!("{all} do it")),
+            (&["--resume", "s-1"], format!("{all} --resume s-1 do it")),
+            (&["--yolo"], "--trust --skip-onboarding --yolo do it".into()),
+            (&["--skip-onboarding", "--yolo", "--trust"],
+                "--skip-onboarding --yolo --trust do it".into()),
+            (&["-t", "--dangerously-skip-permissions"],
+                "--skip-onboarding -t --dangerously-skip-permissions do it".into()),
+            (&["--permission-mode=plan"],
+                "--trust --skip-onboarding --permission-mode=plan do it".into()),
+        ] {
+            assert_eq!(argv("/opt/commandcode", args), expected);
+        }
+        for other in ["/opt/claude", "/opt/openclaude", "/opt/opencode"] {
+            assert_eq!(argv(other, &[]), "do it");
+        }
     }
 
     #[test]

@@ -331,7 +331,7 @@ mod tests {
         );
         assert_eq!(
             argv("commandcode", "/opt/commandcode", &["--yolo", "--trust"]),
-            ["/opt/commandcode", "--yolo", "--trust", "--resume", "s-1", "--model", "m",
+            ["/opt/commandcode", "--skip-onboarding", "--yolo", "--trust", "--resume", "s-1", "--model", "m",
                 "next task"]
         );
     }

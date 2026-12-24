@@ -411,6 +411,22 @@ it("lets a full-access /app/ device add, edit, toggle and reset agents", async (
   ).toBeUndefined();
 });
 
+it("says that a CommandCode worker asks no permission, only for CommandCode", async () => {
+  const view = open();
+  const edit = view.getAllByRole("button", { name: "Edit" });
+  const ids = hostBuiltins.map((agent) => agent.id);
+  for (const id of ["codex", "commandcode"]) {
+    fireEvent.click(edit[ids.indexOf(id)]);
+    flush();
+    await screen.findByRole("dialog");
+    expect(screen.queryAllByText(/without permission questions/)).toHaveLength(
+      id === "commandcode" ? 1 : 0,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    flush();
+  }
+});
+
 it("keeps the switch in the row and the rest in one menu at phone width", async () => {
   narrowPage();
   const view = open();
