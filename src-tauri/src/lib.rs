@@ -690,6 +690,7 @@ pub fn run() {
             let publish = _app
                 .state::<modules::state_stream::StateStream>()
                 .publisher();
+            let publish = modules::agent_command::follow_settings(publish);
             _app.manage(SettingsStore::load(&_app.path().app_data_dir()?, publish)?);
             let app_h = _app.handle().clone();
             std::thread::spawn(move || modules::agent_command::find_freebuff_auth(&app_h));

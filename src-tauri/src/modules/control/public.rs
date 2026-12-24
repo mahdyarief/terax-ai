@@ -2,6 +2,7 @@ use super::*;
 use crate::modules::agent_state::AgentService;
 use crate::modules::workspace_state::{public_context, worker_host::public_agent, ControlContext};
 use terax_control_protocol::public::{validate, OPS};
+use terax_state::settings_store::SettingsStore;
 
 /// Only these codes reach an agent; anything else may describe the host.
 fn public_code(error: &str) -> &str {
@@ -161,6 +162,14 @@ pub(super) fn dispatch(
         let ptys = app.state::<crate::modules::pty::PtyState>();
         app.state::<AgentService>().describe_terminals(rows, |pty| {
             ptys.session_handle(pty)?.link.last_output()
+        });
+        // The short name, as in agent_list: a custom agent's id says nothing.
+        app.state::<SettingsStore>().read_settings(|settings| {
+            for row in rows.as_array_mut().into_iter().flatten() {
+                if let Some(name) = row["agent"]["name"].as_str().map(|id| settings.agent_name(id)) {
+                    row["agent"]["name"] = name.into();
+                }
+            }
         });
     }
     response

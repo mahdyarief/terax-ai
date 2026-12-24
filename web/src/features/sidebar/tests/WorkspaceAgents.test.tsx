@@ -1,5 +1,11 @@
 import type { AgentEntity_Serialize, Tab_Serialize } from "@/core/commands";
+import {
+  agentSettings,
+  saveAgentSettings,
+} from "@/features/agents/lib/agentStore";
+import { normalizeAgentSettings } from "@/features/agents/lib/profiles";
 import type { RemoteTab } from "@/web/tabs";
+import { CommandIcon } from "@hugeicons/core-free-icons";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
@@ -13,6 +19,7 @@ import WorkspaceAgents, {
 const mocks = vi.hoisted(() => ({
   agentHooksStatus: vi.fn(),
   agentEnableHooks: vi.fn(),
+  settingsUpdate: vi.fn(),
 }));
 vi.mock("@/core/commands", () => ({ commands: mocks }));
 
@@ -475,6 +482,34 @@ it("offers one button for missing hooks and says what to do next", async () => {
   await screen.findByText(/Restart Codex.*trust new hooks/);
   expect(mocks.agentEnableHooks).toHaveBeenCalledExactlyOnceWith("codex");
   expect(screen.queryByRole("button", { name: "Turn on status" })).toBeNull();
+});
+
+it("lists a typed custom agent with its own name and icon", () => {
+  const before = agentSettings();
+  saveAgentSettings(
+    normalizeAgentSettings({
+      custom: [
+        {
+          id: "custom-ab12",
+          label: "Aider",
+          command: "aider",
+          icon: "commandcode",
+        },
+      ],
+    }),
+  );
+  flush();
+  const ui = panel({ entities: silent("custom-ab12") });
+  const row = ui.getByRole("button", { name: /Aider, running/ });
+  const paths = [...row.querySelectorAll("svg path")].map((path) =>
+    path.getAttribute("d"),
+  );
+  expect(paths).toContain(CommandIcon[0]![1].d);
+  cleanup();
+  const antigravity = panel({ entities: silent("antigravity") });
+  antigravity.getByRole("button", { name: /Antigravity, running/ });
+  saveAgentSettings(before);
+  flush();
 });
 
 it("says installed hooks are silent instead of offering them", async () => {

@@ -12,6 +12,11 @@ const LABELS: Record<string, string> = {
   commandcode: "CommandCode",
 };
 
+/** The icon chosen for a custom agent; anything else names its own. */
+export function agentIcon(agent: string): string {
+  return agentSettings().custom.find((a) => a.id === agent)?.icon ?? agent;
+}
+
 export function displayAgent(agent: string): string {
   if (!agent) return "Agent";
   const custom = agentSettings().custom.find((a) => a.id === agent);

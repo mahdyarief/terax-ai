@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use memchr::memchr2;
 use terax_control_protocol::hook::clean_text;
-use terax_pty_core::agent_detect::{command_agent, DEFAULT_AGENTS};
+use terax_pty_core::agent_detect::{command_agent, registered_agents};
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
@@ -410,7 +410,6 @@ struct KittyPending {
 }
 
 pub struct AgentDetector {
-    agents: Vec<String>,
     state: State,
     osc: Vec<u8>,
     link: Arc<AgentLink>,
@@ -433,16 +432,11 @@ impl AgentDetector {
     }
 
     pub fn with_link(link: Arc<AgentLink>) -> Self {
-        Self::with_clock(
-            DEFAULT_AGENTS.iter().map(|s| s.to_string()).collect(),
-            link,
-            Instant::now,
-        )
+        Self::with_clock(link, Instant::now)
     }
 
-    fn with_clock(agents: Vec<String>, link: Arc<AgentLink>, clock: fn() -> Instant) -> Self {
+    fn with_clock(link: Arc<AgentLink>, clock: fn() -> Instant) -> Self {
         Self {
-            agents,
             state: State::Ground,
             osc: Vec::new(),
             link,
@@ -593,7 +587,7 @@ impl AgentDetector {
                     let Ok(name) = std::str::from_utf8(&tail[..i]) else {
                         return;
                     };
-                    if !self.agents.iter().any(|a| a == name) {
+                    if !registered_agents().iter().any(|a| a.id == name) {
                         return;
                     }
                     (name, &tail[i + 1..])
@@ -654,7 +648,7 @@ impl AgentDetector {
                 match pt.strip_prefix(b"C;") {
                     Some(cmd) => {
                         let cmd = String::from_utf8_lossy(cmd);
-                        if let Some(agent) = command_agent(&cmd, &self.agents) {
+                        if let Some(agent) = command_agent(&cmd, &registered_agents()) {
                             self.ensure_armed(&agent, emit);
                         } else {
                             emit(Signal::UnnamedCommand(command));

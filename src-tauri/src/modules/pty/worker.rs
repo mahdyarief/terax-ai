@@ -151,8 +151,8 @@ fn with_exit_wake(
 }
 
 fn is_freebuff(argv: &[String]) -> bool {
-    use terax_pty_core::agent_detect::program_agent;
-    program_agent(argv.iter().map(String::as_str), &["freebuff".to_owned()]).is_some()
+    use terax_pty_core::agent_detect::{default_agents, program_agent};
+    program_agent(argv.iter().map(String::as_str), &default_agents()).as_deref() == Some("freebuff")
 }
 
 /// Runs on a blocking thread. The tab stays unpublished until the caller

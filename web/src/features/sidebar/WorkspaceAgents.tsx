@@ -558,7 +558,7 @@ export default function WorkspaceAgents(props: {
                   class="flex min-w-0 flex-1 items-center gap-1.5 py-1 pl-2 text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
                   onClick={() => props.open(row().tabId, row().leafId)}
                 >
-                  <AgentMark agent={row().name} size={14} />
+                  <AgentMark agent={row().silent ?? row().name} size={14} />
                   <StateMark state={state()} />
                   <span class="min-w-0 flex-1">
                     <span class="flex items-center gap-1">

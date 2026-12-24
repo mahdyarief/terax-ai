@@ -1,3 +1,4 @@
+import { agentIcon } from "@/features/agents/lib/format";
 import { Icon } from "@/ui/Icon";
 import {
   BotIcon,
@@ -27,7 +28,7 @@ function agentGlyph(agent: string) {
 }
 
 export function AgentMark(props: { agent: string; size: number }) {
-  const name = () => props.agent.toLowerCase();
+  const name = () => agentIcon(props.agent).toLowerCase();
   const className = "shrink-0 text-muted-foreground";
   return (
     <Switch

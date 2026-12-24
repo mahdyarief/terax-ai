@@ -9,8 +9,10 @@
 //! exists (the web policy already classifies this command `Read`).
 
 use tauri::{AppHandle, Manager};
-use terax_state::settings::{AgentBrief, Settings, FREEBUFF_AUTH};
-use terax_state::settings_store::SettingsStore;
+use terax_pty_core::agent_detect::{default_agents, register_agents, KnownAgent};
+use terax_state::settings::{starts_freebuff, AgentBrief, Settings, FREEBUFF, FREEBUFF_AUTH};
+use terax_state::settings_store::{SettingsStore, SETTINGS_TOPIC};
+use terax_state::Change;
 
 /// An agent ready to start as a process, without a shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +183,35 @@ pub(crate) fn command_program(command: &str) -> Option<String> {
     }
 }
 
+/// What a terminal recognises as an agent. Freebuff behind another agent's
+/// command stays Freebuff: it has rules of its own. The defaults come last, so
+/// `claude` is still Claude when its own command is another one.
+fn known_agents(settings: &Settings) -> Vec<KnownAgent> {
+    settings
+        .agent_commands()
+        .iter()
+        .filter(|(id, command)| id == FREEBUFF || !starts_freebuff(id, command))
+        .filter_map(|(id, command)| KnownAgent::new(id, command))
+        .chain(default_agents())
+        .collect()
+}
+
+/// Passes settings on to the windows and gives every terminal the agents in them.
+pub(crate) fn follow_settings(
+    publish: impl Fn(&'static str, Change) + Send + Sync + 'static,
+) -> impl Fn(&'static str, Change) + Send + Sync + 'static {
+    move |topic, change| {
+        if let (SETTINGS_TOPIC, Change::Replace(value)) = (topic, &change) {
+            let agents = ["cliAgents", "agentLaunchCommands"]
+                .into_iter()
+                .filter_map(|key| Some((key.to_owned(), value.get(key)?.clone())))
+                .collect();
+            register_agents(known_agents(&Settings::from_store(agents)));
+        }
+        publish(topic, change);
+    }
+}
+
 /// Looks for freebuff-auth where a worker's program is looked up, and stores
 /// what a Freebuff without its own command starts. The first look can take
 /// seconds (login shell), so never call it while holding a lock.
@@ -249,6 +280,58 @@ pub async fn agent_command_available(
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn terminals_know_the_agents_in_settings() {
+        use terax_pty_core::agent_detect::command_agent;
+        let found = |stored: Value, line: &str| {
+            command_agent(line, &known_agents(&settings(stored)))
+        };
+        let custom = |id: &str, command: &str| json!({"id": id, "label": id, "command": command});
+        let is = |stored: &Value, line: &str, id: &str| {
+            assert_eq!(found(stored.clone(), line).as_deref(), Some(id), "{line}");
+        };
+        let stored = json!({
+            "overrides": {
+                "antigravity": {"command": "/opt/my-agy --fast", "workspaceCommands": {"ssh:box": "agy-box"}},
+                "grok": {"enabled": false},
+            },
+            "custom": [custom("custom-1", "aider --model x"), custom("custom-2", "aider"),
+                custom("custom-3", "node"), custom("custom-4", "freebuff-auth run auto")],
+        });
+        for (line, id) in [
+            ("my-agy", "antigravity"), ("agy-box", "antigravity"), ("agy", "antigravity"),
+            ("grok", "grok"), ("aider --y", "custom-1"), ("freebuff-auth run auto", "freebuff"),
+            ("gemini", "gemini"),
+        ] {
+            is(&stored, line, id);
+        }
+        assert_eq!(found(stored.clone(), "node server.js"), None);
+        let mut ordered = stored;
+        ordered["order"] = json!(["custom-2"]);
+        is(&ordered, "aider", "custom-2");
+    }
+
+    #[test]
+    fn a_saved_setting_reaches_the_terminals_and_the_windows() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let sent = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = sent.clone();
+        let directory = tempfile::tempdir().unwrap();
+        let publish = follow_settings(move |_, _| { seen.fetch_add(1, Ordering::Relaxed); });
+        let store = SettingsStore::load(directory.path(), publish).unwrap();
+        let known = |line: &str| {
+            use terax_pty_core::agent_detect::{command_agent, registered_agents};
+            command_agent(line, &registered_agents())
+        };
+        assert_eq!(known("settings-test-agent"), None);
+        let before = sent.load(Ordering::Relaxed);
+        let patch = json!({"cliAgents": {"stored": {"custom": [
+            {"id": "custom-9", "label": "Nine", "command": "settings-test-agent --x"}]}}});
+        store.update(patch.as_object().unwrap().clone()).unwrap();
+        assert_eq!(known("settings-test-agent").as_deref(), Some("custom-9"));
+        assert_eq!(sent.load(Ordering::Relaxed), before + 1);
+    }
 
     fn settings(stored: Value) -> Settings {
         let mut settings = Settings::default();

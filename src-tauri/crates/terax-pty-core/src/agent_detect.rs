@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use memchr::memchr2;
@@ -25,9 +25,71 @@ const NOTIFY_DUPLICATE: Duration = Duration::from_secs(1);
 const MAX_NOTIFY_TITLE: usize = 256;
 const MAX_NOTIFY_BODY: usize = 1024;
 
-pub const DEFAULT_AGENTS: &[&str] = &[
-    "claude", "codex", "gemini", "pi", "opencode", "grok", "freebuff", "openclaude", "commandcode",
+/// The built-in agents as (id, program), and Gemini CLI, which was one. All
+/// that is known until `register_agents`, and in the terminal host.
+pub const DEFAULT_AGENTS: &[(&str, &str)] = &[
+    ("claude", "claude"),
+    ("codex", "codex"),
+    ("antigravity", "agy"),
+    ("pi", "pi"),
+    ("opencode", "opencode"),
+    ("grok", "grok"),
+    ("freebuff", "freebuff"),
+    ("openclaude", "openclaude"),
+    ("commandcode", "commandcode"),
+    ("gemini", "gemini"),
 ];
+
+/// A program that starts agent `id`, taken from a registered command.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct KnownAgent {
+    pub id: String,
+    program: String,
+    /// `program` is a script an interpreter runs, so only that very path counts.
+    script: bool,
+}
+
+impl KnownAgent {
+    /// `None` when the command has no word of its own, such as `node` or `ssh box`.
+    pub fn new(id: &str, command: &str) -> Option<Self> {
+        let (program, script) = commands(command, own_program)?;
+        Some(Self { id: id.to_owned(), program, script })
+    }
+
+    fn runs(&self, word: &str, base: &str, runner: bool) -> bool {
+        if self.script {
+            return runner && word == self.program;
+        }
+        // `codex@latest`
+        base.strip_prefix(self.program.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('@'))
+    }
+
+    /// `claude-code` is Claude, but `pi-hole` is not Pi. A person's own command
+    /// has no such family.
+    fn is_family_of(&self, base: &str) -> bool {
+        self.program.len() > 2
+            && DEFAULT_AGENTS.iter().any(|(_, program)| *program == self.program)
+            && base.strip_prefix(self.program.as_str()).is_some_and(|rest| rest.starts_with('-'))
+    }
+}
+
+pub fn default_agents() -> Vec<KnownAgent> {
+    DEFAULT_AGENTS.iter().filter_map(|(id, program)| KnownAgent::new(id, program)).collect()
+}
+
+static REGISTERED: LazyLock<RwLock<Arc<[KnownAgent]>>> =
+    LazyLock::new(|| RwLock::new(default_agents().into()));
+
+/// Replaces what every terminal recognises, from its next command on. Where
+/// two agents start the same program the first one counts.
+pub fn register_agents(agents: Vec<KnownAgent>) {
+    *REGISTERED.write().unwrap_or_else(PoisonError::into_inner) = agents.into();
+}
+
+pub fn registered_agents() -> Arc<[KnownAgent]> {
+    REGISTERED.read().unwrap_or_else(PoisonError::into_inner).clone()
+}
 
 /// Extensions of a Windows launcher shim or binary, or of a script `node` runs.
 const LAUNCHER_EXTENSIONS: &[&str] =
@@ -263,7 +325,6 @@ struct KittyPending {
 }
 
 pub struct AgentDetector {
-    agents: Vec<String>,
     state: State,
     osc: Vec<u8>,
     link: Arc<AgentLink>,
@@ -286,16 +347,11 @@ impl AgentDetector {
     }
 
     pub fn with_link(link: Arc<AgentLink>) -> Self {
-        Self::with_clock(
-            DEFAULT_AGENTS.iter().map(|s| s.to_string()).collect(),
-            link,
-            Instant::now,
-        )
+        Self::with_clock(link, Instant::now)
     }
 
-    fn with_clock(agents: Vec<String>, link: Arc<AgentLink>, clock: fn() -> Instant) -> Self {
+    fn with_clock(link: Arc<AgentLink>, clock: fn() -> Instant) -> Self {
         Self {
-            agents,
             state: State::Ground,
             osc: Vec::new(),
             link,
@@ -475,7 +531,7 @@ impl AgentDetector {
                     let Ok(name) = std::str::from_utf8(&tail[..i]) else {
                         return;
                     };
-                    if !self.agents.iter().any(|a| a == name) {
+                    if !registered_agents().iter().any(|a| a.id == name) {
                         return;
                     }
                     (name, &tail[i + 1..])
@@ -527,7 +583,7 @@ impl AgentDetector {
                     return;
                 }
                 let cmd = pt.strip_prefix(b"C;").unwrap_or(b"");
-                if let Some(agent) = command_agent(&String::from_utf8_lossy(cmd), &self.agents) {
+                if let Some(agent) = command_agent(&String::from_utf8_lossy(cmd), &registered_agents()) {
                     self.ensure_armed(&agent, emit);
                 }
             }
@@ -651,14 +707,23 @@ impl AgentDetector {
 /// Words that run the command after them.
 const RUNNERS: &[&str] = &[
     "sudo", "env", "command", "exec", "nohup", "time", "npx", "bunx", "pnpx", "npm", "pnpm", "yarn",
-    "bun", "node", "deno", "sh", "bash", "cmd", "powershell", "pwsh", "winpty", "then", "do", "else", "!", "{",
+    "bun", "node", "deno", "sh", "bash", "zsh", "fish", "python", "ruby", "perl", "php", "tsx", "ts-node",
+    "uv", "uvx", "pipx", "cmd", "powershell", "pwsh", "winpty", "then", "do", "else", "!", "{",
 ];
 /// Subcommands of those runners.
 const RUNNER_VERBS: &[&str] = &["exec", "x", "dlx", "run"];
 
-/// The agent a typed command line starts: the program of one of its commands,
-/// never a word that is only an argument (`cat codex`, `git commit -m claude`).
-pub fn command_agent(line: &str, agents: &[String]) -> Option<String> {
+/// Programs people use for much else. An agent registered behind one of them
+/// (`ssh box claude`) is not recognised, or every use of it would be that agent.
+const NOT_OWN: &[&str] = &[
+    "ssh", "mosh", "docker", "podman", "kubectl", "wsl", "git", "make", "just", "cargo", "go", "java",
+    "poetry", "brew", "tmux", "screen", "cd", "source", ".", "eval", "xargs", "export", "set", "test",
+    "[", "[[", "true", "echo", "printf", "sleep", "clear", "cat", "ls", "vi", "vim", "nvim", "nano", "code",
+];
+const SCRIPTS: &[&str] = &[".js", ".mjs", ".cjs", ".ts", ".py", ".rb", ".pl", ".php", ".sh", ".ps1"];
+
+/// The first of a line's commands that `find` knows, each as its words.
+fn commands<T>(line: &str, find: impl Fn(&[String]) -> Option<T>) -> Option<T> {
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
     let mut quote = None;
@@ -671,8 +736,8 @@ pub fn command_agent(line: &str, agents: &[String]) -> Option<String> {
             // `>&` and `>|` are redirections.
             None if matches!(c, ';' | '&' | '|' | '(' | ')') && previous != '>' => {
                 words.push(std::mem::take(&mut word));
-                if let Some(agent) = program_agent(words.iter().map(String::as_str), agents) {
-                    return Some(agent);
+                if let Some(found) = find(&words) {
+                    return Some(found);
                 }
                 words.clear();
             }
@@ -682,27 +747,56 @@ pub fn command_agent(line: &str, agents: &[String]) -> Option<String> {
         previous = c;
     }
     words.push(word);
-    program_agent(words.iter().map(String::as_str), agents)
+    find(&words)
+}
+
+/// The word that tells a registered command from others, and whether it is a
+/// script that an interpreter runs.
+fn own_program(words: &[String]) -> Option<(String, bool)> {
+    let mut rest = words.iter().map(String::as_str);
+    let (word, runner) = program_word(&mut rest)?;
+    let before = &words[..words.len() - rest.len() - 1];
+    let ran = |names: &[&str]| before.iter().any(|w| names.contains(&program_name(w).as_str()));
+    let lower = word.to_ascii_lowercase();
+    let script = runner && SCRIPTS.iter().any(|extension| lower.ends_with(extension));
+    // `npm start` and `npm run dev` name a script of whatever project is open,
+    // and in `sudo -u me x` the word after the option is not the program.
+    if !script && ran(&["npm", "pnpm", "yarn", "bun"]) && !ran(&["exec", "x", "dlx"])
+        || ran(&["sudo", "env"]) && before.iter().any(|w| w.starts_with('-'))
+    {
+        return None;
+    }
+    if script {
+        return Some((word.to_owned(), true));
+    }
+    let base = program_name(word);
+    let program = base.split('@').next().unwrap_or_default();
+    let own = !program.is_empty() && !program.starts_with('-') && !NOT_OWN.contains(&program);
+    own.then(|| (program.to_owned(), false))
+}
+
+/// The agent a typed command line starts: the program of one of its commands,
+/// never a word that is only an argument (`cat codex`, `git commit -m claude`).
+pub fn command_agent(line: &str, agents: &[KnownAgent]) -> Option<String> {
+    commands(line, |words| program_agent(words.iter().map(String::as_str), agents))
 }
 
 /// The agent one command runs, from its words: the program itself, or what a
 /// runner such as `npx` or `node` starts.
 pub fn program_agent<'a>(
     mut words: impl Iterator<Item = &'a str>,
-    agents: &[String],
+    agents: &[KnownAgent],
 ) -> Option<String> {
-    let (word, _) = program_word(&mut words)?;
+    let (word, runner) = program_word(&mut words)?;
     let base = program_name(word);
-    let agent = agents.iter().find(|agent| {
-        base.strip_prefix(agent.as_str()).is_some_and(|rest| {
-            // `claude-code`, `codex@latest`; but `pi-hole` is not Pi.
-            rest.is_empty() || rest.starts_with('@') || rest.starts_with('-') && agent.len() > 2
-        })
-    })?;
-    if agent == "freebuff" && !starts_freebuff(&base, words) {
+    let agent = agents
+        .iter()
+        .find(|agent| agent.runs(word, &base, runner))
+        .or_else(|| agents.iter().find(|agent| agent.is_family_of(&base)))?;
+    if agent.id == "freebuff" && !starts_freebuff(&base, words) {
         return None;
     }
-    Some(agent.clone())
+    Some(agent.id.clone())
 }
 
 /// `freebuff-auth` also lists accounts and shows its own monitor; only its
@@ -727,7 +821,9 @@ pub fn program_word<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<(&'
             continue;
         }
         let base = program_name(word);
-        if RUNNERS.contains(&base.as_str()) || runner && RUNNER_VERBS.contains(&base.as_str()) {
+        // `python3.12` too.
+        let plain = base.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if RUNNERS.contains(&base.as_str()) || plain == "python" || runner && RUNNER_VERBS.contains(&base.as_str()) {
             runner = true;
             continue;
         }
@@ -996,7 +1092,6 @@ mod tests {
 
     fn timed() -> AgentDetector {
         AgentDetector::with_clock(
-            DEFAULT_AGENTS.iter().map(|s| s.to_string()).collect(),
             AgentLink::new(),
             fake_now,
         )
@@ -1408,7 +1503,6 @@ mod tests {
 
     fn timed_with(link: Arc<AgentLink>) -> AgentDetector {
         AgentDetector::with_clock(
-            DEFAULT_AGENTS.iter().map(|s| s.to_string()).collect(),
             link,
             fake_now,
         )
@@ -1416,7 +1510,7 @@ mod tests {
 
     #[test]
     fn only_a_program_names_an_agent() {
-        let agents: Vec<String> = DEFAULT_AGENTS.iter().map(|a| a.to_string()).collect();
+        let agents = default_agents();
         for (line, agent) in [
             ("codex", "codex"),
             ("  /usr/bin/codex resume", "codex"),
@@ -1442,7 +1536,7 @@ mod tests {
     }
     #[test]
     fn freebuff_counts_only_when_it_starts_a_session() {
-        let agents: Vec<String> = DEFAULT_AGENTS.iter().map(|a| a.to_string()).collect();
+        let agents = default_agents();
         for line in [
             "freebuff", "/home/me/bin/freebuff", "freebuff --model x", "npx -y freebuff@latest",
             "freebuff-auth run auto", "/opt/x/freebuff-auth run auto", "A=1 freebuff-auth run",
@@ -1458,5 +1552,45 @@ mod tests {
         ] {
             assert_eq!(command_agent(line, &agents), None, "{line}");
         }
+    }
+
+    #[test]
+    fn a_registered_command_counts_up_to_its_first_own_word() {
+        let cases: [(&str, &[&str], &[&str]); 5] = [
+            ("aider --model x", &["aider", "aider --y", "/opt/bin/aider", "sudo aider", "python3.12 -m aider"],
+                &["aider-chat", "vim aider", "aiderx"]),
+            ("python /opt/my/main.py --fast", &["python3 /opt/my/main.py"],
+                &["python", "python main.py", "python3 manage.py", "/opt/my/main.py.bak"]),
+            ("node ~/x/index.js", &["node ~/x/index.js -v"], &["node", "node index.js", "node server.js"]),
+            ("npx -y @me/robot@latest", &["npx @me/robot", "robot"], &["npx", "npx cowsay robot"]),
+            ("cd ~/x && MODE=1 robot", &["robot"], &["cd ~/x", "cd ~/x && ls"]),
+        ];
+        for (command, typed, others) in cases {
+            let agents = [KnownAgent::new("mine", command).expect(command)];
+            for line in typed {
+                assert_eq!(command_agent(line, &agents).as_deref(), Some("mine"), "{command}: {line}");
+            }
+            for line in others {
+                assert_eq!(command_agent(line, &agents), None, "{command}: {line}");
+            }
+        }
+        for command in [
+            "", "node", "python3", "bash", "npx", "npx -y", "ssh box claude", "docker run robot",
+            "npm start", "npm run agent", "sudo -u me robot", "git agent",
+        ] {
+            assert_eq!(KnownAgent::new("mine", command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn the_first_agent_of_a_program_counts_and_an_exact_name_before_a_family() {
+        let known = |id, command| KnownAgent::new(id, command).unwrap();
+        let mut agents = vec![known("a", "robot --x"), known("b", "robot"), known("claude", "claude"),
+            known("enigma", "claude-enigma")];
+        assert_eq!(command_agent("robot", &agents).as_deref(), Some("a"));
+        assert_eq!(command_agent("claude-enigma", &agents).as_deref(), Some("enigma"));
+        assert_eq!(command_agent("claude-code", &agents).as_deref(), Some("claude"));
+        agents.swap(0, 1);
+        assert_eq!(command_agent("robot", &agents).as_deref(), Some("b"));
     }
 }

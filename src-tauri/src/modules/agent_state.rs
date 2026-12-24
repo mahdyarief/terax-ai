@@ -8,10 +8,11 @@ use tauri::{AppHandle, Manager, Webview};
 use terax_control_protocol::hook::AgentEvent;
 use terax_state::Change;
 use terax_state::agents::policy::{
-    AgentSource, NotificationEffect, NotificationFocus, NotificationSettings,
+    display_agent, AgentSource, NotificationEffect, NotificationFocus, NotificationSettings,
 };
 use terax_state::agents::reducer::{ModelEvent, SignalKind};
 use terax_state::agents::{Update, WindowAgents};
+use terax_state::settings_store::SettingsStore;
 
 use super::{agent_notification, agent_resume, state_stream::StateStream};
 
@@ -199,6 +200,16 @@ impl Owner {
 
 }
 
+/// A notice about a custom agent carries the owner's label, not its id.
+fn name_custom(app: &AppHandle, update: &mut Update) {
+    let Some(intent) = &mut update.notification else { return };
+    app.state::<SettingsStore>().read_settings(|settings| {
+        if let Some(label) = settings.custom_label(&intent.target.agent) {
+            intent.title = intent.title.replacen(&display_agent(&intent.target.agent), label, 1);
+        }
+    });
+}
+
 pub fn update_window<T>(
     app: &AppHandle,
     label: &str,
@@ -207,7 +218,8 @@ pub fn update_window<T>(
     let service = app.state::<AgentService>();
     let mut registry = service.lock();
     let owner = registry.windows.entry(label.to_owned()).or_default();
-    let (update, result) = action(&mut owner.agents);
+    let (mut update, result) = action(&mut owner.agents);
+    name_custom(app, &mut update);
     let effect = owner.commit(&app.state::<StateStream>(), label, update, now_ms(), || {
         agent_notification::settings(app)
     });
@@ -239,7 +251,8 @@ fn update_pty(app: &AppHandle, id: u32, apply: impl FnOnce(&mut WindowAgents, u6
         return;
     };
     let now = now_ms();
-    let update = apply(&mut owner.agents, now);
+    let mut update = apply(&mut owner.agents, now);
+    name_custom(app, &mut update);
     let schedule_expiry = update.schedule_expiry;
     let effect = owner
         .commit(&app.state::<StateStream>(), label, update, now, || {

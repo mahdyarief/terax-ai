@@ -51,19 +51,23 @@ fn arms_on_agent_command() {
 }
 
 #[test]
-fn arms_on_pi_command() {
-    let mut d = AgentDetector::new();
-    assert_eq!(run(&mut d, &osc("133;C;pi")), vec![started("pi")]);
-}
-
-#[test]
-fn arms_on_opencode_and_grok_commands() {
-    for agent in ["opencode", "grok", "openclaude", "commandcode"] {
-        let mut d = AgentDetector::new();
-        assert_eq!(
-            run(&mut d, &osc(&format!("133;C;{agent}"))),
-            vec![started(agent)]
-        );
+fn arms_on_the_command_of_every_built_in_agent() {
+    // With no settings read, as in the terminal host.
+    let defaults = terax_pty_core::agent_detect::default_agents();
+    for agent in terax_state::settings::builtin_agents() {
+        for command in [agent.command.clone(), format!("/opt/bin/{} --x", agent.command)] {
+            assert_eq!(command_agent(&command, &defaults), Some(agent.id.clone()), "{command}");
+            let mut d = AgentDetector::new();
+            assert_eq!(
+                run(&mut d, &osc(&format!("133;C;{command}"))),
+                vec![started(&agent.id)],
+                "{command}"
+            );
+        }
+    }
+    // The editor of the same name, and another program.
+    for other in ["antigravity .", "agyx"] {
+        assert_eq!(command_agent(other, &defaults), None);
     }
 }
 
@@ -209,7 +213,6 @@ fn advance(by: Duration) {
 
 fn timed() -> AgentDetector {
     AgentDetector::with_clock(
-        DEFAULT_AGENTS.iter().map(|s| s.to_string()).collect(),
         AgentLink::new(),
         fake_now,
     )
@@ -689,7 +692,6 @@ fn a_hook_after_the_process_exited_starts_a_fresh_run() {
 
 fn timed_with(link: Arc<AgentLink>) -> AgentDetector {
     AgentDetector::with_clock(
-        DEFAULT_AGENTS.iter().map(|s| s.to_string()).collect(),
         link,
         fake_now,
     )

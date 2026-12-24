@@ -11,7 +11,7 @@ use super::{from_value, types::normalized_command, Settings};
 
 /// The program that picks a Freebuff account and runs Freebuff.
 pub const FREEBUFF_AUTH: &str = "freebuff-auth";
-const FREEBUFF: &str = "freebuff";
+pub const FREEBUFF: &str = "freebuff";
 
 const MAX_CUSTOM: usize = 32;
 const MAX_WORKSPACES: usize = 32;
@@ -343,6 +343,38 @@ impl Settings {
             names.push((agent.id.clone(), name));
         }
         names
+    }
+
+    /// Every command that starts an agent, in any workspace and also while the
+    /// agent is turned off, as (id, command) in the owner's order.
+    pub fn agent_commands(&self) -> Vec<(String, String)> {
+        let stored = self.cli_agents.stored.clone().unwrap_or_default();
+        let mut agents = Vec::new();
+        for base in &self.cli_agents.builtins {
+            let change = stored.overrides.get(&base.id).cloned().unwrap_or_default();
+            let older = self.older_command(&base.id).filter(|_| self.cli_agents.stored.is_none());
+            let command = change.command.or(older).unwrap_or_else(|| base.command.clone());
+            agents.push((base.id.clone(), command, change.workspace_commands));
+        }
+        for agent in stored.custom {
+            agents.push((agent.id, agent.command, agent.workspace_commands));
+        }
+        let place = |id: &String| stored.order.iter().position(|known| known == id);
+        agents.sort_by_key(|(id, ..)| place(id).unwrap_or(usize::MAX));
+        agents
+            .into_iter()
+            .flat_map(|(id, command, others)| {
+                std::iter::once(command)
+                    .chain(others.into_values())
+                    .map(move |command| (id.clone(), command))
+            })
+            .collect()
+    }
+
+    /// The label the owner gave a custom agent.
+    pub fn custom_label(&self, id: &str) -> Option<&str> {
+        let custom = &self.cli_agents.stored.as_ref()?.custom;
+        Some(custom.iter().find(|agent| agent.id == id)?.label.as_str())
     }
 
     /// The short name of agent `id`; an agent that is gone keeps its id.

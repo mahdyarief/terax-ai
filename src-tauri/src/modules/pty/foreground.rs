@@ -171,8 +171,8 @@ fn freebuff_under(listing: &str, root: u32) -> bool {
 
 #[cfg(unix)]
 fn agent_in_group(listing: &str, group: libc::pid_t) -> Option<String> {
-    use terax_pty_core::agent_detect::{program_agent, DEFAULT_AGENTS};
-    let agents: Vec<String> = DEFAULT_AGENTS.iter().map(|agent| agent.to_string()).collect();
+    use terax_pty_core::agent_detect::{program_agent, registered_agents};
+    let agents = registered_agents();
     let programs = || {
         listing.lines().filter_map(|line| {
             let mut words = line.split_whitespace();

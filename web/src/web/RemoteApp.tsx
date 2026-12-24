@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { displayAgent } from "@/features/agents/lib/format";
 import { isTabGone } from "@/core/errorMessage";
 import {
   fetchDevice,
@@ -201,6 +202,7 @@ function saveFit(on: boolean): void {
 
 function AgentChip(props: { tab: RemoteTab }) {
   const state = () => props.tab.agent?.state;
+  const kind = () => props.tab.agent?.kind ?? "agent";
   return (
     <Show when={state()}>
       {(s) => (
@@ -209,7 +211,7 @@ function AgentChip(props: { tab: RemoteTab }) {
             <path d="M8 1l1.7 4.3L14 7l-4.3 1.7L8 13 6.3 8.7 2 7l4.3-1.7z" fill="currentColor" opacity="0.7" />
           </svg>
           <span class={`size-1.5 rounded-full ${STATE_COLOR[s()] ?? STATE_COLOR.idle}`} />
-          {props.tab.agent?.kind ?? "agent"}{" "}
+          {kind().startsWith("custom-") ? displayAgent(kind()) : kind()}{" "}
           {props.tab.agent?.silent && s() === "idle"
             ? "running"
             : (STATE_LABEL[s()] ?? "")}

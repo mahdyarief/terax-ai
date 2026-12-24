@@ -22,7 +22,7 @@ import {
   IncognitoIcon,
   Message02Icon,
 } from "@hugeicons/core-free-icons";
-import { displayAgent } from "@/features/agents/lib/format";
+import { agentIcon, displayAgent } from "@/features/agents/lib/format";
 import { sessionStatus } from "@/features/agents/monitor/activity";
 import { createMemo, Match, Show, Switch } from "solid-js";
 
@@ -179,12 +179,12 @@ export function AgentGlyph(props: {
   size: number;
   class?: string;
 }) {
-  const name = () => props.agent.toLowerCase();
+  const name = () => agentIcon(props.agent).toLowerCase();
   return (
     <Switch
       fallback={
         <Icon
-          icon={brand(props.agent)}
+          icon={brand(name())}
           size={props.size}
           strokeWidth={1.75}
           class={["shrink-0", props.class]}
