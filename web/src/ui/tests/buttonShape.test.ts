@@ -21,7 +21,7 @@ const EXCEPTIONS: [file: string, classes: string, reason: string][] = [
     "list row that holds buttons",
   ],
   [
-    "features/header/NotificationBell.tsx",
+    "features/header/BellCard.tsx",
     "gap-2.5 rounded-md px-2 py-2",
     "list row with two lines",
   ],

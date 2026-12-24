@@ -39,6 +39,7 @@ import { workspaceTopics } from "@/core/workspace";
 import { keyedTopic } from "@/core/keyedTopic";
 import { createAgentDecisionReadiness, displayAgent } from "@/features/agents";
 import { sessionStatus } from "@/features/agents/monitor/activity";
+import { reportBrowserBellFocus } from "@/features/agents/lib/notify";
 import { loadBenchBridge } from "@/features/bench";
 import { installControlBridge } from "@/features/control";
 import { editorRegistry } from "@/features/editor";
@@ -425,7 +426,7 @@ export function App(props: {
   const entities = native
     ? (useTopic("agents") as { value?: Record<string, AgentEntity_Serialize> })
     : undefined;
-  const summary = native
+  const summary = native || remote
     ? (useTopic("agents:summary") as { value?: AgentsSummary_Serialize })
     : undefined;
   const meta = createMemo(() =>
@@ -831,6 +832,12 @@ export function App(props: {
   });
   const [zen, setZen] = createSignal(false);
   const streamToken = workspaceAvailable ? useStateStreamToken() : undefined;
+  if (remote) {
+    createEffect(
+      () => streamToken?.(),
+      (token) => token ? reportBrowserBellFocus(commands.agentFocus) : undefined,
+    );
+  }
   createAgentDecisionReadiness(
     () => !!streamToken?.() && !!entities?.value && !!summary?.value && !zen(),
   );

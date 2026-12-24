@@ -1,63 +1,29 @@
 import {
+  type AgentAcknowledgement,
   type AgentEntity,
-  type AgentNotification,
-  type AgentState,
   type AgentsSummary,
-  type PendingPermission,
   commands,
 } from "@/core/commands";
-import { AgentPermission } from "@/features/agents";
-import { sessionStatus } from "@/features/agents/monitor/activity";
 import { AgentAlerts } from "@/features/header/AgentAlerts";
-import { AgentMark } from "@/features/header/AgentMark";
+import { BellCard, type BellDecision } from "@/features/header/BellCard";
 import { Popover } from "@/ui/Popover";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
+import { Notification01Icon } from "@hugeicons/core-free-icons";
 import {
-  CheckmarkCircle02Icon,
-  Notification01Icon,
-} from "@hugeicons/core-free-icons";
-import { displayAgent } from "@/features/agents";
-import { createMemo, For, Show } from "solid-js";
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  Show,
+} from "solid-js";
 
 const label = "Agent notifications";
-const rowClass =
-  "flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors hover:bg-accent";
-const notificationLabels = {
-  attention: "needs input",
-  finished: "finished",
-  error: "failed",
-  ended: "ended",
-};
-
-const statusLabels: Record<AgentState, string> = {
-  starting: "running",
-  working: "working",
-  "needs-input": "waiting",
-  "needs-approval": "waiting",
-  done: "finished",
-  error: "failed",
-  idle: "idle",
-  exited: "exited",
-};
-
-function relativeTime(at: number): string {
-  const seconds = Math.floor((Date.now() - at) / 1000);
-  if (seconds < 60) return "just now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
-}
 
 export function NotificationBell(props: {
   summary?: AgentsSummary;
   entities?: readonly AgentEntity[];
-  webDecisions?: readonly {
-    tabId: number;
-    leafId: number;
-    permission: PendingPermission;
-  }[];
+  webDecisions?: readonly BellDecision[];
   onActivate: (tabId: number, leafId: number) => void;
 }) {
   const active = createMemo(
@@ -66,27 +32,54 @@ export function NotificationBell(props: {
         ({ session }) => session && session.state !== "exited",
       ) ?? [],
   );
-  const decisions = () => props.webDecisions ?? [];
-  const badge = () => (props.summary?.badge ?? 0) + decisions().length;
-  const activeCount = () => props.summary?.activeCount ?? 0;
-  const history = () => props.summary?.history ?? [];
-  const acknowledge = (kind: "read-history" | "clear-history") => {
-    if (props.webDecisions !== undefined) return;
-    void commands.agentAcknowledge({ kind }).catch(console.error);
-  };
+  const badge = () =>
+    (props.summary?.badge ?? 0) + (props.webDecisions?.length ?? 0);
+  const [returnedAt, setReturnedAt] = createSignal(0);
+  const [undoToken, setUndoToken] = createSignal<string>();
+  const [pending, setPending] = createSignal(false);
+  const [error, setError] = createSignal<string>();
+  let undoTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(undoTimer));
+  createEffect(
+    () => props.summary?.awaySince,
+    (since) => {
+      if (since != null) setReturnedAt(Date.now());
+    },
+  );
 
-  const activate = (item: AgentNotification, close: () => void) => {
-    close();
-    if (item.tabId != null) props.onActivate(item.tabId, item.leafId);
-  };
+  async function acknowledge(action: AgentAcknowledgement) {
+    if (pending() && action.kind !== "read-history") return;
+    const actionPending = action.kind !== "read-history";
+    if (actionPending) setPending(true);
+    setError(undefined);
+    try {
+      const token = await commands.agentAcknowledge(action);
+      if (action.kind === "skip" && typeof token === "string") {
+        clearTimeout(undoTimer);
+        setUndoToken(token);
+        undoTimer = setTimeout(() => setUndoToken(undefined), 10_000);
+      }
+      if (action.kind === "undo") setUndoToken(undefined);
+    } catch {
+      setError(
+        action.kind === "undo"
+          ? "Skip is no longer available to undo."
+          : "Could not update notifications.",
+      );
+    } finally {
+      if (actionPending) setPending(false);
+    }
+  }
 
   return (
     <Popover
       label={label}
       align="end"
       offset={8}
-      class="w-80 gap-0.5 overflow-hidden p-0"
-      onOpen={() => acknowledge("read-history")}
+      class="w-[min(22rem,calc(100vw-16px))] gap-0 overflow-hidden p-0"
+      onOpen={() => {
+        if (props.summary) void acknowledge({ kind: "read-history" });
+      }}
       trigger={(trigger) => (
         <Button
           type="button"
@@ -111,197 +104,25 @@ export function NotificationBell(props: {
     >
       {(close) => (
         <>
-          <div class="flex h-10 items-center gap-2 px-3 pt-0.5">
-            <span class="flex gap-1 text-[13px] text-foreground">
-              Notifications
-            </span>
-            <div class="ml-auto flex items-center gap-2">
-              <Show when={activeCount() > 0}>
-                <span class="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                  {activeCount()} active
-                </span>
-              </Show>
-              <Show when={history().length}>
-                <button
-                  type="button"
-                  class="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  onClick={() => acknowledge("clear-history")}
-                >
-                  Clear
-                </button>
-              </Show>
-            </div>
-          </div>
-          <Show
-            when={
-              active().length ||
-              history().length ||
-              decisions().length
-            }
-            fallback={
-              <div class="border-t border-border/60 px-3 py-5 text-center text-xs leading-relaxed text-muted-foreground">
-                No agent activity yet.
-                <br />
-                Run a coding agent to track it here.
-              </div>
-            }
-          >
-            <div class="max-h-80 overflow-y-auto border-t border-border/60 p-1">
-              <For each={active()} keyed={(entity) => entity.session?.ptyId}>
-                {(entity) => (
-                  <Show when={entity().session}>
-                    {(session) => (
-                      <>
-                        <StatusRow
-                          agent={session().agent}
-                          state={session().state}
-                          quiet={sessionStatus(session()) === "quiet"}
-                          disabled={
-                            entity().tabId == null || entity().leafId == null
-                          }
-                          onClick={() => {
-                            const { tabId, leafId } = entity();
-                            if (tabId == null || leafId == null) return;
-                            close();
-                            props.onActivate(tabId, leafId);
-                          }}
-                        />
-                        <For
-                          each={session().pendingPermissions}
-                          keyed={(permission) =>
-                            permission.requestId ??
-                            JSON.stringify([
-                              permission.at,
-                              permission.tool,
-                              permission.inputPreview,
-                            ])
-                          }
-                        >
-                          {(permission) => (
-                            <AgentPermission permission={permission()} />
-                          )}
-                        </For>
-                      </>
-                    )}
-                  </Show>
-                )}
-              </For>
-              <For
-                each={decisions()}
-                keyed={(decision) =>
-                  decision.permission.requestId ??
-                  JSON.stringify([
-                    decision.tabId,
-                    decision.leafId,
-                    decision.permission.at,
-                    decision.permission.tool,
-                    decision.permission.inputPreview,
-                  ])
-                }
-              >
-                {(decision) => (
-                  <div>
-                    <button
-                      type="button"
-                      class={rowClass}
-                      aria-label={`Tab ${decision().tabId}`}
-                      onClick={() => {
-                        close();
-                        props.onActivate(decision().tabId, decision().leafId);
-                      }}
-                    >
-                      <span class="min-w-0 flex-1 truncate text-xs text-foreground">
-                        Tab {decision().tabId}
-                      </span>
-                    </button>
-                    <AgentPermission permission={decision().permission} />
-                  </div>
-                )}
-              </For>
-              <Show
-                when={
-                  (active().length || decisions().length) &&
-                  history().length
-                }
-              >
-                <div class="mx-2 my-1 h-px bg-border/50" />
-              </Show>
-              <For each={history()} keyed={(item) => item.id}>
-                {(item) => (
-                  <button
-                    type="button"
-                    class={rowClass}
-                    disabled={item().tabId == null}
-                    onClick={() => activate(item(), close)}
-                  >
-                    <span class="flex w-4 shrink-0 items-center justify-center">
-                      <Show
-                        when={item().kind === "finished"}
-                        fallback={
-                          <span
-                            class={`size-1.5 rounded-full ${item().kind === "error" ? "bg-destructive" : "bg-primary"}`}
-                          />
-                        }
-                      >
-                        <Icon
-                          icon={CheckmarkCircle02Icon}
-                          size={15}
-                          strokeWidth={1.75}
-                          class="text-muted-foreground"
-                        />
-                      </Show>
-                    </span>
-                    <span class="min-w-0 flex-1 truncate text-xs text-foreground">
-                      {displayAgent(item().agent)}{" "}
-                      <span class="text-muted-foreground">
-                        {notificationLabels[item().kind]}
-                      </span>
-                    </span>
-                    <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground">
-                      {relativeTime(item().at)}
-                    </span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
+          <BellCard
+            history={props.summary?.history ?? []}
+            entities={active()}
+            decisions={props.webDecisions ?? []}
+            activeCount={props.summary?.activeCount ?? 0}
+            awaySince={props.summary?.awaySince ?? null}
+            returnedAt={returnedAt()}
+            undoToken={undoToken()}
+            pending={pending()}
+            error={error()}
+            onAcknowledge={(action) => void acknowledge(action)}
+            onActivate={(tabId, leafId) => {
+              close();
+              props.onActivate(tabId, leafId);
+            }}
+          />
           <AgentAlerts />
         </>
       )}
     </Popover>
-  );
-}
-
-function StatusRow(props: {
-  agent: string;
-  state: AgentState;
-  quiet?: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  const waiting = () =>
-    props.state === "needs-input" || props.state === "needs-approval";
-  const text = () => (props.quiet ? "quiet" : statusLabels[props.state]);
-  return (
-    <button
-      type="button"
-      class={rowClass}
-      disabled={props.disabled}
-      aria-label={`${displayAgent(props.agent)} ${text()}`}
-      onClick={() => props.onClick()}
-    >
-      <AgentMark agent={props.agent} size={16} />
-      <span class="flex-1 truncate text-xs text-foreground">
-        {displayAgent(props.agent)}
-      </span>
-      <span
-        class={`flex items-center gap-1.5 text-xs ${waiting() ? "font-medium text-primary" : "text-muted-foreground"}`}
-      >
-        <Show when={waiting()}>
-          <span class="size-1.5 rounded-full bg-primary" />
-        </Show>
-        {text()}
-      </span>
-    </button>
   );
 }

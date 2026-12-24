@@ -6,18 +6,20 @@ use serde::Deserialize;
 use specta::Type;
 use tauri::{AppHandle, Manager, Webview};
 use terax_control_protocol::hook::AgentEvent;
-use terax_state::Change;
 use terax_state::agents::policy::{
-    display_agent, AgentSource, NotificationEffect, NotificationFocus, NotificationSettings,
+    display_agent, AgentNotification, AgentSource, NotificationEffect, NotificationFocus,
+    NotificationSettings, NotificationState,
 };
-use terax_state::agents::reducer::{ModelEvent, SignalKind};
+use terax_state::agents::reducer::{AgentState, ModelEvent, SignalKind};
 use terax_state::agents::{Update, WindowAgents};
 use terax_state::settings_store::SettingsStore;
+use terax_state::Change;
 
-use super::{agent_notification, agent_resume, state_stream::StateStream};
+use super::{agent_notification::{self, Panes}, agent_resume, state_stream::StateStream};
 
 const ENTITIES: &str = "agents";
-const SUMMARY: &str = "agents:summary";
+pub(super) const SUMMARY: &str = "agents:summary";
+const AWAY_MS: u64 = 5 * 60 * 1_000;
 
 #[derive(Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -43,12 +45,36 @@ struct Owner {
     agents: WindowAgents,
     // The legacy UI owns delivery until the migrated shell starts reporting focus.
     focus: Option<AgentFocus>,
+    away: Away,
+}
+
+#[derive(Default)]
+struct Away {
+    left_at: Option<u64>,
+    returned_from: Option<u64>,
+}
+
+impl Away {
+    fn focus(&mut self, focused: bool, now: u64) -> bool {
+        let before = self.returned_from;
+        if focused {
+            if let Some(at) = self.left_at.take() {
+                self.returned_from = (now.saturating_sub(at) >= AWAY_MS).then_some(at);
+            }
+        } else if self.left_at.is_none() {
+            self.left_at = Some(now);
+            self.returned_from = None;
+        }
+        self.returned_from != before
+    }
 }
 
 #[derive(Default)]
 struct Registry {
     windows: BTreeMap<String, Owner>,
     expiry_running: bool,
+    notifications: Option<NotificationState>,
+    bell_loaded: bool,
 }
 
 #[derive(Default)]
@@ -156,17 +182,30 @@ pub fn initialize(stream: &StateStream) {
         (ENTITIES, Change::Entities(Default::default())),
         (
             SUMMARY,
-            Change::Replace(serde_json::json!(WindowAgents::default().summary())),
+            summary_change(&Owner::default(), &NotificationState::default()),
         ),
     ]);
 }
 
-fn publish(stream: &StateStream, label: &str, model: &WindowAgents, update: Update) {
+fn summary_change(owner: &Owner, notifications: &NotificationState) -> Change {
+    Change::Replace(serde_json::json!(owner.agents.summary(
+        notifications,
+        owner.away.returned_from,
+        |_| true,
+    )))
+}
+
+fn publish(
+    stream: &StateStream,
+    label: &str,
+    owner: &Owner,
+    notifications: &NotificationState,
+    update: Update,
+) {
     let changed = !update.entities.upsert.is_empty() || !update.entities.remove.is_empty();
     let entities = changed.then_some((ENTITIES, Change::Entities(update.entities)));
-    let summary = update
-        .summary_changed
-        .then(|| (SUMMARY, Change::Replace(serde_json::json!(model.summary()))));
+    let summary = (update.summary_changed && !label.starts_with("remote-"))
+        .then(|| (SUMMARY, summary_change(owner, notifications)));
     if entities.is_some() || summary.is_some() {
         stream.publish_for(label, entities.into_iter().chain(summary));
         if changed {
@@ -175,29 +214,113 @@ fn publish(stream: &StateStream, label: &str, model: &WindowAgents, update: Upda
     }
 }
 
+impl Registry {
+    fn load_bell(&mut self, app: &AppHandle, panes: &Panes) {
+        let Some(path) = agent_notification::path(app) else {
+            return;
+        };
+        let mut saved = agent_notification::load(&path, now_ms(), panes).unwrap_or_else(|error| {
+            log::warn!("Could not load agent notifications: {error}");
+            Default::default()
+        });
+        if let Some(early) = self.notifications.take() {
+            saved.adopt(early);
+        }
+        self.notifications = Some(saved);
+        self.bell_loaded = true;
+        self.bell_changed(app, None);
+    }
+
+    fn bell_changed(&self, app: &AppHandle, except: Option<&str>) {
+        let Some(notifications) = &self.notifications else {
+            return;
+        };
+        let stream = app.state::<StateStream>();
+        for (label, owner) in &self.windows {
+            if Some(label.as_str()) != except && !label.starts_with("remote-") {
+                stream.publish_for(label, [(SUMMARY, summary_change(owner, notifications))]);
+            }
+        }
+        stream.touch_remote_topic(SUMMARY);
+    }
+}
+
+/// `None` until the workspace has booted. It has a lock of its own, so never
+/// ask while the registry is locked.
+fn durable_panes(app: &AppHandle) -> Option<Panes> {
+    let (_, panes) = app
+        .state::<super::workspace_state::WorkspaceService>()
+        .pane_snapshot()
+        .ok()?;
+    Some(
+        panes
+            .into_iter()
+            .map(|row| (row.pane.pane_id.as_str().to_owned(), (row.tab_id, row.leaf_id)))
+            .collect(),
+    )
+}
+
+/// The registry with the saved bell lines, once the workspace has booted.
+fn lock_bell<'a>(app: &AppHandle, service: &'a AgentService) -> MutexGuard<'a, Registry> {
+    let mut registry = service.lock();
+    if !registry.bell_loaded {
+        drop(registry);
+        let panes = durable_panes(app);
+        registry = service.lock();
+        if let Some(panes) = panes.filter(|_| !registry.bell_loaded) {
+            registry.load_bell(app, &panes);
+        }
+    }
+    registry.notifications.get_or_insert_with(Default::default);
+    registry
+}
+
+fn save_bell(app: &AppHandle) {
+    let Some(panes) = durable_panes(app) else {
+        return;
+    };
+    let service = app.state::<AgentService>();
+    let mut registry = lock_bell(app, &service);
+    if !registry.bell_loaded {
+        return;
+    }
+    let Some(path) = agent_notification::path(app) else {
+        return;
+    };
+    let bell = registry.notifications.as_mut().unwrap();
+    bell.note_panes(&panes);
+    if let Err(error) = agent_notification::save(&path, bell) {
+        log::warn!("Could not save agent notifications: {error}");
+    }
+}
+
+/// For a terminal's own thread, which may hold a lock of the terminals.
+fn save_bell_soon(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || save_bell(&app));
+}
+
 impl Owner {
-    fn commit(
-        &mut self,
-        stream: &StateStream,
-        label: &str,
-        mut update: Update,
+    fn route(
+        &self,
+        notifications: &mut NotificationState,
+        update: &mut Update,
         now: u64,
         settings: impl FnOnce() -> NotificationSettings,
     ) -> Option<NotificationEffect> {
-        let effect = update.notification.take().and_then(|intent| {
-            let focus = self
-                .focus
-                .as_ref()?
-                .notification(intent.target.source, intent.target.leaf_id);
-            self.agents
-                .notifications
-                .route(intent, focus, settings(), now)
-        });
+        let intent = update.notification.take()?;
+        // The renderer can still be booting. Keep the line without alerting it.
+        let focus = self.focus.as_ref().map_or(
+            NotificationFocus {
+                focused: true,
+                visible: true,
+            },
+            |focus| focus.notification(intent.target.source, intent.target.leaf_id),
+        );
+        let effect = notifications.route(intent, focus, settings(), now);
         update.summary_changed |= effect.is_some();
-        publish(stream, label, &self.agents, update);
         effect
     }
-
 }
 
 /// A notice about a custom agent carries the owner's label, not its id.
@@ -217,12 +340,31 @@ pub fn update_window<T>(
 ) -> T {
     let service = app.state::<AgentService>();
     let mut registry = service.lock();
-    let owner = registry.windows.entry(label.to_owned()).or_default();
+    let now = now_ms();
+    registry.notifications.get_or_insert_with(Default::default);
+    let Registry {
+        windows,
+        notifications,
+        ..
+    } = &mut *registry;
+    let notifications = notifications.as_mut().unwrap();
+    let owner = windows.entry(label.to_owned()).or_default();
     let (mut update, result) = action(&mut owner.agents);
     name_custom(app, &mut update);
-    let effect = owner.commit(&app.state::<StateStream>(), label, update, now_ms(), || {
+    let effect = owner.route(notifications, &mut update, now, || {
         agent_notification::settings(app)
     });
+    publish(
+        &app.state::<StateStream>(),
+        label,
+        owner,
+        notifications,
+        update,
+    );
+    if effect.is_some() {
+        registry.bell_changed(app, Some(label));
+        save_bell_soon(app);
+    }
     drop(registry);
     if let Some(effect) = effect {
         agent_notification::deliver(app, label, effect);
@@ -243,23 +385,44 @@ pub(super) fn pty_opened(
 fn update_pty(app: &AppHandle, id: u32, apply: impl FnOnce(&mut WindowAgents, u64) -> Update) {
     let service = app.state::<AgentService>();
     let mut registry = service.lock();
-    let Some((label, owner)) = registry
-        .windows
-        .iter_mut()
-        .find(|(_, owner)| owner.agents.owns(id))
-    else {
+    let now = now_ms();
+    registry.notifications.get_or_insert_with(Default::default);
+    let Registry {
+        windows,
+        notifications,
+        ..
+    } = &mut *registry;
+    let notifications = notifications.as_mut().unwrap();
+    let Some((label, owner)) = windows.iter_mut().find(|(_, owner)| owner.agents.owns(id)) else {
         return;
     };
-    let now = now_ms();
     let mut update = apply(&mut owner.agents, now);
-    app.state::<super::turns::Turns>().pane(app, id, owner.agents.agent(id));
+    app.state::<super::turns::Turns>()
+        .pane(app, id, owner.agents.agent(id));
     name_custom(app, &mut update);
     let schedule_expiry = update.schedule_expiry;
-    let effect = owner
-        .commit(&app.state::<StateStream>(), label, update, now, || {
-            agent_notification::settings(app)
-        })
-        .map(|effect| (label.clone(), effect));
+    let answered = owner
+        .agents
+        .agent(id)
+        .filter(|agent| agent.state == AgentState::Working)
+        .and_then(|agent| agent.pane_id)
+        .is_some_and(|leaf| notifications.answered(leaf));
+    update.summary_changed |= answered;
+    let effect = owner.route(notifications, &mut update, now, || {
+        agent_notification::settings(app)
+    });
+    publish(
+        &app.state::<StateStream>(),
+        label,
+        owner,
+        notifications,
+        update,
+    );
+    let label = label.clone();
+    if answered || effect.is_some() {
+        registry.bell_changed(app, Some(&label));
+        save_bell_soon(app);
+    }
     let start_timer = schedule_expiry && !registry.expiry_running;
     if start_timer {
         registry.expiry_running = true;
@@ -269,7 +432,7 @@ fn update_pty(app: &AppHandle, id: u32, apply: impl FnOnce(&mut WindowAgents, u6
         let app = app.clone();
         tauri::async_runtime::spawn(async move { expire_finished(app).await });
     }
-    if let Some((label, effect)) = effect {
+    if let Some(effect) = effect {
         agent_notification::deliver(app, &label, effect);
     }
 }
@@ -281,9 +444,21 @@ async fn expire_finished(app: AppHandle) {
             let mut registry = service.lock();
             let now = elapsed_ms();
             let mut next: Option<u64> = None;
-            for (label, owner) in &mut registry.windows {
+            let Registry {
+                windows,
+                notifications,
+                ..
+            } = &mut *registry;
+            let notifications = notifications.as_ref().unwrap();
+            for (label, owner) in windows {
                 let update = owner.agents.expire(now);
-                publish(&app.state::<StateStream>(), label, &owner.agents, update);
+                publish(
+                    &app.state::<StateStream>(),
+                    label,
+                    owner,
+                    notifications,
+                    update,
+                );
                 if let Some(deadline) = owner.agents.next_expiry() {
                     next = Some(next.map_or(deadline, |at| at.min(deadline)));
                 }
@@ -445,32 +620,58 @@ pub(crate) fn reset_focus(app: &AppHandle, label: &str) {
 pub(crate) fn move_terminal(app: &AppHandle, id: u32, label: &str) {
     let service = app.state::<AgentService>();
     let mut registry = service.lock();
-    let windows = &mut registry.windows;
-    let Some(origin) = windows.iter().find(|(_, w)| w.agents.owns(id)).map(|(l, _)| l.clone()) else { return };
-    if origin == label { return; }
+    registry.notifications.get_or_insert_with(Default::default);
+    let Registry {
+        windows,
+        notifications,
+        ..
+    } = &mut *registry;
+    let notifications = notifications.as_ref().unwrap();
+    let Some(origin) = windows
+        .iter()
+        .find(|(_, w)| w.agents.owns(id))
+        .map(|(l, _)| l.clone())
+    else {
+        return;
+    };
+    if origin == label {
+        return;
+    }
     let mut source = windows.remove(&origin).unwrap();
     let target = windows.entry(label.into()).or_default();
     let (removed, added) = source.agents.move_to(id, &mut target.agents);
     let stream = app.state::<StateStream>();
-    publish(&stream, &origin, &source.agents, removed);
-    publish(&stream, label, &target.agents, added);
+    publish(&stream, &origin, &source, notifications, removed);
+    publish(&stream, label, target, notifications, added);
     windows.insert(origin, source);
 }
 
 pub(crate) fn close_window(app: &AppHandle, label: &str) {
     let service = app.state::<AgentService>();
     let mut registry = service.lock();
+    registry.notifications.get_or_insert_with(Default::default);
+    let Registry {
+        windows,
+        notifications,
+        ..
+    } = &mut *registry;
     if label.starts_with("space-") {
-        if let Some(source) = registry.windows.remove(label) {
+        if let Some(source) = windows.remove(label) {
             let mut agents = source.agents;
-            let main = registry.windows.entry("main".into()).or_default();
+            let main = windows.entry("main".into()).or_default();
             for id in agents.terminal_ids() {
                 let (_, added) = agents.move_to(id, &mut main.agents);
-                publish(&app.state::<StateStream>(), "main", &main.agents, added);
+                publish(
+                    &app.state::<StateStream>(),
+                    "main",
+                    main,
+                    notifications.as_ref().unwrap(),
+                    added,
+                );
             }
         }
     } else {
-        registry.windows.remove(label);
+        windows.remove(label);
     }
     app.state::<StateStream>().forget_private_topics(label);
 }
@@ -505,7 +706,7 @@ mod tests {
             ModelEvent::Signal { id: 7, kind: SignalKind::Started, agent: Some("codex"), at: 1 },
             1,
         );
-        service.lock().windows.insert("main".into(), Owner { agents, focus: None });
+        service.lock().windows.insert("main".into(), Owner { agents, ..Default::default() });
         let tab = serde_json::from_value(serde_json::json!({
             "id": 5, "title": "t", "kind": "terminal",
             "panes": [{ "leafId": 3, "ptyId": 7, "active": true }],
@@ -530,7 +731,7 @@ mod tests {
         };
         signal(SignalKind::Started, Some("freebuff"), 1);
         signal(SignalKind::Quiet(9), None, 70);
-        service.lock().windows.insert("main".into(), Owner { agents, focus: None });
+        service.lock().windows.insert("main".into(), Owner { agents, ..Default::default() });
 
         let mut rows = serde_json::json!([
             { "tabId": 5, "paneId": 3 }, { "tabId": 6, "paneId": 4 }, { "tabId": 5, "paneId": 4 },
@@ -568,7 +769,7 @@ mod tests {
             ModelEvent::Signal { id: 7, kind: SignalKind::Started, agent: Some("codex"), at: 1 },
             1,
         );
-        service.lock().windows.insert("main".into(), Owner { agents, focus: None });
+        service.lock().windows.insert("main".into(), Owner { agents, ..Default::default() });
         let tab = serde_json::from_value(serde_json::json!({
             "id": 5, "title": "t", "kind": "terminal",
             "panes": [
@@ -594,10 +795,10 @@ mod tests {
             ModelEvent::Signal { id: 7, kind: SignalKind::Started, agent: Some("codex"), at: 1 },
             1,
         );
-        service.lock().windows.insert("space-s".into(), Owner { agents, focus: None });
+        service.lock().windows.insert("space-s".into(), Owner { agents, ..Default::default() });
         service.lock().windows.insert(
             "main".into(),
-            Owner { agents: WindowAgents::default(), focus: None },
+            Owner::default(),
         );
         let tab = serde_json::from_value(serde_json::json!({
             "id": 5, "title": "t", "kind": "terminal",
@@ -608,6 +809,115 @@ mod tests {
         service.project_tabs(entries.iter_mut());
         let agent = entries[0].tab.agent.as_ref().unwrap();
         assert_eq!((agent.kind.as_deref(), agent.state.as_str()), (Some("codex"), "idle"));
+    }
+
+    #[test]
+    fn away_is_shown_only_after_five_minutes_and_resets_on_the_next_departure() {
+        let mut away = Away::default();
+        assert!(!away.focus(false, 10));
+        assert!(!away.focus(true, 10 + AWAY_MS - 1));
+        assert!(!away.focus(false, 20 + AWAY_MS));
+        assert!(!away.focus(false, 30 + AWAY_MS));
+        assert!(away.focus(true, 20 + AWAY_MS * 2));
+        assert_eq!(away.returned_from, Some(20 + AWAY_MS));
+        assert!(!away.focus(true, 30 + AWAY_MS * 2));
+        assert!(away.focus(false, 40 + AWAY_MS * 2));
+        assert_eq!(away.returned_from, None);
+    }
+
+    #[test]
+    fn scoped_bell_projects_and_changes_only_the_allowed_panes() {
+        use terax_state::agents::policy::{NotificationIntent, NotificationKind};
+
+        let mut bell = NotificationState::default();
+        let mut add = |tab, leaf| {
+            bell.route(
+                NotificationIntent::terminal(
+                    "codex",
+                    NotificationKind::Finished,
+                    Some(tab),
+                    leaf,
+                    None,
+                ),
+                NotificationFocus::default(),
+                NotificationSettings::default(),
+                100,
+            )
+            .unwrap()
+            .notification
+            .id
+        };
+        let visible = add(10, 1);
+        let hidden = add(20, 2);
+        let allowed = [(10, 1)].into_iter().collect();
+        let allows = |line: &AgentNotification| allows_pane(&allowed, line);
+        let summary = WindowAgents::default().summary(&bell, None, allows);
+        assert_eq!(
+            summary
+                .history
+                .iter()
+                .map(|line| line.id.as_str())
+                .collect::<Vec<_>>(),
+            [visible.as_str()]
+        );
+        assert_eq!(summary.unread_count, 1);
+        assert_eq!(summary.badge, 1);
+        let act = |bell: &mut NotificationState, action| {
+            apply_bell_action(bell, "a", action, 110, allows)
+        };
+        assert!(act(&mut bell, AgentAcknowledgement::ReadHistory).unwrap().0);
+        assert!(!bell.history()[0].read);
+        assert!(
+            !act(
+                &mut bell,
+                AgentAcknowledgement::Dismiss { id: hidden.clone() }
+            )
+            .unwrap()
+            .0
+        );
+        assert!(
+            !act(
+                &mut bell,
+                AgentAcknowledgement::Mute {
+                    tab_id: 20,
+                    leaf_id: 2,
+                    muted: true
+                }
+            )
+            .unwrap()
+            .0
+        );
+        assert!(
+            !act(
+                &mut bell,
+                AgentAcknowledgement::Mute {
+                    tab_id: 10,
+                    leaf_id: 2,
+                    muted: true
+                }
+            )
+            .unwrap()
+            .0
+        );
+        let token = act(&mut bell, AgentAcknowledgement::Skip)
+            .unwrap()
+            .1
+            .unwrap();
+        assert_eq!(bell.history().len(), 1);
+        assert_eq!(bell.history()[0].id, hidden);
+        let undo = || AgentAcknowledgement::Undo {
+            token: token.clone(),
+        };
+        assert!(apply_bell_action(&mut bell, "b", undo(), 120, allows).is_err());
+        assert!(apply_bell_action(&mut bell, "a", undo(), 120, |_| false).is_err());
+        assert!(act(&mut bell, undo()).unwrap().0);
+        assert_eq!(bell.history().len(), 2);
+        assert!(
+            act(&mut bell, AgentAcknowledgement::ClearHistory)
+                .unwrap()
+                .0
+        );
+        assert_eq!(bell.history()[0].id, hidden);
     }
 
     #[test]
@@ -665,7 +975,7 @@ pub async fn agent_focus(webview: Webview, focus: AgentFocus) -> Result<(), Stri
         return Err("invalid visible agent leaves".into());
     }
     let service = webview.state::<AgentService>();
-    let mut registry = service.lock();
+    let mut registry = lock_bell(webview.app_handle(), &service);
     if webview
         .app_handle()
         .get_webview_window(webview.label())
@@ -673,11 +983,34 @@ pub async fn agent_focus(webview: Webview, focus: AgentFocus) -> Result<(), Stri
     {
         return Err("agent focus window is unavailable".into());
     }
-    registry
-        .windows
-        .entry(webview.label().into())
-        .or_default()
-        .focus = Some(focus);
+    let now = now_ms();
+    let expired = registry.notifications.as_mut().unwrap().prune(now);
+    if expired {
+        registry.bell_changed(webview.app_handle(), None);
+    }
+    let Registry {
+        windows,
+        notifications,
+        ..
+    } = &mut *registry;
+    let initial = !windows.contains_key(webview.label());
+    let owner = windows.entry(webview.label().into()).or_default();
+    let away_changed = owner.away.focus(focus.window_focused, now);
+    let needs_summary = initial || owner.focus.is_none() || away_changed;
+    owner.focus = Some(focus);
+    if needs_summary {
+        let stream = webview.state::<StateStream>();
+        if webview.label().starts_with("remote-") {
+            stream.touch_remote_topic(SUMMARY);
+        } else {
+            let change = summary_change(owner, notifications.as_ref().unwrap());
+            stream.publish_for(webview.label(), [(SUMMARY, change)]);
+        }
+    }
+    drop(registry);
+    if expired {
+        save_bell(webview.app_handle());
+    }
     Ok(())
 }
 
@@ -706,35 +1039,127 @@ pub enum AgentAcknowledgement {
     },
 }
 
+type BellPanes = BTreeSet<(u32, u32)>;
+
+fn allows_pane(panes: &BellPanes, line: &AgentNotification) -> bool {
+    line.target
+        .tab_id
+        .is_some_and(|tab| panes.contains(&(tab, line.target.leaf_id)))
+}
+
+pub(super) fn browser_summary(
+    app: &AppHandle,
+    label: &str,
+    panes: &BellPanes,
+) -> serde_json::Value {
+    let service = app.state::<AgentService>();
+    let mut registry = lock_bell(app, &service);
+    if registry.notifications.as_mut().unwrap().prune(now_ms()) {
+        registry.bell_changed(app, None);
+        save_bell_soon(app);
+    }
+    let away_since = registry
+        .windows
+        .get(label)
+        .and_then(|owner| owner.away.returned_from);
+    serde_json::json!(WindowAgents::default().summary(
+        registry.notifications.as_ref().unwrap(),
+        away_since,
+        |line| allows_pane(panes, line),
+    ))
+}
+
+pub(super) fn browser_acknowledge(
+    app: &AppHandle,
+    actor: &str,
+    panes: &BellPanes,
+    acknowledgement: AgentAcknowledgement,
+) -> Result<Option<String>, String> {
+    if matches!(acknowledgement, AgentAcknowledgement::Activity { .. }) {
+        return Err("agent activity acknowledgement is only available on the desktop".into());
+    }
+    acknowledge_bell(app, actor, acknowledgement, |line| allows_pane(panes, line))
+}
+
+fn apply_bell_action(
+    bell: &mut NotificationState,
+    actor: &str,
+    acknowledgement: AgentAcknowledgement,
+    now: u64,
+    allows: impl Fn(&AgentNotification) -> bool,
+) -> Result<(bool, Option<String>), String> {
+    let changed = match acknowledgement {
+        AgentAcknowledgement::ReadHistory => bell.mark_read(allows),
+        AgentAcknowledgement::ClearHistory => bell.clear(allows),
+        AgentAcknowledgement::Dismiss { id } => bell.dismiss(&id, allows),
+        AgentAcknowledgement::Mute {
+            tab_id,
+            leaf_id,
+            muted,
+        } => bell.mute(tab_id, leaf_id, muted, now, allows),
+        AgentAcknowledgement::Skip => {
+            let mut random = [0u8; 16];
+            getrandom::fill(&mut random).map_err(|_| "Could not create an undo token")?;
+            let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
+            let token = bell.skip(actor, token, now, allows);
+            return Ok((token.is_some(), token));
+        }
+        AgentAcknowledgement::Undo { token } => {
+            if !bell.undo(actor, &token, now, allows) {
+                return Err("Skip is no longer available to undo".into());
+            }
+            true
+        }
+        AgentAcknowledgement::Activity { .. } => return Err("invalid bell action".into()),
+    };
+    Ok((changed, None))
+}
+
+fn acknowledge_bell(
+    app: &AppHandle,
+    actor: &str,
+    acknowledgement: AgentAcknowledgement,
+    allows: impl Fn(&AgentNotification) -> bool,
+) -> Result<Option<String>, String> {
+    let service = app.state::<AgentService>();
+    let now = now_ms();
+    let mut registry = lock_bell(app, &service);
+    let bell = registry.notifications.as_mut().unwrap();
+    let expired = bell.prune(now);
+    let result = apply_bell_action(bell, actor, acknowledgement, now, allows);
+    let changed = expired || matches!(result, Ok((true, _)));
+    if changed {
+        registry.bell_changed(app, None);
+    }
+    drop(registry);
+    if changed {
+        save_bell(app);
+    }
+    result.map(|(_, token)| token)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_acknowledge(
     webview: Webview,
     acknowledgement: AgentAcknowledgement,
-) -> Result<(), String> {
-    if matches!(&acknowledgement, AgentAcknowledgement::Activity { pty_ids } if pty_ids.len() > 256)
-    {
-        return Err("too many agent acknowledgements".into());
+) -> Result<Option<String>, String> {
+    if webview.label().starts_with("remote-") {
+        return Err("bell actions require a scoped browser document".into());
     }
-    update_window(webview.app_handle(), webview.label(), |model| {
-        let now = now_ms();
-        let update = match acknowledgement {
-            AgentAcknowledgement::Activity { pty_ids } => model.acknowledge(&pty_ids, now),
-            AgentAcknowledgement::ReadHistory => Update {
-                summary_changed: model.notifications.mark_all_read(),
-                ..Default::default()
-            },
-            AgentAcknowledgement::ClearHistory => Update {
-                summary_changed: model.notifications.clear(),
-                ..Default::default()
-            },
-            AgentAcknowledgement::Dismiss { .. }
-            | AgentAcknowledgement::Mute { .. }
-            | AgentAcknowledgement::Skip
-            | AgentAcknowledgement::Undo { .. } => {
-                return (Update::default(), Err("not ready".into()));
-            }
-        };
-        (update, Ok(()))
-    })
+    if let AgentAcknowledgement::Activity { pty_ids } = acknowledgement {
+        if pty_ids.len() > 256 {
+            return Err("too many agent acknowledgements".into());
+        }
+        update_window(webview.app_handle(), webview.label(), |model| {
+            (model.acknowledge(&pty_ids, now_ms()), ())
+        });
+        return Ok(None);
+    }
+    acknowledge_bell(
+        webview.app_handle(),
+        webview.label(),
+        acknowledgement,
+        |_| true,
+    )
 }

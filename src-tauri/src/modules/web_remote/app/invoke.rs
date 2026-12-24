@@ -20,7 +20,6 @@ use crate::modules::web_remote::devices::{Caller, Grant, OrchestrationGrant};
 /// — `pty_stream_open`, `pty_view_drop`, raw generic relay forwarding — is
 /// denied by default.
 pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
-    "agent_acknowledge",
     "agent_command_available",
     "agent_decisions_ready",
     "agent_disable_hooks",

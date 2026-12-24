@@ -74,6 +74,29 @@ fn select_docs_for_scope(
     Ok(())
 }
 
+/// The Space that has this tab: the one shown, else another granted one.
+fn space_with_tab<'a>(
+    shown: &'a str,
+    granted: impl IntoIterator<Item = &'a String>,
+    tab_id: u32,
+    view: impl Fn(&str) -> Result<serde_json::Value, AccessError>,
+) -> Result<Option<(&'a str, serde_json::Value)>, AccessError> {
+    let has_tab = |view: &serde_json::Value| {
+        view["tabs"]
+            .as_array()
+            .is_some_and(|tabs| tabs.iter().any(|tab| tab["id"].as_u64() == Some(tab_id.into())))
+    };
+    let first = view(shown)?;
+    if has_tab(&first) {
+        return Ok(Some((shown, first)));
+    }
+    Ok(granted
+        .into_iter()
+        .filter(|id| id.as_str() != shown)
+        .filter_map(|id| Some((id.as_str(), view(id).ok()?)))
+        .find(|(_, view)| has_tab(view)))
+}
+
 impl super::state_stream::RemoteDocuments for SolidAccess {
     fn owns(&self, label: &str, token: &str) -> bool {
         let docs = self.documents.lock().unwrap();
@@ -422,6 +445,19 @@ impl SolidAccess {
         Ok(())
     }
 
+    fn bell_panes(&self, scope: &AccessScope) -> Result<BTreeSet<(u32, u32)>, AccessError> {
+        let mut scope = scope.clone();
+        scope.space_ids = self.app.state::<WebRemoteState>().devices()
+            .granted_spaces(&scope.device_id, scope.grant_epoch)
+            .ok_or_else(AccessError::grant_changed)?;
+        let (_, entries, private) = self.workspace_service().remote_snapshot(&scope)?;
+        self.check_device(&scope)?;
+        Ok(entries.into_iter()
+            .filter(|entry| !private.contains(&entry.tab.id))
+            .flat_map(|entry| entry.tab.panes.into_iter().map(move |pane| (entry.tab.id, pane.leaf_id)))
+            .collect())
+    }
+
     fn scoped_topic_frame(
         &self,
         scope: &AccessScope,
@@ -429,6 +465,11 @@ impl SolidAccess {
         topic: &str,
     ) -> Result<serde_json::Value, AccessError> {
         match topic {
+            super::agent_state::SUMMARY => {
+                let panes = self.bell_panes(scope)?;
+                let label = self.relay_label_of(scope)?;
+                Ok(super::agent_state::browser_summary(&self.app, &label, &panes))
+            }
             "cli-decisions" => super::workspace_state::cli_decision::pending(
                 &self.app, scope, &self.relay_label_of(scope)?,
             ),
@@ -691,6 +732,17 @@ impl SolidAccess {
             "mcp_config_read" => self.mcp_config_read(scope, args).await,
             "mcp_config_save" => self.mcp_config_save(scope, args).await,
             "agent_install" => self.agent_install(scope, args),
+            "agent_acknowledge" => {
+                self.scoped_doc_tokens(scope)?;
+                let acknowledgement = serde_json::from_value(args["acknowledgement"].clone())
+                    .map_err(|_| AccessError::invalid_request("invalid bell acknowledgement"))?;
+                let panes = self.bell_panes(scope)?;
+                super::agent_state::browser_acknowledge(
+                    &self.app, &scope.document_id, &panes, acknowledgement,
+                )
+                .map(|token| serde_json::json!(token))
+                .map_err(|error| AccessError::denied(&error))
+            }
             "agent_decision_respond" => {
                 self.scoped_doc_tokens(scope)?;
                 let label = self.relay_label_of(scope)?;
@@ -1246,18 +1298,19 @@ impl SolidAccess {
                     .and_then(|v| v.as_u64())
                     .ok_or_else(|| AccessError::invalid_request("missing tabId"))? as u32;
                 let tokens = self.scoped_doc_tokens(scope)?;
-                let owned_space = self.shown_space(scope, &tokens)?;
-                let view = self
-                    .workspace_service()
-                    .remote_space_view(scope, &owned_space, Some(tab_id))?;
+                let shown = self.shown_space(scope, &tokens)?;
+                let Some((owned_space, view)) =
+                    space_with_tab(&shown, &scope.space_ids, tab_id, |id| {
+                        self.workspace_service().remote_space_view(scope, id, Some(tab_id))
+                    })?
+                else {
+                    return Err(self.workspace_service().remote_missing_tab(tab_id));
+                };
                 let tabs = view["tabs"].as_array().cloned().unwrap_or_default();
                 let id_of = |tab: &serde_json::Value| {
                     tab["id"].as_u64().and_then(|id| u32::try_from(id).ok())
                 };
-                if !tabs.iter().any(|tab| id_of(tab) == Some(tab_id)) {
-                    return Err(self.workspace_service().remote_missing_tab(tab_id));
-                }
-                self.workspace_service().remote_use_card(&owned_space, tab_id)?;
+                self.workspace_service().remote_use_card(owned_space, tab_id)?;
                 let mut front = vec![tab_id];
                 if let Ok(cards) = serde_json::from_value::<terax_state::workspace::cards::WorkspaceLayout>(
                     view["cards"].clone(),
@@ -1276,7 +1329,7 @@ impl SolidAccess {
                     let cwd = listed.get("cwd").and_then(|v| v.as_str()).map(str::to_string);
                     self.open_vacant_leaves(
                         &self.workspace_service(),
-                        &owned_space,
+                        owned_space,
                         id_of(listed).unwrap_or(tab_id),
                         blocks,
                         None,
@@ -1287,6 +1340,9 @@ impl SolidAccess {
                     let mut docs = self.documents.lock().unwrap();
                     for token in &tokens {
                         if let Some(doc) = docs.get_mut(token) {
+                            if owned_space != shown {
+                                doc.selected_space = Some(owned_space.to_string());
+                            }
                             doc.focused_tab = Some(tab_id);
                             doc.needs_snapshot = true;
                             doc.bump();
@@ -3922,6 +3978,26 @@ mod tests {
         assert!(!names_other_space("space:c", &doc));
         assert!(!names_other_space("workspace", &doc));
         assert!(!names_other_space("workers:b", &doc));
+    }
+
+    #[test]
+    fn a_tab_is_found_in_another_space_only_when_that_space_is_granted() {
+        let view = |id: &str| match id {
+            "a" => Ok(serde_json::json!({ "tabs": [{ "id": 1 }] })),
+            "b" => Ok(serde_json::json!({ "tabs": [{ "id": 2 }] })),
+            _ => Err(AccessError::not_found("No such space.")),
+        };
+        let both = ["a".to_string(), "b".to_string(), "gone".to_string()];
+        let found = |granted: &[String], tab| {
+            space_with_tab("a", granted, tab, view)
+                .unwrap()
+                .map(|(id, _)| id.to_string())
+        };
+        assert_eq!(found(&both, 1).as_deref(), Some("a"));
+        assert_eq!(found(&both, 2).as_deref(), Some("b"));
+        assert_eq!(found(&both[..1], 2), None);
+        assert_eq!(found(&both, 9), None);
+        assert!(space_with_tab("gone", &both, 2, view).is_err());
     }
 
     #[test]

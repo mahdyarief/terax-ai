@@ -1,11 +1,14 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 const COOLDOWN_MS: u64 = 2_000;
 const MAX_RECENT: usize = 64;
-const MAX_HISTORY: usize = 50;
+const MAX_HISTORY: usize = 500;
+const HISTORY_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+const UNDO_AGE_MS: u64 = 10_000;
+const MAX_UNDO: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -148,14 +151,106 @@ impl NotificationEffect {
     }
 }
 
-#[derive(Default)]
+impl NotificationKind {
+    fn group(self) -> NotificationGroup {
+        match self {
+            Self::Attention | Self::Error => NotificationGroup::Needs,
+            Self::Finished | Self::Ended => NotificationGroup::New,
+        }
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct NotificationState {
+    #[serde(skip)]
     recent: VecDeque<(NotificationTarget, u64)>,
+    #[serde(skip)]
+    undo: VecDeque<Skipped>,
     history: VecDeque<AgentNotification>,
+    muted_panes: BTreeMap<u32, BTreeMap<u32, u64>>,
+    /// Leaf to durable pane id: tab and leaf numbers are new after each start.
+    panes: BTreeMap<u32, String>,
     sequence: u64,
 }
 
+struct Skipped {
+    token: String,
+    actor: String,
+    at: u64,
+    lines: Vec<AgentNotification>,
+}
+
 impl NotificationState {
+    /// `current` gives the tab and leaf that a durable pane has in this run.
+    /// A line of a pane that is gone stays, without a place to go to.
+    pub fn restore(&mut self, now: u64, current: &BTreeMap<String, (u32, u32)>) -> bool {
+        let pruned = self.prune(now);
+        let saved = std::mem::take(&mut self.panes);
+        let place = |leaf: u32| Some((saved.get(&leaf)?, *current.get(saved.get(&leaf)?)?));
+        for line in &mut self.history {
+            let found = place(line.target.leaf_id);
+            line.target.tab_id = found.map(|(_, (tab, _))| tab);
+            line.target.leaf_id = found.map_or(0, |(_, (_, leaf))| leaf);
+            if let Some((pane, (_, leaf))) = found {
+                self.panes.insert(leaf, pane.clone());
+            }
+        }
+        for (old, at) in std::mem::take(&mut self.muted_panes)
+            .into_values()
+            .flatten()
+        {
+            if let Some((pane, (tab, leaf))) = place(old) {
+                self.muted_panes.entry(tab).or_default().insert(leaf, at);
+                self.panes.insert(leaf, pane.clone());
+            }
+        }
+        for line in &mut self.history {
+            if let Some(tab) = line.target.tab_id.filter(|_| line.muted) {
+                self.muted_panes
+                    .entry(tab)
+                    .or_default()
+                    .entry(line.target.leaf_id)
+                    .or_insert(line.at);
+            }
+            line.group = line.target.kind.group();
+            if let Some(sequence) = line.id.strip_prefix('n').and_then(|id| id.parse().ok()) {
+                self.sequence = self.sequence.max(sequence);
+            }
+        }
+        pruned
+    }
+
+    /// Remembers the durable pane of every line and mute, for the next start.
+    pub fn note_panes(&mut self, current: &BTreeMap<String, (u32, u32)>) {
+        let used: BTreeSet<u32> = self
+            .history
+            .iter()
+            .map(|line| line.target.leaf_id)
+            .chain(
+                self.muted_panes
+                    .values()
+                    .flat_map(|leaves| leaves.keys().copied()),
+            )
+            .collect();
+        self.panes.retain(|leaf, _| used.contains(leaf));
+        for (pane, (_, leaf)) in current {
+            if used.contains(leaf) {
+                self.panes.insert(*leaf, pane.clone());
+            }
+        }
+    }
+
+    /// Lines that came before the saved ones were read are newer than those.
+    pub fn adopt(&mut self, early: Self) {
+        for mut line in early.history.into_iter().rev() {
+            self.sequence += 1;
+            line.id = format!("n{}", self.sequence);
+            self.history.push_front(line);
+        }
+        self.history.truncate(MAX_HISTORY);
+    }
+
     pub fn route(
         &mut self,
         intent: NotificationIntent,
@@ -163,34 +258,64 @@ impl NotificationState {
         settings: NotificationSettings,
         now: u64,
     ) -> Option<NotificationEffect> {
-        if !settings.enabled {
+        if !settings.enabled || !self.admit(&intent.target, now) {
             return None;
         }
-        let allow_toast = intent.target.kind != NotificationKind::Finished;
-        let delivery = delivery(focus, allow_toast)?;
-        if !self.admit(&intent.target, now) {
-            return None;
-        }
+        self.prune(now);
+        let muted = self.is_muted(intent.target.tab_id, intent.target.leaf_id);
+        let visible = focus.focused && focus.visible;
+        let delivery = if muted || visible {
+            NotificationDelivery::Bell
+        } else if !focus.focused {
+            NotificationDelivery::Native
+        } else if intent.target.kind == NotificationKind::Finished {
+            NotificationDelivery::Bell
+        } else {
+            NotificationDelivery::Toast
+        };
         self.sequence += 1;
         let notification = AgentNotification {
+            group: intent.target.kind.group(),
             target: intent.target,
             id: format!("n{}", self.sequence),
             at: now,
-            read: false,
-            group: NotificationGroup::default(),
-            muted: false,
+            read: visible || muted,
+            muted,
             title: intent.title,
             body: intent.body,
         };
-        if self.history.len() == MAX_HISTORY {
-            self.history.pop_back();
+        if muted {
+            if let Some(tab) = notification.target.tab_id {
+                self.muted_panes
+                    .entry(tab)
+                    .or_default()
+                    .insert(notification.target.leaf_id, now);
+            }
         }
         self.history.push_front(notification.clone());
+        self.history.truncate(MAX_HISTORY);
         Some(NotificationEffect {
             notification,
             delivery,
             sound: settings.sound && delivery != NotificationDelivery::Bell,
         })
+    }
+
+    pub fn prune(&mut self, now: u64) -> bool {
+        self.undo
+            .retain(|batch| now.saturating_sub(batch.at) < UNDO_AGE_MS);
+        let before = self.history.len();
+        self.history
+            .retain(|line| now.saturating_sub(line.at) < HISTORY_AGE_MS);
+        self.history.truncate(MAX_HISTORY);
+        let mut changed = self.history.len() != before;
+        self.muted_panes.retain(|_, leaves| {
+            let before = leaves.len();
+            leaves.retain(|_, at| now.saturating_sub(*at) < HISTORY_AGE_MS);
+            changed |= leaves.len() != before;
+            !leaves.is_empty()
+        });
+        changed
     }
 
     fn admit(&mut self, target: &NotificationTarget, now: u64) -> bool {
@@ -215,28 +340,136 @@ impl NotificationState {
         &self.history
     }
 
-    pub fn mark_all_read(&mut self) -> bool {
+    pub fn is_muted(&self, tab: Option<u32>, leaf: u32) -> bool {
+        tab.and_then(|tab| self.muted_panes.get(&tab))
+            .is_some_and(|leaves| leaves.contains_key(&leaf))
+    }
+
+    pub fn mark_read(&mut self, allows: impl Fn(&AgentNotification) -> bool) -> bool {
         let mut changed = false;
-        for entry in &mut self.history {
+        for entry in self.history.iter_mut().filter(|line| allows(line)) {
             changed |= !entry.read;
             entry.read = true;
         }
         changed
     }
 
-    pub fn clear(&mut self) -> bool {
-        let changed = !self.history.is_empty();
-        self.history.clear();
-        changed
+    pub fn clear(&mut self, allows: impl Fn(&AgentNotification) -> bool) -> bool {
+        let before = self.history.len();
+        self.history.retain(|line| !allows(line));
+        for batch in &mut self.undo {
+            batch.lines.retain(|line| !allows(line));
+        }
+        self.history.len() != before
     }
-}
 
-fn delivery(focus: NotificationFocus, allow_toast: bool) -> Option<NotificationDelivery> {
-    match (focus.focused, focus.visible, allow_toast) {
-        (true, true, _) => None,
-        (false, _, _) => Some(NotificationDelivery::Native),
-        (true, false, true) => Some(NotificationDelivery::Toast),
-        (true, false, false) => Some(NotificationDelivery::Bell),
+    /// The agent in this pane works again, so what it asked for is settled.
+    pub fn answered(&mut self, leaf_id: u32) -> bool {
+        self.clear(|line| line.group == NotificationGroup::Needs && line.target.leaf_id == leaf_id)
+    }
+
+    pub fn dismiss(&mut self, id: &str, allows: impl Fn(&AgentNotification) -> bool) -> bool {
+        self.clear(|line| allows(line) && line.id == id)
+    }
+
+    pub fn mute(
+        &mut self,
+        tab_id: u32,
+        leaf_id: u32,
+        muted: bool,
+        now: u64,
+        allows: impl Fn(&AgentNotification) -> bool,
+    ) -> bool {
+        let pane = |line: &AgentNotification| {
+            line.target.tab_id == Some(tab_id) && line.target.leaf_id == leaf_id && allows(line)
+        };
+        let old = self.is_muted(Some(tab_id), leaf_id);
+        if old == muted || !self.history.iter().any(&pane) {
+            return false;
+        }
+        if muted {
+            self.muted_panes
+                .entry(tab_id)
+                .or_default()
+                .insert(leaf_id, now);
+        } else if let Some(leaves) = self.muted_panes.get_mut(&tab_id) {
+            leaves.remove(&leaf_id);
+            if leaves.is_empty() {
+                self.muted_panes.remove(&tab_id);
+            }
+        }
+        for line in self.history.iter_mut().filter(|line| pane(line)) {
+            line.muted = muted;
+            line.read |= muted;
+        }
+        for batch in &mut self.undo {
+            for line in batch.lines.iter_mut().filter(|line| pane(line)) {
+                line.muted = muted;
+                line.read |= muted;
+            }
+        }
+        true
+    }
+
+    /// Skip the news; live approvals and other requests still need the user.
+    pub fn skip(
+        &mut self,
+        actor: &str,
+        token: String,
+        now: u64,
+        allows: impl Fn(&AgentNotification) -> bool,
+    ) -> Option<String> {
+        self.prune(now);
+        let mut lines = Vec::new();
+        self.history.retain(|line| {
+            if line.group == NotificationGroup::New && !line.muted && allows(line) {
+                lines.push(line.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if lines.is_empty() {
+            return None;
+        }
+        if self.undo.len() == MAX_UNDO {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(Skipped {
+            token: token.clone(),
+            actor: actor.to_owned(),
+            at: now,
+            lines,
+        });
+        Some(token)
+    }
+
+    pub fn undo(
+        &mut self,
+        actor: &str,
+        token: &str,
+        now: u64,
+        allows: impl Fn(&AgentNotification) -> bool,
+    ) -> bool {
+        let Some(index) = self.undo.iter().position(|batch| {
+            batch.actor == actor
+                && batch.token == token
+                && now.saturating_sub(batch.at) < UNDO_AGE_MS
+                && !batch.lines.is_empty()
+                && batch.lines.iter().all(&allows)
+        }) else {
+            return false;
+        };
+        self.history.extend(self.undo.remove(index).unwrap().lines);
+        self.history.make_contiguous().sort_by_key(|line| {
+            std::cmp::Reverse(
+                line.id
+                    .strip_prefix('n')
+                    .and_then(|id| id.parse::<u64>().ok()),
+            )
+        });
+        self.prune(now);
+        true
     }
 }
 

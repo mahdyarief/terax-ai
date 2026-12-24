@@ -28,6 +28,12 @@ fn start(model: &mut WindowAgents, id: u32) {
     assert!(entity["session"]["attentionSince"].is_null());
 }
 
+fn summary(model: &WindowAgents) -> AgentsSummary<'static> {
+    static EMPTY: std::sync::LazyLock<NotificationState> =
+        std::sync::LazyLock::new(NotificationState::default);
+    model.summary(&EMPTY, None, |_| true)
+}
+
 #[test]
 fn attention_ranking_and_latest_waiting_shortcut_follow_session_transitions() {
     let mut model = WindowAgents::default();
@@ -39,9 +45,9 @@ fn attention_ranking_and_latest_waiting_shortcut_follow_session_transitions() {
     start(&mut model, 2);
     signal(&mut model, 1, Attention, 100);
     signal(&mut model, 2, Attention, 200);
-    assert_eq!(model.summary().next_waiting, Some(2));
-    assert_eq!(model.summary().attention_queue, [1, 2]);
-    assert_eq!(model.summary().waiting_count, 2);
+    assert_eq!(summary(&model).next_waiting, Some(2));
+    assert_eq!(summary(&model).attention_queue, [1, 2]);
+    assert_eq!(summary(&model).waiting_count, 2);
     // The browser's lists have no other source for the name of the agent that asks.
     assert_eq!(
         model.tab_activity(&[2]),
@@ -52,10 +58,10 @@ fn attention_ranking_and_latest_waiting_shortcut_follow_session_transitions() {
         .entities
         .upsert
         .is_empty());
-    assert_eq!(model.summary().attention_queue, [2]);
+    assert_eq!(summary(&model).attention_queue, [2]);
     signal(&mut model, 1, Attention, 400);
-    assert_eq!(model.summary().next_waiting, Some(1));
-    assert_eq!(model.summary().attention_queue, [2, 1]);
+    assert_eq!(summary(&model).next_waiting, Some(1));
+    assert_eq!(summary(&model).attention_queue, [2, 1]);
 }
 
 #[test]
@@ -88,7 +94,7 @@ fn tab_activity_selects_only_supplied_ptys_and_retains_acknowledged_agent_identi
         Some((Activity::Idle, Some("codex")))
     );
     // A visual acknowledgement cannot grant a permission or answer a prompt.
-    assert_eq!(model.summary().waiting_count, 2);
+    assert_eq!(summary(&model).waiting_count, 2);
     assert!(model
         .apply(3, ModelEvent::Acknowledge { at: 41 }, 41)
         .entities
@@ -120,7 +126,7 @@ fn finished_badge_expiry_never_overwrites_a_newer_turn_or_acknowledgement() {
     assert_eq!(expiry.entities.upsert["1"]["session"]["state"], "done");
     assert!(model.next_expiry().is_none());
     model.apply(1, ModelEvent::Acknowledge { at: 13001 }, 13001);
-    assert!(model.summary().attention_queue.is_empty());
+    assert!(summary(&model).attention_queue.is_empty());
 }
 
 #[test]
@@ -158,14 +164,14 @@ fn bound_hook_and_decision_drive_the_same_entity_and_ignore_osc_repeats() {
         .upsert
         .is_empty());
     model.apply(2, ModelEvent::Acknowledge { at: 32 }, 32);
-    assert_eq!(model.summary().attention_queue, [2]);
+    assert_eq!(summary(&model).attention_queue, [2]);
     event.facts.kind = HookKind::PermissionResolved;
     event.facts.permission.as_mut().unwrap().outcome = Some("allow".into());
     event.at = 33;
     let change = model.apply(2, ModelEvent::Hook(&event), 33);
     assert_eq!(change.entities.upsert["2"]["session"]["state"], "working");
     assert!(change.notification.is_none());
-    assert!(model.summary().attention_queue.is_empty());
+    assert!(summary(&model).attention_queue.is_empty());
 }
 
 #[test]
