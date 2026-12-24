@@ -1041,3 +1041,54 @@ fn a_folder_from_the_output_is_one_revision_with_topics_and_autosave() {
     let last = now();
     assert_eq!((last.0.as_str(), last.4.as_deref(), last.5), ("2", Some("/launch/private"), true));
 }
+
+#[test]
+fn a_deleted_space_takes_its_files_along_once_that_is_saved() {
+    use crate::modules::workspace_state::{task_list, team_store, usage};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(WORKSPACE_STORE_NAME);
+    let service = WorkspaceService::default();
+    *service.0.session.lock().unwrap() = Some(session(path.clone()));
+    let create = |name: &str| {
+        service
+            .with_session(|s| {
+                let command = WorkspaceCommand::CreateSpace {
+                    name: name.into(),
+                    root: Some("/repo".into()),
+                    env: WorkspaceEnv::Local,
+                };
+                s.model.apply(command, now()).unwrap();
+                s.generation += 1;
+                Ok(s.model.active_id().unwrap().to_string())
+            })
+            .unwrap()
+    };
+    let (gone, kept) = (create("Gone"), create("Kept"));
+    let files = |id: &str| {
+        [
+            team_store::path(&path, id, "/repo"),
+            team_store::tasks_path(&path, id, "/repo"),
+            task_list::tasklist_path(&path, id, "/repo"),
+            usage::ledger_path(&path, id, "/repo"),
+        ]
+        .map(Result::unwrap)
+    };
+    service.flush().unwrap();
+    for file in files(&gone).iter().chain(&files(&kept)) {
+        std::fs::write(file, "{}").unwrap();
+    }
+    service
+        .with_session(|s| {
+            let policy = ClosePolicy { confirm_running_terminal: false };
+            let target = CloseTarget::Space { space_id: gone.clone() };
+            let plan = s.model.close_plan(target, policy, |_| false).unwrap();
+            s.model.apply_close(plan, policy, |_| false).unwrap();
+            s.generation += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert!(files(&gone).iter().all(|file| file.exists()), "not before it is saved");
+    service.flush().unwrap();
+    assert!(files(&gone).iter().all(|file| !file.exists()));
+    assert!(files(&kept).iter().all(|file| file.exists()));
+}

@@ -436,7 +436,8 @@ export default function CoordinatorPage(props: {
           </Show>
         </div>
       </Show>
-      <Show when={!live()}>
+      {/* Until the host has answered, nobody was refused anything. */}
+      <Show when={!live() && !!session.catalog()}>
         <StartCoordinator
           agents={session.props.agents ?? []}
           canStart={canStart()}

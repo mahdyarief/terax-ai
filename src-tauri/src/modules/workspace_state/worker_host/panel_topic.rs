@@ -215,7 +215,12 @@ impl Workers {
                     self.panels.remove(&id);
                     self.coordinators.remove(&id);
                     self.exited.retain(|p| p.space != id);
-                    self.coordinator_ended(&id, clock());
+                    if space.is_some() {
+                        self.coordinator_ended(&id, clock());
+                    } else {
+                        self.tasks.forget(&id);
+                        self.tasklists.forget(&id);
+                    }
                 }
                 let value = self.panels.get(&id).and_then(Panel::value);
                 (topic(&id), value)
