@@ -165,6 +165,14 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         "lsp_detect" | "lsp_host_pid" | "lsp_resolve_root" => Some(CommandClass::Read),
         "lsp_spawn" | "lsp_send" | "lsp_kill" => Some(CommandClass::Control),
 
+        "agent_sessions_list" | "agent_sessions_search" => Some(CommandClass::Read),
+        "agent_session_continue" => Some(CommandClass::Control),
+
+        "github_repository" | "github_item" | "github_files" | "github_mine" | "github_search" => {
+            Some(CommandClass::Read)
+        }
+        "github_merge" => Some(CommandClass::Write),
+
         // Git & tasks
         "git_resolve_repo"
         | "git_panel_snapshot"
@@ -418,6 +426,23 @@ mod tests {
             Transport::PlainRemote
         ));
         assert_eq!(class("plugin:log|other"), Some(CommandClass::Native));
+    }
+
+    #[test]
+    fn rest_contract_uses_read_write_and_control_permissions() {
+        for command in [
+            "agent_sessions_list",
+            "agent_sessions_search",
+            "github_repository",
+            "github_item",
+            "github_files",
+            "github_mine",
+            "github_search",
+        ] {
+            assert_eq!(class(command), Some(CommandClass::Read), "{command}");
+        }
+        assert_eq!(class("agent_session_continue"), Some(CommandClass::Control));
+        assert_eq!(class("github_merge"), Some(CommandClass::Write));
     }
 
     fn extract_generate_handler_commands(lib_rs: &str) -> Vec<String> {

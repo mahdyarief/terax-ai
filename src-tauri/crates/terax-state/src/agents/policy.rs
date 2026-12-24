@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 const COOLDOWN_MS: u64 = 2_000;
 const MAX_RECENT: usize = 64;
 const MAX_HISTORY: usize = 50;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationKind {
     Attention,
@@ -17,7 +17,7 @@ pub enum NotificationKind {
     Ended,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentSource {
     Terminal,
@@ -52,7 +52,7 @@ impl Default for NotificationSettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationTarget {
     pub source: AgentSource,
@@ -98,7 +98,15 @@ impl NotificationIntent {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum NotificationGroup {
+    Needs,
+    #[default]
+    New,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentNotification {
     #[serde(flatten)]
@@ -106,6 +114,10 @@ pub struct AgentNotification {
     pub id: String,
     pub at: u64,
     pub read: bool,
+    #[serde(default)]
+    pub group: NotificationGroup,
+    #[serde(default)]
+    pub muted: bool,
     pub title: String,
     pub body: Option<String>,
 }
@@ -165,6 +177,8 @@ impl NotificationState {
             id: format!("n{}", self.sequence),
             at: now,
             read: false,
+            group: NotificationGroup::default(),
+            muted: false,
             title: intent.title,
             body: intent.body,
         };

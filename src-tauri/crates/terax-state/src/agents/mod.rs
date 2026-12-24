@@ -89,6 +89,7 @@ pub struct AgentsSummary<'a> {
     pub badge: usize,
     pub attention_queue: Vec<u32>,
     pub next_waiting: Option<u32>,
+    pub away_since: Option<u64>,
     pub history: &'a VecDeque<AgentNotification>,
 }
 
@@ -455,6 +456,7 @@ impl WindowAgents {
                     .count(),
             attention_queue: ranked.into_iter().map(|a| a.pty_id).collect(),
             next_waiting,
+            away_since: None,
             history,
         }
     }
