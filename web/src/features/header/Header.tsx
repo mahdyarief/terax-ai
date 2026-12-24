@@ -15,7 +15,7 @@ import {
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/core/platform";
 import { type Accessor, createSignal, type Element, onSettled } from "solid-js";
 
-export type WebDecision = { tabId: number; leafId: number; permission: PendingPermission };
+export type WebDecision = { tabId: number; leafId: number; agent?: string; permission: PendingPermission };
 
 type Props = {
   webDecisions?: readonly WebDecision[];

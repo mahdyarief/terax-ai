@@ -109,9 +109,11 @@ mod tests {
             .unwrap()
             .notification;
         bell.note_panes(&panes);
+        assert!(bell.mute_agent("claude", true));
         save(&path, &bell).unwrap();
         let mut after = load(&path, 101, &panes).unwrap();
         assert_eq!(after.history()[0], line);
+        assert!(after.muted_agents().contains("claude"));
         assert!(after.mark_read(|_| true));
         save(&path, &after).unwrap();
         assert!(load(&path, 102, &panes).unwrap().history()[0].read);

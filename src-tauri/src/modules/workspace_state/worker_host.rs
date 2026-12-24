@@ -283,6 +283,27 @@ impl Live {
         }
     }
 }
+/// Deletes what the data folder keeps for one Space: team, runs, tasks, usage.
+pub(super) fn remove_space_files(workspace: &std::path::Path, space: &str, root: &str) {
+    let _order = tasks::lock_flush();
+    for path in [
+        super::team_store::path(workspace, space, root),
+        super::team_store::tasks_path(workspace, space, root),
+        super::task_list::tasklist_path(workspace, space, root),
+        super::usage::ledger_path(workspace, space, root),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                log::warn!("could not remove a file of a deleted Space: {e}");
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Bounded recent coordinator starts; the oldest answer is dropped first.
 #[derive(Default)]
 pub(crate) struct Starts {
@@ -1855,7 +1876,17 @@ fn execute_inner(
                 .clone();
             let meta = &meta;
             let (session, permissions) = caller.context(app, meta)?;
-            check_enabled(meta, req.activation_epoch)?;
+            let on = check_enabled(meta, req.activation_epoch);
+            if matches!(req.action, Action::List) && on == Err("orchestration_disabled".into()) {
+                let manage = match caller {
+                    Caller::Desktop(_) => true,
+                    Caller::Browser(scope) => {
+                        browser_manage(&app.state::<WebRemoteState>().devices(), scope, &req.space_id)
+                    }
+                };
+                return Ok(coordinator::list_off(&agent_settings(app), manage, permissions));
+            }
+            on?;
             let cli = app
                 .try_state::<crate::modules::control::ControlState>()
                 .and_then(|state| state.cli_path());
@@ -7070,7 +7101,7 @@ pub(super) mod tests {
         restarted.ensure_tasklist(&space, path);
         restarted.follow_proposals(&space, now);
         assert_eq!(shown(&restarted, ids[0]), expired);
-        assert_eq!(shown(&restarted, ids[1]), question);
+        assert_eq!(shown(&restarted, ids[1]), (Status::Waiting, "Asks".to_owned(), SetBy::Terax));
         assert_eq!(shown(&restarted, ids[2]), person);
 
         // The same host: one declined, the others run out.

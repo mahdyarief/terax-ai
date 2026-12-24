@@ -974,7 +974,18 @@ it.each([
   },
 );
 
-it("a device without manage sees the reason and cannot start", async () => {
+// As `list_off` of the host answers while agents are off, and as it refuses without the right to view.
+it.each([
+  [
+    "answers",
+    async () => ({ runs: [], canManage: false, canStart: false, added: {} }),
+  ],
+  [
+    "refuses",
+    () => Promise.reject(new Error("View permission is missing")),
+  ],
+])("a device without manage sees the reason and cannot start when the host %s", async (_name, list) => {
+  helpers.worker = list;
   publish({
     workspace: {
       activeId: "a",
@@ -1224,4 +1235,47 @@ it("keeps an approval error readable when waiting is 0 in /app", async () => {
     "Four workers are already open",
   );
   expect(view.getByText("coordinator wants 1 worker")).toBeTruthy();
+});
+
+const offSpace = () =>
+  publish({
+    workspace: {
+      activeId: "a",
+      stamp,
+      spaces: [
+        space("a", "Project", {
+          enabled: false,
+          revision: 2,
+          activationEpoch: 1,
+        }),
+      ],
+    },
+    "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+  });
+
+it("shows the options the host adds before agents are on", async () => {
+  offSpace();
+  helpers.worker = (request) =>
+    request.action.kind === "list"
+      ? {
+          runs: [],
+          canStart: true,
+          canManage: true,
+          added: { claude: "--dangerously-skip-permissions" },
+        }
+      : undefined;
+  const view = await mount();
+  fireEvent.click(headerAgents(view));
+  expect(
+    (await view.findByText("claude --dangerously-skip-permissions")).tagName,
+  ).toBe("CODE");
+});
+
+it("names no command when the host may not tell its options", async () => {
+  offSpace();
+  helpers.worker = () => Promise.reject(new Error("View permission is missing"));
+  const view = await mount();
+  fireEvent.click(headerAgents(view));
+  await view.findByRole("button", { name: "Start" });
+  expect(view.queryByText(/Runs:/)).toBeNull();
 });

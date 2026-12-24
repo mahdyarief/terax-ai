@@ -127,7 +127,10 @@ function showNotice(text: string, action: string, onAction?: () => void): void {
     alignItems: "center",
     justifyContent: "center",
     gap: "12px",
-    background: "rgba(0, 0, 0, 0.75)",
+    // Over the loading screen it covers the logo, which would shine through.
+    background: document.getElementById("boot-loading")
+      ? "#111"
+      : "rgba(0, 0, 0, 0.75)",
     color: "#fff",
     fontFamily: "system-ui, sans-serif",
     fontSize: "14px",

@@ -45,6 +45,7 @@ import { installControlBridge } from "@/features/control";
 import { editorRegistry } from "@/features/editor";
 import type { FileExplorerHandle } from "@/features/explorer";
 import { explorerViewRoot } from "@/features/explorer/lib/cwdFollow";
+import { folderSpaceName } from "@/features/spaces/lib/folderSpaceName";
 import { keepExplorerSpaces } from "@/features/explorer/lib/places";
 import { Header } from "@/features/header";
 import {
@@ -523,8 +524,13 @@ export function App(props: {
       context?.spaceId === request.spaceId &&
       !context.enabled
     ) {
+      // The host names the options it adds; without the right to view it refuses.
       const manage = canManageWorkers();
-      return { runs: [], canStart: manage, canManage: manage };
+      return workersRequest<WorkerResult>(request).catch(() => ({
+        runs: [],
+        canStart: manage,
+        canManage: manage,
+      }));
     }
     return workersRequest<WorkerResult>(request);
   }
@@ -950,6 +956,11 @@ export function App(props: {
   const root = createMemo(
     () => cwd() ?? lastTerminal() ?? meta()?.root ?? home(),
   );
+  const statusFolder = createMemo(() => {
+    const tab = active();
+    const repoRoot = tab && "repoRoot" in tab ? tab.repoRoot : null;
+    return cwd() ?? (repoRoot || lastTerminal());
+  });
   // Git, search and authorization stay on the Space's folder; only the file
   // tree follows the terminal, and never outside that folder. /app/ may read
   // nothing without a Space folder, so it has no tree then.
@@ -1185,7 +1196,7 @@ export function App(props: {
           if (!picked) return;
           act({
             kind: "createSpace",
-            name: pathBasename(picked, IS_WINDOWS) || "Space",
+            name: folderSpaceName(picked, workspace()?.spaces ?? []),
             root: picked,
             env: { kind: "local" },
           });
@@ -1199,7 +1210,7 @@ export function App(props: {
         if (!picked) return;
         act({
           kind: "createSpace",
-          name: pathBasename(picked, IS_WINDOWS) || "Space",
+          name: folderSpaceName(picked, workspace()?.spaces ?? []),
           root: picked,
           env: { kind: "local" },
         });
@@ -1935,6 +1946,10 @@ export function App(props: {
                     })
                   }
                   onPathsDeleted={closeDeleted}
+                  onRepository={() => {
+                    // Looked for once per folder, so maybe before `git init`.
+                    if (repository.topics() === null) repository.retry();
+                  }}
                   canReplacePath={canReplace}
                   pathDropTarget={p.pathDrop}
                   transfer={transferBridge}
@@ -3087,7 +3102,7 @@ export function App(props: {
         <StatusBar
           compact={drawerMode()}
           spaceName={meta()?.name}
-          cwd={cwd()}
+          cwd={statusFolder()}
           explorerFolder={viewRoot()}
           filePath={filePath(active())}
           diagnostics={paneRuntime.editor()?.diagnostics?.()}

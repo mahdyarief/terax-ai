@@ -1,10 +1,10 @@
 import { commands } from "@/core/commands";
 import { AgentMark } from "@/features/header/AgentMark";
 import { Icon } from "@/ui/Icon";
+import { Switch } from "@/ui/switch";
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
-  CheckmarkCircle02Icon,
   Loading03Icon,
   Notification03Icon,
 } from "@hugeicons/core-free-icons";
@@ -23,11 +23,19 @@ const agents = [
   "kilo",
 ] as const;
 
-export function AgentAlerts() {
+export function AgentAlerts(props: {
+  /** Unknown until the host has sent the bell. */
+  muted?: readonly string[];
+  pending: boolean;
+  onMute: (agent: string, muted: boolean) => void;
+}) {
   const [open, setOpen] = createSignal(false);
   const [enabled, setEnabled] = createSignal<ReadonlySet<string>>(new Set());
   const [installing, setInstalling] = createSignal<string>();
   const [error, setError] = createSignal("");
+
+  const isMuted = (agent: string) => !!props.muted?.includes(agent);
+  const on = () => [...enabled()].filter((agent) => !isMuted(agent)).length;
 
   const markEnabled = (agent: string) =>
     setEnabled((current) => new Set([...current, agent]));
@@ -70,9 +78,9 @@ export function AgentAlerts() {
         <Icon icon={Notification03Icon} size={11} strokeWidth={2} />
         Agent alerts
         <span class="ml-auto flex items-center gap-1.5 normal-case tracking-normal">
-          <Show when={enabled().size}>
+          <Show when={on()}>
             <span class="text-[10px] text-muted-foreground/60">
-              {enabled().size} on
+              {on()} on
             </span>
           </Show>
           <Icon
@@ -85,7 +93,7 @@ export function AgentAlerts() {
       <Show when={open()}>
         <For each={agents}>
           {(agent) => (
-            <div class="flex items-center gap-2 px-2 py-1">
+            <div class="flex min-h-7 items-center gap-2 px-2 py-1 pointer-coarse:min-h-10">
               <AgentMark agent={agent} size={14} />
               <span class="flex-1 truncate text-[12px] text-muted-foreground">
                 {displayAgent(agent)}
@@ -112,13 +120,15 @@ export function AgentAlerts() {
                   </button>
                 }
               >
-                <span class="flex items-center gap-1 text-[11px] font-medium text-primary">
-                  <Icon
-                    icon={CheckmarkCircle02Icon}
-                    size={13}
-                    strokeWidth={1.75}
-                  />{" "}
-                  enabled
+                <span class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  {isMuted(agent) ? "Muted" : "On"}
+                  <Switch
+                    size="sm"
+                    aria-label={`${displayAgent(agent)} alerts`}
+                    checked={!isMuted(agent)}
+                    disabled={!props.muted || props.pending}
+                    onCheckedChange={(checked) => props.onMute(agent, !checked)}
+                  />
                 </span>
               </Show>
             </div>

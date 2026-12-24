@@ -8,6 +8,7 @@ import {
 import { createSignal, flush, onCleanup, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { choose } from "@/ui/tests/choose";
+import { shortCommand } from "../StartCoordinator";
 import WorkerPanel, {
   type WorkerPanelProps,
   type WorkerRequest,
@@ -638,4 +639,14 @@ it("continues without sending the host's display fields", async () => {
         Object.keys(member).filter((key) => !HOST_KEYS.includes(key)),
       ).toEqual([]);
   }
+});
+
+it.each([
+  ["codex --search --full", "codex --search --full"],
+  ["/home/me/.local/bin/claude --add-dir /srv/x", "…/claude --add-dir /srv/x"],
+  [String.raw`C:\bin\claude.exe --yolo`, "…/claude.exe --yolo"],
+  ["MODE=/a/b claude --yolo", "MODE=/a/b claude --yolo"],
+  ["npx @scope/agent --yolo", "npx @scope/agent --yolo"],
+])("shortens only the program's folder in %s", (command, shown) => {
+  expect(shortCommand(command)).toBe(shown);
 });

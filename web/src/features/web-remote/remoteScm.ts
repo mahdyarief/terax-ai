@@ -1,14 +1,13 @@
 import {
   createEffect,
   createMemo,
-  createRoot,
   createSignal,
   onCleanup,
   type Accessor,
 } from "solid-js";
 import type { ScmSummary_Serialize } from "@/core/commands";
+import { keyedTopic } from "@/core/keyedTopic";
 import { useStateStreamToken, useTopic } from "@/core/state";
-import type { StateValue } from "@/core/stream";
 
 import { errorMessage } from "@/core/errorMessage";
 import { scmOpenScoped, type ScmOpenScoped } from "@/web/remoteApi";
@@ -34,32 +33,6 @@ export function refreshRemoteScm() {
 }
 
 /**
- * Topic names only exist after the async open, and useTopic must run at setup,
- * so each topic gets its own re-rooted scope.
- */
-export function useDynamicTopic(
-  topic: Accessor<string | null>,
-): Accessor<StateValue | undefined> {
-  const [value, setValue] = createSignal<StateValue | undefined>();
-  let dispose: (() => void) | undefined;
-  createEffect(topic, (name) => {
-    dispose?.();
-    dispose = undefined;
-    setValue(undefined);
-    if (!name) return;
-    dispose = createRoot((d) => {
-      const store = useTopic(name);
-      createEffect(() => store.value, (next) => {
-        setValue(next);
-      });
-      return d;
-    });
-  });
-  onCleanup(() => dispose?.());
-  return value;
-}
-
-/**
  * Opens the active space's repository once (§7.3) and mirrors its summary to
  * the module signal the status bar reads.
  */
@@ -77,9 +50,6 @@ export function useRemoteScm(spaceId: Accessor<string | undefined>) {
       return;
     }
     let stale = false;
-    onCleanup(() => {
-      stale = true;
-    });
     setRemoteScmOpen({ state: "loading" });
     void scmOpenScoped(token()!, spaceId()!).then(
       (result: ScmOpenScoped) => {
@@ -96,13 +66,16 @@ export function useRemoteScm(spaceId: Accessor<string | undefined>) {
         if (!stale) setRemoteScmOpen({ state: "error", message: errorMessage(error) });
       },
     );
+    return () => {
+      stale = true;
+    };
   });
   const summaryTopic = createMemo(() => {
     const state = remoteScmOpen();
     return state.state === "open" ? state.summaryTopic : null;
   });
-  const summaryValue = useDynamicTopic(summaryTopic);
-  createEffect(summaryValue, (value) => {
+  const summaryStore = keyedTopic(summaryTopic, useTopic);
+  createEffect(() => summaryStore()?.value, (value) => {
     setRemoteScmSummary((value as ScmSummary_Serialize | undefined) ?? null);
   });
   onCleanup(() => {

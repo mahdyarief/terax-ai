@@ -46,6 +46,7 @@ import { toast } from "@/ui/toast";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { SpaceSwitcherProps } from "./SpaceSwitcher";
 import { filterSpaces } from "./spaceSearch";
+import { folderSpaceName } from "./lib/folderSpaceName";
 import {
   relayDeviceId,
   isRemoteWindowLabel,
@@ -156,12 +157,10 @@ export default function SpaceList(props: {
     state.onOpenChange(false);
   }
 
-  function addSpace(root: string) {
+  function addSpace(root: string, name = folderSpaceName(root, state.spaces)) {
     const action = workspaceAction({
       kind: "createSpace",
-      name: remote
-        ? `Space ${state.spaces.length + 1}`
-        : pathBasename(root, IS_WINDOWS) || `Space ${state.spaces.length + 1}`,
+      name,
       root,
       env: { kind: "local" },
     }) as Promise<unknown>;
@@ -188,7 +187,7 @@ export default function SpaceList(props: {
         toast.error("Could not create space");
         return;
       }
-      addSpace(root);
+      addSpace(root, `Space ${state.spaces.length + 1}`);
       return;
     }
     void workspaceAction({

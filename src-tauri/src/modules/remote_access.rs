@@ -472,7 +472,8 @@ impl SolidAccess {
             }
             "cli-decisions" => super::workspace_state::cli_decision::pending(
                 &self.app, scope, &self.relay_label_of(scope)?,
-            ),
+            )
+            .map(|rows| self.app.state::<super::agent_state::AgentService>().name_deciders(rows)),
             super::control::page::TOPIC => {
                 let client = super::control::page::client(scope, self.relay_label_of(scope)?);
                 Ok(self.app.state::<super::control::ControlState>().page_requests(&client))

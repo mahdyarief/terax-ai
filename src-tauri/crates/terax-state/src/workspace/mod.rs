@@ -377,7 +377,7 @@ pub struct Workspace {
     // A drop onto a space keeps the tab's position in the combined strip.
     tab_order: Vec<TabId>,
     next_id: u32,
-    next_space_id: u32,
+    next_space_id: u64,
     next_pane_id: u64,
 }
 
@@ -862,10 +862,13 @@ impl Workspace {
             validate_name(root)?;
         }
         let id = loop {
+            // Counts from the clock: an id of a deleted Space never comes back,
+            // also after a restart, so data still kept under it stays unread.
             self.next_space_id = self
                 .next_space_id
                 .checked_add(1)
-                .ok_or(WorkspaceError::IdExhausted)?;
+                .ok_or(WorkspaceError::IdExhausted)?
+                .max(now as u64);
             let id = format!("sp-{}", self.next_space_id);
             if self.space_index(&id).is_err() {
                 break id;

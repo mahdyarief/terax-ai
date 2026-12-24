@@ -145,7 +145,7 @@ beforeEach(() => {
   keepExplorerSpaces(new Set(["space", "other"]));
   setSession("session");
   setOthers({});
-  setMeta({ root, expanded: [], preferences });
+  setMeta({ root, expanded: [], preferences, repository: false });
   setNodes({
     [root]: { ...empty, children: [folder, file] },
     [folder]: node("src", "dir"),
@@ -229,7 +229,7 @@ it("expands from the topic, reveals a descendant, and uses typed create and rena
   view.handle()?.reveal(nested);
   flush();
   expect(ipc.explorerSetExpanded).toHaveBeenCalledWith("root-id", folder, true);
-  setMeta({ root, expanded: [folder], preferences });
+  setMeta({ root, expanded: [folder], preferences, repository: false });
   setNodes({
     ...nodes(),
     [folder]: node("src", "dir", { children: [nested] }),
@@ -1123,7 +1123,7 @@ it("shows the last tree of a folder at once and hands over without a jump", asyn
 
 it("waits for the files of open folders before the live tree takes over", async () => {
   const nested = `${folder}/readme.md`;
-  setMeta({ root, expanded: [folder], preferences });
+  setMeta({ root, expanded: [folder], preferences, repository: false });
   setNodes({
     ...nodes(),
     [folder]: node("src", "dir", { children: [nested] }),
@@ -1224,4 +1224,17 @@ it("says Loading only after half a second", async () => {
   vi.advanceTimersByTime(1);
   flush();
   expect(view.getByText("Loading…")).toBeTruthy();
+});
+
+it("tells that the shown folder has become a repository, once", async () => {
+  const onRepository = vi.fn();
+  const view = mount({ onRepository });
+  await view.findByRole("treeitem", { name: "src" });
+  expect(onRepository).not.toHaveBeenCalled();
+  setMeta({ root, expanded: [], preferences, repository: true });
+  flush();
+  expect(onRepository).toHaveBeenCalledTimes(1);
+  setMeta({ root, expanded: [folder], preferences, repository: true });
+  flush();
+  expect(onRepository).toHaveBeenCalledTimes(1);
 });
