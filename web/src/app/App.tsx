@@ -482,7 +482,11 @@ export function App(props: {
       key: JSON.stringify([bootId, current.id, activationEpoch]),
     };
   };
-  const panelContext = createMemo(() => spaceContext(meta()));
+  // Equal for the same Space sent again: a new value would rebuild the panel,
+  // whose subscription makes the host send everything once more, without end.
+  const panelContext = createMemo(() => spaceContext(meta()), {
+    equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+  });
   const canManageWorkers = () =>
     native ||
     (meta() as { orchestrationManage?: boolean } | undefined)
