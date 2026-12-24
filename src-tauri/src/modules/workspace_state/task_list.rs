@@ -689,11 +689,28 @@ pub fn coordinator_ended(list: &mut TaskList, live_runs: &[String], now: u64) ->
 }
 
 /// After a restart no worker without a live run is attached, so
-/// In progress becomes Waiting.
-pub fn after_restart(list: &mut TaskList, live_runs: &[String], now: u64) -> usize {
+/// In progress becomes Waiting. Without a bound coordinator nobody waits for
+/// the answer to its Needs you either: that waits too, with its note, so the
+/// question stays readable. A lost proposal is left to `follow_proposals`.
+pub fn after_restart(
+    list: &mut TaskList,
+    live_runs: &[String],
+    coordinator_live: bool,
+    now: u64,
+) -> usize {
     let mut changed = 0;
     for task in &mut list.tasks {
-        if task.status == Status::InProgress
+        if task.status == Status::NeedsYou
+            && task.set_by == SetBy::Agent
+            && !task.proposed
+            && !coordinator_live
+        {
+            task.status = Status::Waiting;
+            task.set_by = SetBy::Terax;
+            task.revision = task.revision.saturating_add(1);
+            task.updated_at = now;
+            changed += 1;
+        } else if task.status == Status::InProgress
             && !task.runs.iter().any(|run| live_runs.contains(run))
         {
             task.status = Status::Waiting;
@@ -1271,11 +1288,11 @@ mod tests {
             20,
         )
         .unwrap();
-        assert_eq!(after_restart(&mut list, &[], 30), 1);
+        assert_eq!(after_restart(&mut list, &[], false, 30), 1);
         let task = list.task(task.id).cloned().unwrap();
         assert_eq!(task.status, Status::Waiting);
         assert_eq!(task.note, "Terax restarted, result unknown");
-        assert_eq!(after_restart(&mut list, &[], 31), 0);
+        assert_eq!(after_restart(&mut list, &[], false, 31), 0);
         for (reason, expected) in [
             (Reason::Approval, "approval"),
             (Reason::Question, "question"),
@@ -2004,11 +2021,50 @@ mod tests {
         worker_event(&mut list, live.id, WorkerEvent::Started { run: "run-live".into() }, true, 11).unwrap();
         let old = create(&mut list, "Old work", "", 10).unwrap();
         worker_event(&mut list, old.id, WorkerEvent::Started { run: "run-old".into() }, true, 12).unwrap();
-        assert_eq!(after_restart(&mut list, &["run-live".to_owned()], 20), 1);
+        assert_eq!(after_restart(&mut list, &["run-live".to_owned()], false, 20), 1);
         assert_eq!(list.task(live.id).unwrap().status, Status::InProgress);
         let old = list.task(old.id).unwrap();
         assert_eq!(old.status, Status::Waiting);
         assert_eq!(old.note, "Terax restarted, result unknown");
+    }
+
+    /// A file from before `proposed`, or a spawn that did not name its task.
+    #[test]
+    fn a_coordinators_needs_you_waits_after_a_restart_and_can_still_be_moved() {
+        let ask = |list: &mut TaskList, person: bool| {
+            let task = create(list, "Assign another opencode worker", "", 10).unwrap();
+            let change = Change {
+                status: Some(Status::NeedsYou),
+                note: Some("spawn 1 (pending_review)".into()),
+                ..Default::default()
+            };
+            if person {
+                person_update(list, task.id, task.revision, change, 11).unwrap();
+            } else {
+                agent_update(list, task.id, task.revision, change, WorkerView::default(), 11).unwrap();
+            }
+            task.id
+        };
+        let mut list = TaskList::new();
+        let (agent, person) = (ask(&mut list, false), ask(&mut list, true));
+        assert_eq!(after_restart(&mut list, &[], true, 20), 0, "its coordinator is bound");
+        assert_eq!(after_restart(&mut list, &[], false, 20), 1);
+        let task = list.task(agent).cloned().unwrap();
+        assert_eq!((task.status, task.note.as_str()), (Status::Waiting, "spawn 1 (pending_review)"));
+        assert_eq!(list.task(person).unwrap().status, Status::NeedsYou);
+
+        // A resumed coordinator and the person can both move it on.
+        let to = |status| Change { status: Some(status), ..Default::default() };
+        let mut resumed = list.clone();
+        for status in [Status::InProgress, Status::Done] {
+            let revision = resumed.task(agent).unwrap().revision;
+            let moved = agent_update(&mut resumed, agent, revision, to(status), WorkerView::default(), 30).unwrap();
+            assert_eq!(moved.task.status, status);
+        }
+        let closed = person_update(&mut list, agent, task.revision, to(Status::Canceled), 30).unwrap();
+        assert_eq!(closed.task.status, Status::Canceled);
+        assert_eq!(clear_closed(&mut list), 1);
+        assert!(list.task(agent).is_none());
     }
 
     #[test]

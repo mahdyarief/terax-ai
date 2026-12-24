@@ -7091,7 +7091,7 @@ pub(super) mod tests {
         restarted.ensure_tasklist(&space, path);
         restarted.follow_proposals(&space, now);
         assert_eq!(shown(&restarted, ids[0]), expired);
-        assert_eq!(shown(&restarted, ids[1]), question);
+        assert_eq!(shown(&restarted, ids[1]), (Status::Waiting, "Asks".to_owned(), SetBy::Terax));
         assert_eq!(shown(&restarted, ids[2]), person);
 
         // The same host: one declined, the others run out.
