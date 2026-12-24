@@ -32,19 +32,20 @@ export function NotificationBell(props: {
 }) {
   const muted = (agent?: string) =>
     !!agent && !!props.summary?.mutedAgents.includes(agent);
-  // Only the bell can answer a pending permission, so a muted agent keeps that row.
+  // Muting leaves out what is done or needs input, never a permission request.
   const active = createMemo(
     () =>
       props.entities?.filter(
         ({ session }) =>
           session &&
           session.state !== "exited" &&
-          (!muted(session.agent) || session.pendingPermissions.length > 0),
+          (!muted(session.agent) ||
+            session.state === "needs-approval" ||
+            session.pendingPermissions.length > 0),
       ) ?? [],
   );
   const badge = () =>
-    (props.summary?.badge ?? 0) +
-    (props.webDecisions?.filter(({ agent }) => !muted(agent)).length ?? 0);
+    (props.summary?.badge ?? 0) + (props.webDecisions?.length ?? 0);
   const [returnedAt, setReturnedAt] = createSignal(0);
   const [undoToken, setUndoToken] = createSignal<string>();
   const [pending, setPending] = createSignal(false);

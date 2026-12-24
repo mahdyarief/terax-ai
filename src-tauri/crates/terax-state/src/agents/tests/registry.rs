@@ -411,3 +411,27 @@ fn a_muted_agent_keeps_its_state_and_leaves_the_badge() {
     assert_eq!(muted.next_waiting, Some(1));
     assert!(muted.muted_agents.contains("codex"));
 }
+
+#[test]
+fn a_permission_request_of_a_muted_agent_counts_and_sounds_and_the_rest_does_not() {
+    let mut model = WindowAgents::default();
+    start(&mut model, 2);
+    let mut bell = NotificationState::default();
+    bell.mute_agent("claude", true);
+    let mut send = |kind, at| {
+        let event = AgentEvent {
+            pane_id: 12,
+            pty_id: 2,
+            agent: AgentName::Claude,
+            facts: HookFacts::new(kind),
+            at,
+        };
+        let intent = model.apply(2, ModelEvent::Hook(&event), at).notification.unwrap();
+        let effect = bell.route(intent, Default::default(), Default::default(), at);
+        let badge = model.summary(&bell, None, |_| true).badge;
+        (effect.is_some_and(|effect| effect.sound), badge, bell.history().len())
+    };
+    assert_eq!(send(HookKind::Notification, 100), (false, 0, 0));
+    assert_eq!(send(HookKind::PermissionRequest, 5_000), (true, 1, 0));
+    assert_eq!(send(HookKind::Stop, 9_000), (false, 0, 0));
+}

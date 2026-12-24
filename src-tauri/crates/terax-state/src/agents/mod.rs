@@ -296,13 +296,10 @@ impl WindowAgents {
         }
         let leaf_id = terminal.leaf_id;
         if let (Some(kind), Some(leaf), Some(agent)) = (notification, leaf_id, terminal.live()) {
-            update.notification = Some(NotificationIntent::terminal(
-                &agent.agent,
-                kind,
-                terminal.tab_id,
-                leaf,
-                None,
-            ));
+            update.notification = Some(NotificationIntent {
+                permission: agent.state == AgentState::NeedsApproval,
+                ..NotificationIntent::terminal(&agent.agent, kind, terminal.tab_id, leaf, None)
+            });
         }
         if let (true, Some(leaf)) = (ended, leaf_id) {
             update.notification = Some(NotificationIntent::terminal(
@@ -461,7 +458,8 @@ impl WindowAgents {
                     let Some(terminal) = self.terminals.get(&agent.pty_id) else {
                         return false;
                     };
-                    !notifications.muted_agents().contains(&agent.agent)
+                    (agent.state == AgentState::NeedsApproval
+                        || !notifications.muted_agents().contains(&agent.agent))
                         && !terminal
                             .leaf_id
                             .is_some_and(|leaf| notifications.is_muted(terminal.tab_id, leaf))
