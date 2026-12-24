@@ -2627,6 +2627,7 @@ fn execute_inner(
                                 &s.model,
                                 &req.space_id,
                                 &member.tab_name,
+                                Some(&member.provider),
                             )?,
                         };
                         if staged.root.canonicalize().ok().as_ref() != Some(&staged.root)
@@ -3541,7 +3542,7 @@ pub(super) mod tests {
         let mut ids = Vec::new();
         for (pty, member) in (10..).zip(&batch.members) {
             let staged =
-                super::super::worker_tabs::stage(&model, &space, &member.tab_name).unwrap();
+                super::super::worker_tabs::stage(&model, &space, &member.tab_name, Some("codex")).unwrap();
             workers
                 .registry
                 .begin_member(&host_view(&scope), &batch.batch_id, &member.member_id, |_| true)
@@ -3802,7 +3803,7 @@ pub(super) mod tests {
                 Err(RegistryError::InvalidParams)
             );
         }
-        assert!(super::super::worker_tabs::stage(&model, &scope.space_id, "").is_err());
+        assert!(super::super::worker_tabs::stage(&model, &scope.space_id, "", None).is_err());
 
         let root = model.spaces()[0].meta.root.clone();
         let create = WorkspaceCommand::CreateSpace {
@@ -3817,7 +3818,7 @@ pub(super) mod tests {
         let batch = reserve(&mut workers, &other_scope, "req", &["alpha"]).unwrap();
         let run_id = batch.members[0].run_id.clone();
         assert_ne!(run_id, a);
-        let staged = super::super::worker_tabs::stage(&model, &other, "alpha").unwrap();
+        let staged = super::super::worker_tabs::stage(&model, &other, "alpha", Some("codex")).unwrap();
         let run = Live { tab: staged.tab, pane: staged.leaf, pty: 12, ..live(&other) };
         workers.live.insert(run_id.clone(), run);
         follow(&mut workers, &staged.model);

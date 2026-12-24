@@ -55,13 +55,18 @@ impl StagedTab {
     }
 }
 
+/// The tab of a new worker, in the main tab of `agent`, its provider id. With
+/// `None`, for the coordinator, it is a main tab of its own.
 pub(super) fn stage(
     original: &Workspace,
     space_id: &str,
     title: &str,
+    agent: Option<&str>,
 ) -> Result<StagedTab, String> {
     let cwd = worker_root(original, space_id)?;
-    stage_local(original, space_id, title, cwd, false)
+    let mut staged = stage_local(original, space_id, title, cwd, false)?;
+    staged.model.place_agent_tab(staged.tab, agent).map_err(|e| format!("{e:?}"))?;
+    Ok(staged)
 }
 
 pub(super) struct ContinueDeps<'a> {
@@ -263,8 +268,8 @@ mod tests {
     fn background_workers_are_distinct_even_with_equal_titles() {
         let (model, space, root) = local_workspace();
         let active = model.spaces()[0].active_tab_id;
-        let first = stage(&model, &space, "research").unwrap();
-        let second = stage(&first.model, &space, "research").unwrap();
+        let first = stage(&model, &space, "research", Some("codex")).unwrap();
+        let second = stage(&first.model, &space, "research", Some("codex")).unwrap();
         assert_eq!(model.spaces()[0].tabs.len(), 1);
         assert_eq!(second.model.spaces()[0].tabs.len(), 3);
         assert_eq!(second.model.spaces()[0].active_tab_id, active);
@@ -274,14 +279,100 @@ mod tests {
         assert_ne!(first.leaf, second.leaf);
         assert!(terminal_leaf(&second.model, first.tab, first.leaf).is_some());
         assert!(terminal_leaf(&second.model, first.tab, second.leaf).is_none());
-        assert!(stage(&model, "missing", "test").is_err());
-        assert!(stage(&model, &space, "\n").is_err());
+        assert!(stage(&model, "missing", "test", None).is_err());
+        assert!(stage(&model, &space, "\n", None).is_err());
+    }
+
+    /// The titles of every main tab, in the order of the strip.
+    fn strip(model: &Workspace) -> Vec<Vec<String>> {
+        let space = &model.spaces()[0];
+        let mut mains: Vec<Vec<TabId>> = Vec::new();
+        for tab in &space.tabs {
+            let members = space.main_tab_members(tab.id);
+            if !mains.contains(&members) {
+                mains.push(members);
+            }
+        }
+        let title = |id| space.tabs.iter().find(|tab| tab.id == id).unwrap().title.clone();
+        mains.into_iter().map(|ids| ids.into_iter().map(title).collect()).collect()
+    }
+
+    fn reload(model: &Workspace) -> Workspace {
+        persistence::load_workspace(&persistence::save_workspace(model).unwrap()).unwrap()
+    }
+
+    fn close(model: &mut Workspace, tab_id: TabId) {
+        let policy = ClosePolicy { confirm_running_terminal: false };
+        let plan = model.close_plan(CloseTarget::Tab { tab_id }, policy, |_| false).unwrap();
+        model.apply_close(plan, policy, |_| false).unwrap();
+    }
+
+    #[test]
+    fn workers_of_one_provider_share_a_main_tab_and_the_coordinator_has_its_own() {
+        let (mut model, space, _) = local_workspace();
+        let person = model.spaces()[0].active_tab_id;
+        let own = "person".to_owned();
+        let rename = WorkspaceCommand::RenameTab { tab_id: person.unwrap(), title: own.clone() };
+        model.apply(rename, 2.).unwrap();
+        let start = |model: &mut Workspace, title: &str, agent: Option<&str>| {
+            let staged = stage(model, &space, title, agent).unwrap();
+            *model = staged.model;
+            staged.tab
+        };
+        start(&mut model, "coordinator", None);
+        start(&mut model, "one", Some("opencode"));
+        // A start that fails after its tab was prepared leaves nothing.
+        let before = view_bytes(&model);
+        drop(stage(&model, &space, "failed", Some("codex")).unwrap());
+        assert_eq!(view_bytes(&model), before);
+        let codex = start(&mut model, "review", Some("codex"));
+        start(&mut model, "two", Some("opencode"));
+        // An owner's command that runs opencode has an id, and a main tab, of its own.
+        start(&mut model, "mine", Some("custom-1"));
+        let shown = |rows: &[&[&str]]| -> Vec<Vec<String>> {
+            let rows = rows.iter().map(|row| row.iter().map(|t| t.to_string()).collect());
+            std::iter::once(vec![own.clone()]).chain(rows).collect()
+        };
+        let all = shown(&[&["coordinator"], &["one", "two"], &["review"], &["mine"]]);
+        assert_eq!(strip(&model), all);
+        assert_eq!(model.spaces()[0].active_tab_id, person, "nothing comes to the front");
+
+        // The runs are gone after a restart, the main tabs of the agents are not.
+        let mut again = reload(&model);
+        assert_eq!(strip(&again), all);
+        start(&mut again, "three", Some("opencode"));
+        assert_eq!(strip(&again)[2], ["one", "two", "three"]);
+
+        // It goes with its last tab, and the next worker makes a new one at the end.
+        close(&mut model, codex);
+        assert_eq!(strip(&model), shown(&[&["coordinator"], &["one", "two"], &["mine"]]));
+        start(&mut model, "next", Some("codex"));
+        let after = shown(&[&["coordinator"], &["one", "two"], &["mine"], &["next"]]);
+        assert_eq!(strip(&model), after);
+        assert_eq!(strip(&reload(&model)), after);
+    }
+
+    #[test]
+    fn a_start_joins_neither_the_main_tab_in_use_nor_a_page_s() {
+        let (mut model, space, _) = local_workspace();
+        let person = model.spaces()[0].tabs[0].id;
+        let first = stage(&model, &space, "one", Some("codex")).unwrap();
+        model = first.model;
+        // The person looks at the codex tab; the coordinator still stands alone.
+        model.apply(WorkspaceCommand::FocusTab { tab_id: first.tab }, 2.).unwrap();
+        model = stage(&model, &space, "coordinator", None).unwrap().model;
+        model.spaces_mut()[0].use_card_of(person);
+        model = stage(&model, &space, "two", Some("codex")).unwrap().model;
+        let strip = strip(&model);
+        assert_eq!(strip.len(), 3);
+        assert_eq!(strip[1..], [vec!["one".to_owned(), "two".into()], vec!["coordinator".into()]]);
+        assert_eq!(model.spaces()[0].active_tab_id, Some(first.tab));
     }
 
     #[test]
     fn the_next_task_gets_a_new_pane_in_the_same_tab() {
         let (model, space, root) = local_workspace();
-        let mut first = stage(&model, &space, "worker").unwrap();
+        let mut first = stage(&model, &space, "worker", Some("codex")).unwrap();
         bind(&mut first, &space, 42).unwrap();
         let mut next = again(&first.model, &space, first.tab, first.leaf).unwrap();
         assert_eq!((next.tab, next.leaf, &next.root), (first.tab, first.leaf, &root));
@@ -292,6 +383,7 @@ mod tests {
             m.spaces()[0].tabs.iter().map(|t| (t.id, t.title.clone())).collect::<Vec<_>>()
         };
         assert_eq!(tabs(&next.model), tabs(&first.model), "no tab comes or goes");
+        assert_eq!(strip(&next.model), strip(&first.model), "in the same main tab");
         assert!(terminal_leaf(&next.model, first.tab, first.leaf).is_none());
         let (terminal, _) = terminal_leaf(&next.model, next.tab, next.leaf).unwrap();
         assert_eq!(terminal.active_leaf_id, next.leaf);
@@ -302,7 +394,7 @@ mod tests {
     #[test]
     fn bind_projects_local_target_and_rebinds_idempotently() {
         let (model, space, _) = local_workspace();
-        let mut staged = stage(&model, &space, "worker").unwrap();
+        let mut staged = stage(&model, &space, "worker", Some("codex")).unwrap();
         let target = bind(&mut staged, &space, 42).unwrap();
         assert_eq!(bind(&mut staged, &space, 42).unwrap(), target);
         assert!(bind(&mut staged, &space, 43).is_err());
@@ -339,7 +431,7 @@ mod tests {
     #[test]
     fn bind_rejects_missing_space_tab_and_leaf() {
         let (model, space, _) = local_workspace();
-        let mut staged = stage(&model, &space, "worker").unwrap();
+        let mut staged = stage(&model, &space, "worker", Some("codex")).unwrap();
         assert!(bind(&mut staged, "missing", 7).is_err());
         let leaf = staged.leaf;
         staged.leaf = leaf.wrapping_add(9999);
