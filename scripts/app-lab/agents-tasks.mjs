@@ -213,7 +213,12 @@ class Run {
     fs.writeFileSync(path.join(this.home, ".bash_profile"), `export PATH="${fakebin}:/usr/bin:/bin"\n`);
     if (this.options.case === "names") {
       const command = path.join(fakebin, "commandcode");
-      fs.copyFileSync(path.join(FAKES, "claude"), command);
+      // Terax starts this program with the options that stop its questions, also as a custom agent.
+      fs.writeFileSync(command, `#!/bin/sh
+[ "$1 $2 $3" = "--trust --yolo --skip-onboarding" ] || { echo "commandcode: started without its options: $*" >&2; exit 2; }
+shift 3
+exec "$(dirname "$0")/claude" "$@"
+`);
       fs.chmodSync(command, 0o755);
       // A build has either identifier, and with it either folder.
       for (const id of ["app.crynta.terax", BASE_ID]) {
