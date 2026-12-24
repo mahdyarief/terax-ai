@@ -119,6 +119,59 @@ it("dispatches selection, rename, pin and close while rendering authoritative up
   expect(onClose).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: 1 });
 });
 
+it("closes a background tab on middle press without activating it or closing twice", () => {
+  const onClose = vi.fn();
+  const ui = render(() => (
+    <TabBar
+      tabs={[terminal(1, "One"), terminal(2, "Two")]}
+      activeId={1}
+      spaces={[]}
+      spaceId="a"
+      onClose={onClose}
+    />
+  ));
+  const tab = ui.getByRole("tab", { name: "Two" });
+  fireEvent.mouseDown(tab, { button: 0 });
+  fireEvent.mouseDown(tab, { button: 2 });
+  expect(onClose).not.toHaveBeenCalled();
+
+  fireEvent.pointerDown(tab, { button: 1, pointerId: 1 });
+  expect(fireEvent.mouseDown(tab, { button: 1 })).toBe(false);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: 2 });
+  fireEvent.pointerUp(tab, { button: 1, pointerId: 1 });
+  fireEvent(tab, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(commands.workspaceCommand).not.toHaveBeenCalled();
+});
+
+it("uses the same last-tab rule for middle press and the close button", () => {
+  const [tabs, setTabs] = createSignal<Tab_Serialize[]>([terminal(1, "One")]);
+  const onClose = vi.fn();
+  const ui = render(() => (
+    <TabBar
+      tabs={tabs()}
+      activeId={1}
+      spaces={[]}
+      spaceId="a"
+      onClose={onClose}
+    />
+  ));
+  expect(fireEvent.mouseDown(ui.getByRole("tab"), { button: 1 })).toBe(false);
+  expect(onClose).not.toHaveBeenCalled();
+  setTabs([
+    {
+      id: 1,
+      kind: "git-history",
+      title: "History",
+      repoRoot: "/work",
+      cold: false,
+    },
+  ]);
+  flush();
+  fireEvent.mouseDown(ui.getByRole("tab"), { button: 1 });
+  expect(onClose).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: 1 });
+});
+
 it("commits the insertion gap only for a completed tab drag", () => {
   const ui = render(() => (
     <TabBar
@@ -152,6 +205,83 @@ it("commits the insertion gap only for a completed tab drag", () => {
     tabId: 1,
     gap: 2,
   });
+});
+
+it("moves a tab within its card or drops it on another one", () => {
+  const cards = {
+    many: true, total: 3, canSplit: true, use: async () => {}, split: vi.fn(), toNextCard: vi.fn(),
+    place: vi.fn(), dragOver: vi.fn((_: number, point?: object) => !!point), dropAt: vi.fn(() => true),
+  };
+  const ui = render(() => (
+    <TabBar
+      tabs={[terminal(1, "One"), terminal(2, "Two")]}
+      activeId={1}
+      spaces={[]}
+      spaceId="a"
+      cards={cards}
+      onClose={vi.fn()}
+    />
+  ));
+  flush();
+  const tab = ui.getByRole("tab", { name: "One" });
+  const strip = ui.getByRole("tablist").parentElement?.parentElement as HTMLElement;
+  vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 28));
+  ui.container.querySelectorAll("[data-tab-id]").forEach((cell, index) => {
+    vi.spyOn(cell, "getBoundingClientRect").mockReturnValue(new DOMRect(index * 100, 0, 100, 28));
+  });
+  const drag = (x: number, y: number) => {
+    fireEvent.pointerDown(tab, { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(tab, { pointerId: 1, clientX: x, clientY: y });
+    fireEvent.pointerUp(tab, { button: 0, pointerId: 1, clientX: x, clientY: y });
+  };
+  drag(185, 10);
+  expect(cards.place).toHaveBeenCalledExactlyOnceWith(1, 2, "after");
+  expect(cards.dropAt).not.toHaveBeenCalled();
+  drag(12, 200);
+  expect(cards.dropAt).toHaveBeenCalledExactlyOnceWith(1, { x: 12, y: 200 });
+  expect(cards.dragOver).toHaveBeenLastCalledWith(1);
+  expect(cards.place).toHaveBeenCalledOnce();
+  expect(commands.workspaceCommand).not.toHaveBeenCalled();
+});
+
+it("closes the only tab of a card on middle press and keeps its release from pasting", () => {
+  const onClose = vi.fn();
+  const cards = { many: true, total: 2, canSplit: true, use: vi.fn() };
+  const ui = render(() => (
+    <TabBar tabs={[terminal(1, "One")]} activeId={1} spaces={[]} spaceId="a" cards={cards as never} onClose={onClose} />
+  ));
+  expect(fireEvent.mouseDown(ui.getByRole("tab"), { button: 1 })).toBe(false);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: 1 });
+  expect(cards.use).not.toHaveBeenCalled();
+  // The card is gone by now: the release lands on whatever took its place.
+  expect(fireEvent.mouseUp(document.body, { button: 1 })).toBe(false);
+  expect(fireEvent.mouseUp(document.body, { button: 1 })).toBe(true);
+});
+
+it("uses the card before a new tab opens in it", async () => {
+  const steps: string[] = [];
+  const cards = { many: true, total: 2, canSplit: true, use: async () => void steps.push("use") } as never;
+  const ui = render(() => (
+    <TabBar tabs={[terminal(1, "One")]} activeId={1} spaces={[]} spaceId="a" cards={cards} onClose={vi.fn()} onNewEditor={() => steps.push("editor")} />
+  ));
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "New tab" }));
+  flush();
+  expect(steps).toEqual([]);
+  await vi.dynamicImportSettled();
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^Editor/ }));
+  await vi.waitFor(() => expect(steps).toEqual(["use", "editor"]));
+});
+
+it("can close the only tab of a card while the Space has others", () => {
+  const onClose = vi.fn();
+  const cards = { many: true, total: 2, canSplit: false } as never;
+  const ui = render(() => (
+    <TabBar tabs={[terminal(1, "One")]} activeId={1} spaces={[]} spaceId="a" cards={cards} onClose={onClose} />
+  ));
+  flush();
+  fireEvent.click(ui.getByRole("button", { name: "Close tab" }));
+  expect(onClose).toHaveBeenCalledWith({ kind: "tab", tabId: 1 });
 });
 
 it("keeps a short press on its original tab through unrelated pointer events", () => {

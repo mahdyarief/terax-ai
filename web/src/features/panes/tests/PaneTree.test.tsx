@@ -124,6 +124,24 @@ it("maximizes and restores while retaining split content and passing live render
   expect(commands.workspacePane).not.toHaveBeenCalled();
 });
 
+it("shows one pane at a time on a phone, with a press for the next", async () => {
+  const { getAllByRole, getByText, queryByRole, container } = render(() => (
+    <PaneTree
+      single
+      tab={terminal}
+      registry={{ terminal: (props) => <span data-id={props.leaf.id}>{props.visible ? "Visible" : "Hidden"}</span> }}
+    />
+  ));
+  await Promise.resolve();
+  expect(getByText("Visible").getAttribute("data-id")).toBe(String(terminal.activeLeafId));
+  expect(container.querySelector("[data-pane-split]")).toBeNull();
+  expect(queryByRole("button", { name: "Maximize pane" })).toBeNull();
+  fireEvent.click(getAllByRole("button", { name: /^Pane \d of 2, show the next$/ })[0]);
+  const [tab, action] = vi.mocked(commands.workspacePane).mock.calls[0];
+  expect(tab).toBe(terminal.id);
+  expect(action).toEqual({ kind: "focus", leafId: terminal.activeLeafId === 1 ? 2 : 1 });
+});
+
 it("renders nonterminal tabs through the same typed registry", () => {
   const { getByText, queryByRole } = render(() => (
     <PaneTree

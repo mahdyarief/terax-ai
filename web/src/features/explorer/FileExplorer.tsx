@@ -148,6 +148,11 @@ const ROW_HEIGHT = 24;
 // A shorter wait shows nothing: a text that only flashes looks like a fault.
 const SLOW_MS = 500;
 
+// Rust keeps one file clipboard per webview, shared across workspace changes.
+// Only pastes queued behind a failed copy should skip the old contents.
+type CopyFailure = { reason: unknown; reported: boolean };
+let pendingFileClipboard: Promise<CopyFailure | undefined> | undefined;
+
 export function FileExplorer(props: Props) {
   const token = useStateStreamToken();
   // The Space's folder instead of the terminal's, until the terminal moves.
@@ -357,9 +362,19 @@ function Explorer(props: ExplorerProps) {
     const next = treeRows(meta, shownNodes(), edit());
     return previous && equalTreeRows(previous, next) ? previous : next;
   });
+  const editKey = () => {
+    const current = edit();
+    if (!current) return;
+    return rowKey({
+      kind: current.kind === "rename" ? "entry" : "create",
+      path: current.path,
+    });
+  };
   const node = (path: string) => shownNodes()[path];
   const isDirectory = (path: string) =>
     path === root() || node(path)?.entry?.kind === "dir";
+  const destinationDir = (path: string) =>
+    isDirectory(path) ? path : parentDir(path, windows, root());
   createEffect(
     () =>
       props.front
@@ -504,20 +519,58 @@ function Explorer(props: ExplorerProps) {
     if (result.created.length) setSelectWhenListed(result.created.map(keyPath));
   }
 
-  function paste(path: string | null) {
-    if (pasteBusy) return;
-    perform(async (id) => {
-      pasteBusy = true;
+  function queueFileClipboard(
+    action: "copy" | "paste",
+    run: (id: string) => Promise<unknown>,
+  ) {
+    const id = liveId();
+    const pasting = action === "paste";
+    if (!id || !explorer.isCurrent(id) || (pasting && pasteBusy)) return;
+    if (pasting) pasteBusy = true;
+    const previous = pendingFileClipboard;
+    const execute = async (): Promise<CopyFailure | undefined> => {
+      const failure = previous && (await previous);
+      if (pasting && failure) return failure;
+      if (!explorer.isCurrent(id))
+        return pasting
+          ? undefined
+          : { reason: "Source workspace changed", reported: false };
       try {
-        const result = await commands.explorerPaste(id, path);
-        if (!explorer.isCurrent(id)) return;
-        if (!result.created.length && !result.failed.length)
-          toast.message("No files on the clipboard");
-        else chooseCopies(result, id);
-      } finally {
-        pasteBusy = false;
+        await run(id);
+      } catch (reason) {
+        if (!pasting) return { reason, reported: false };
+        if (explorer.isCurrent(id))
+          reportError(`Paste failed: ${errorMessage(reason)}`);
       }
-    }, "Paste failed");
+    };
+    const pending = execute();
+    pendingFileClipboard = pending;
+    void pending.then((failure) => {
+      if (pendingFileClipboard === pending) pendingFileClipboard = undefined;
+      if (pasting) pasteBusy = false;
+      if (failure && !failure.reported && explorer.isCurrent(id)) {
+        failure.reported = true;
+        reportError(`Could not copy files: ${errorMessage(failure.reason)}`);
+      }
+    });
+  }
+
+  function copyFiles(paths: string[]) {
+    queueFileClipboard("copy", (id) =>
+      commands.explorerClipboardSet(id, paths),
+    );
+  }
+
+  function paste(directory: string | null) {
+    queueFileClipboard("paste", async (id) => {
+      if (directory && !isDirectory(directory))
+        throw new Error("The destination folder is no longer available");
+      const result = await commands.explorerPaste(id, directory);
+      if (!explorer.isCurrent(id)) return;
+      if (!result.created.length && !result.failed.length)
+        toast.message("No files on the clipboard");
+      else chooseCopies(result, id);
+    });
   }
 
   function copy(
@@ -1093,7 +1146,7 @@ function Explorer(props: ExplorerProps) {
       separator("File operations");
       item("New File", () => beginCreate(destination, false));
       item("New Folder", () => beginCreate(destination, true));
-      item("Paste", () => paste(menu.target?.path ?? null), { shortcut: IS_MAC ? "⌘V" : "Ctrl+V" });
+      item("Paste", () => paste(menu.target ? destination : null), { shortcut: IS_MAC ? "⌘V" : "Ctrl+V" });
 
       separator("Copy paths");
       item("Copy Path", () => clipboard(path));
@@ -1193,13 +1246,10 @@ function Explorer(props: ExplorerProps) {
     ) {
       if (key === "v") {
         event.preventDefault();
-        paste(path);
+        paste(path ? destinationDir(path) : null);
       } else if (key === "c" && selected().size) {
         event.preventDefault();
-        perform(
-          (id) => commands.explorerClipboardSet(id, [...selected()]),
-          "Could not copy files",
-        );
+        copyFiles([...selected()]);
       }
       return;
     }
@@ -1587,6 +1637,7 @@ function Explorer(props: ExplorerProps) {
             topRow = Math.round(event.currentTarget.scrollTop / ROW_HEIGHT);
         }}
         overscan={8}
+        keepMountedKey={editKey()}
         role="tree"
         inert={!!held()}
         tabindex={0}

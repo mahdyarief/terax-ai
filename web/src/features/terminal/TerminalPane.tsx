@@ -38,6 +38,7 @@ export type TerminalPaneProps = {
   shell?: string | null;
   blocks?: boolean;
   registerHandle?(leafId: number, handle: TerminalPaneHandle | null): void;
+  onPty?: (id: number | undefined) => void;
   onSearchReady?(leafId: number, controller: TerminalSearchController): void;
   onExit?(leafId: number, code: number): void;
   onCwd?(leafId: number, cwd: string): void;
@@ -101,6 +102,7 @@ export function TerminalPane(props: TerminalPaneProps) {
     container,
     visible: () => props.visible,
     focused,
+    onPty: props.onPty,
     onSearchReady: (controller) => props.onSearchReady?.(leafId, controller),
     onExit: (code) => {
       setExited(true);

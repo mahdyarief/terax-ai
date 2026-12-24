@@ -722,6 +722,11 @@ export type BuiltinAgent_Serialize = {
 	install?: string,
 };
 
+export type Card = {
+	tabs: number[],
+	activeTabId: number,
+};
+
 export type CardLayout = CardLayout_Serialize | CardLayout_Deserialize;
 
 export type CardLayout_Deserialize = {
@@ -1462,6 +1467,11 @@ export type GitDiffSummary_Deserialize = {
 	from: DiffSide_Deserialize,
 	to: DiffSide_Deserialize,
 	mergeBase?: string | null,
+	/**
+	 *  Paths a compared snapshot could not record, such as a nested repository
+	 *  without a commit. Nothing in them is listed, changed or not.
+	 */
+	leftOut: string[],
 };
 
 export type GitDiffSummary_Serialize = {
@@ -1474,6 +1484,11 @@ export type GitDiffSummary_Serialize = {
 	from: DiffSide_Serialize,
 	to: DiffSide_Serialize,
 	mergeBase: string | null,
+	/**
+	 *  Paths a compared snapshot could not record, such as a nested repository
+	 *  without a commit. Nothing in them is listed, changed or not.
+	 */
+	leftOut: string[],
 };
 
 export type GitFileDiff = GitFileDiff_Serialize | GitFileDiff_Deserialize;
@@ -3073,12 +3088,14 @@ export type SpaceView_Deserialize = {
 	tabs: Tab_Deserialize[],
 	activeTabId?: number | null,
 	tabMru: number[],
+	cards?: WorkspaceLayout | null,
 };
 
 export type SpaceView_Serialize = {
 	tabs: Tab_Serialize[],
 	activeTabId: number | null,
 	tabMru: number[],
+	cards?: WorkspaceLayout,
 };
 
 export type SplitDir = "row" | "col";
@@ -3538,9 +3555,13 @@ export type WaitingReason = "permission" | "input" | "idle" | "elicitation" | "a
 
 export type WorkspaceCommand = WorkspaceCommand_Serialize | WorkspaceCommand_Deserialize;
 
-export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root?: string | null } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "setSpaceView"; spaceId: string; view?: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
+export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root?: string | null } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "setSpaceView"; spaceId: string; view?: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } |
+/**  A new card with `tab_id`, beside the card of `target_tab_id`. */
+{ kind: "splitCard"; tabId: number; targetTabId: number; edge: PaneDirection } | { kind: "resizeCards"; spaceId: string; splitId: number; ratios: (number | null)[] } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
 
-export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root: string | null } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "setSpaceView"; spaceId: string; view: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
+export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root: string | null } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "setSpaceView"; spaceId: string; view: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } |
+/**  A new card with `tab_id`, beside the card of `target_tab_id`. */
+{ kind: "splitCard"; tabId: number; targetTabId: number; edge: PaneDirection } | { kind: "resizeCards"; spaceId: string; splitId: number; ratios: (number | null)[] } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
 
 export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string } |
 /**
@@ -3548,6 +3569,10 @@ export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string } |
  *  to anything on this machine, and only `backend_for` reaches them.
  */
 { kind: "ssh"; host: SshHost };
+
+export type WorkspaceLayout = {
+	kind: "card",
+} & Card | { kind: "split"; id: number; dir: SplitDir; children: WorkspaceLayout[]; ratios: number[] };
 
 export type WorkspaceView = WorkspaceView_Serialize | WorkspaceView_Deserialize;
 

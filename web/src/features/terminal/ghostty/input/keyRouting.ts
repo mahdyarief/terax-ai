@@ -5,7 +5,12 @@ import {
   type KeyEvent,
   Mods,
 } from "@terax/ghostty-core/protocol";
-import { baseTextForCode, KEY_MAP, unshiftedCodepoint } from "./keyTable";
+import {
+  baseTextForCode,
+  KEY_MAP,
+  numpadFunctionKey,
+  unshiftedCodepoint,
+} from "./keyTable";
 
 /** Kitty keyboard protocol flag bits (progressive enhancement). */
 export const KITTY_REPORT_EVENT_TYPES = 0x2;
@@ -232,6 +237,8 @@ export function routeKeyDown(
     };
   }
 
+  const numpad = numpadFunctionKey(event);
+  if (numpad !== null) return { kind: "key", key: numpad };
   const mapped = KEY_MAP[event.code];
   return mapped === undefined ? IGNORE : { kind: "key", key: mapped };
 }

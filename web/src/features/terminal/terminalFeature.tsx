@@ -66,6 +66,7 @@ export function createTerminalFeature(options: {
   >();
   const Terminal: NonNullable<PaneContentRegistry["terminal"]> = (props) => {
     const [search, setSearch] = createSignal<TerminalSearchController>();
+    const [ptyId, setPtyId] = createSignal<number>();
     let handle: TerminalPaneHandle | null = null;
     const { leafId, tabId } = untrack(() => ({
       leafId: props.leaf.id,
@@ -95,6 +96,9 @@ export function createTerminalFeature(options: {
     onSettled(() =>
       props.registerCapabilities({
         focus: () => handle?.focus(),
+        get ptyId() {
+          return ptyId();
+        },
         get search() {
           return search() && searchTarget;
         },
@@ -201,6 +205,7 @@ export function createTerminalFeature(options: {
         registerHandle={(_, next) => {
           handle = next;
         }}
+        onPty={setPtyId}
         onSearchReady={(_, controller) => setSearch(controller)}
         onCwd={(_, cwd) => {
           void commands

@@ -658,8 +658,10 @@ export function createRemoteTabActions(
     switchSpace(spaceId: string) {
       void selectTarget(beginInputGate(), { kind: "switchSpace", spaceId });
     },
+    /** A command of this page, after those before it and with a fresh stamp. */
+    run: workspaceAction,
     newTab(mode: "terminal" | "blocks" | "private", shell?: string) {
-      void action({ action: "new", spaceId: spaceId() ?? "", mode, shell }, true).catch(() => {});
+      return action({ action: "new", spaceId: spaceId() ?? "", mode, shell }, true).catch(() => null);
     },
     // The host opens the group and types the command into each shell.
     launchAgents(title: string, instances: number, command: string) {

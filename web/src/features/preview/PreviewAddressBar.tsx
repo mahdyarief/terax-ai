@@ -124,6 +124,7 @@ export function PreviewAddressBar(props: {
             class="bg-muted/60 placeholder:text-muted-foreground/70 focus-visible:ring-0"
             onInput={(e) => setDraft(e.currentTarget.value)}
             onKeyDown={(e) => {
+              if (e.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 submit();

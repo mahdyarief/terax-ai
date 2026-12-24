@@ -332,7 +332,7 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
             Some(_) => return Err(invalid(format!("\"state:{id}\" must be an object"))),
             None => Map::new(),
         };
-        let state_extras = extras_of(&state_map, &["tabs", "activeTabIndex"]);
+        let state_extras = extras_of(&state_map, &["tabs", "activeTabIndex", "cards"]);
         if !state_extras.is_empty() {
             workspace
                 .retained
@@ -373,13 +373,19 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
             .get(saved_index)
             .or_else(|| tabs.first())
             .map(|tab| tab.id);
-        workspace.spaces.push(Space {
+        let mut space = Space {
             meta,
             tabs,
             active_tab_id,
             tab_mru: active_tab_id.into_iter().collect(),
             persisted_active_tab_id: active_tab_id,
-        });
+            cards: None,
+            page_tab: None,
+        };
+        if let Some(cards) = state_map.remove("cards") {
+            space.load_cards(cards);
+        }
+        workspace.spaces.push(space);
     }
 
     // Orphan `state:<id>` keys whose space is gone: keep them opaquely.
@@ -1109,6 +1115,11 @@ pub fn save_workspace(workspace: &Workspace) -> Result<Vec<u8>, PersistenceError
             "activeTabIndex".into(),
             Value::from(active_disk_tab(workspace, space).map_or(0, |(index, _)| index)),
         );
+        let saved: Vec<TabId> =
+            space.tabs.iter().filter(|tab| is_persisted(tab)).map(|tab| tab.id).collect();
+        if let Some(cards) = space.saved_cards(&saved) {
+            state.insert("cards".into(), serde_json::to_value(cards)?);
+        }
         if let Some(extras) = workspace.retained.state_extras.get(&space.meta.id) {
             for (key, value) in extras {
                 state.entry(key.clone()).or_insert_with(|| value.clone());
@@ -1244,6 +1255,8 @@ pub fn boot_workspace(
             active_tab_id: None,
             tab_mru: Vec::new(),
             persisted_active_tab_id: None,
+            cards: None,
+            page_tab: None,
         });
     }
     if let Some(cwd) = &explicit_launch_dir {
@@ -1318,6 +1331,7 @@ pub fn boot_workspace(
             workspace.spaces[index].persisted_active_tab_id = Some(id);
         }
     }
+    workspace.sync_cards();
     Ok(())
 }
 

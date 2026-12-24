@@ -721,7 +721,7 @@ fn an_agent_typed_in_bash_starts_and_exits_and_plain_commands_do_not() {
     run("echo status=$?", 0.5);
     let shown = String::from_utf8_lossy(&session.replay_snapshot().2).into_owned();
     assert!(shown.contains("status=1"), "the marker keeps the exit status: {shown:?}");
-    assert!(shown.contains("\u{1b}]133;C;echo codex; false\u{1b}\\"), "{shown:?}");
+    assert!(shown.contains("\u{1b}]133;C;echo codex; false\u{7}"), "{shown:?}");
     assert!(!shown.contains("133;C;ls") && !shown.contains("133;C; ls"), "{shown:?}");
     session.close_output();
     let _ = session.killer.lock().unwrap().kill();

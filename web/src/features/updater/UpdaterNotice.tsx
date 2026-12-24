@@ -10,6 +10,7 @@ import { Dialog } from "@/ui/dialog";
 import { Progress } from "@/ui/progress";
 import { toast } from "@/ui/toast";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { arch } from "@tauri-apps/plugin-os";
 import {
   createMemo,
   createSignal,
@@ -27,14 +28,29 @@ const distros = [
 ] as const;
 type Distro = (typeof distros)[number]["key"];
 
-function distroCommand(distro: Distro, version: string): string {
+const NATIVE_ARCH = (() => {
+  try {
+    return arch();
+  } catch {
+    return "";
+  }
+})();
+
+export function distroCommand(
+  distro: Distro,
+  version: string,
+  nativeArch: string,
+): string {
+  const arm = nativeArch === "aarch64";
+  const debArch = arm ? "arm64" : "amd64";
+  const rpmArch = arm ? "aarch64" : "x86_64";
   switch (distro) {
     case "arch":
       return "yay -S terax-bin";
     case "debian":
-      return `sudo apt install ./Terax_${version}_amd64.deb`;
+      return `sudo apt install ./Terax_${version}_${debArch}.deb`;
     case "fedora":
-      return `sudo dnf install ./Terax-${version}-1.x86_64.rpm`;
+      return `sudo dnf install ./Terax-${version}-1.${rpmArch}.rpm`;
   }
 }
 
@@ -57,14 +73,14 @@ export function UpdaterNotice() {
     }
   });
   const [submitting, setSubmitting] = createSignal(false);
-  const dismiss = () => {
+  const canDismiss = () => {
     const kind = status()?.kind;
-    if (
-      !submitting() &&
-      (kind === "available" || kind === "manual-available")
-    ) {
-      void commands.updaterDismiss().catch(console.error);
-    }
+    return (
+      !submitting() && (kind === "available" || kind === "manual-available")
+    );
+  };
+  const dismiss = () => {
+    if (canDismiss()) void commands.updaterDismiss().catch(console.error);
   };
   const install = () => {
     if (submitting() || status()?.kind !== "available") return;
@@ -84,7 +100,7 @@ export function UpdaterNotice() {
       case "downloading":
         return "Downloading update…";
       case "ready":
-        return "Update ready";
+        return "Installing update…";
       default:
         return "";
     }
@@ -108,7 +124,7 @@ export function UpdaterNotice() {
         wide
         title={title()}
         onDismiss={dismiss}
-        showCloseButton={status()?.kind !== "downloading"}
+        showCloseButton={canDismiss()}
       >
         <Switch>
           <Match when={available()}>
@@ -151,8 +167,8 @@ export function UpdaterNotice() {
             )}
           </Match>
           <Match when={status()?.kind === "ready"}>
-            <p class="text-xs text-muted-foreground">
-              Restart Terax to finish installing.
+            <p aria-live="polite" class="text-xs text-muted-foreground">
+              Terax will restart automatically after installation.
             </p>
           </Match>
         </Switch>
@@ -186,7 +202,8 @@ function ManualUpdate(props: {
 }) {
   const [distro, setDistro] = createSignal<Distro>("arch");
   const [copied, setCopied] = createSignal(false);
-  const command = () => distroCommand(distro(), props.info.version);
+  const command = () =>
+    distroCommand(distro(), props.info.version, NATIVE_ARCH);
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let active = true;
   onCleanup(() => {

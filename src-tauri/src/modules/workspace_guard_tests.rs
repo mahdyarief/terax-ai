@@ -36,7 +36,7 @@ const HOST_ONLY: &[(&str, usize, &str)] = &[
     ("git/plumbing.rs", 1, "git_dir/common_dir: host paths for the local-only modules"),
     ("git/process.rs", 4, "building the host git command stays here; server git runs through the backend exec"),
     ("git/project_config.rs", 10, "worktree placement, which moves with worktree.rs"),
-    ("git/review.rs", 7, "host patch staging writes this machine's index copy before applying hunks"),
+    ("git/review.rs", 18, "host patch staging writes this machine's index copy, and host file reads; the diffs of a server project go through the backend"),
     ("git/task_state.rs", 7, "the task store is app state under ~/.terax, with an OS file lock"),
     ("git/task_worktree.rs", 20, "task worktrees are local-only"),
     ("git/utils.rs", 2, "host repo canonicalisation stays for local workspaces; servers canonicalise remotely"),

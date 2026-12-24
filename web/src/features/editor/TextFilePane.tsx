@@ -189,12 +189,14 @@ export function TextFilePane(props: TextFileProps) {
   const conflict = () => props.conflict;
   const reportError = (error: unknown) => props.reportError(error);
   const lsp = createEditorLsp(() => ({
+    tabId: props.tab.id,
     path: path(),
     langId: langId(),
     ready: props.text.size <= SYNTAX_MAX_BYTES,
     environment: props.workspace,
     settings: prefs.value,
-    navigate: (target, line) => void props.onOpenFile?.(target, line),
+    navigate: (target, line, column) =>
+      void props.onOpenFile?.(target, line, column),
   }));
   let view: EditorView | null = null;
   let copySubmitting = false;

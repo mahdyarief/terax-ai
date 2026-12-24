@@ -410,11 +410,15 @@ impl WorkspaceService {
                 }
                 mru
             };
-            Ok(serde_json::json!({
+            let mut view = serde_json::json!({
                 "tabs": tabs,
                 "activeTabId": active_tab_id,
                 "tabMru": tab_mru,
-            }))
+            });
+            if let Some(cards) = space.card_layout(&tab_ids, active_tab_id) {
+                view["cards"] = serde_json::json!(cards);
+            }
+            Ok(view)
         });
         match result {
             Ok(value) => Ok(value),

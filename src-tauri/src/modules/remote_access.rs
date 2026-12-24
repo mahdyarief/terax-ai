@@ -1249,26 +1249,35 @@ impl SolidAccess {
                 let owned_space = self.shown_space(scope, &tokens)?;
                 let view = self
                     .workspace_service()
-                    .remote_space_view(scope, &owned_space, None)?;
-                let listed = view
-                    .get("tabs")
-                    .and_then(|v| v.as_array())
-                    .and_then(|tabs| {
-                        tabs.iter()
-                            .find(|t| t.get("id").and_then(|x| x.as_u64()) == Some(tab_id as u64))
-                    })
-                    .cloned()
-                    .ok_or_else(|| self.workspace_service().remote_missing_tab(tab_id))?;
+                    .remote_space_view(scope, &owned_space, Some(tab_id))?;
+                let tabs = view["tabs"].as_array().cloned().unwrap_or_default();
+                let id_of = |tab: &serde_json::Value| {
+                    tab["id"].as_u64().and_then(|id| u32::try_from(id).ok())
+                };
+                if !tabs.iter().any(|tab| id_of(tab) == Some(tab_id)) {
+                    return Err(self.workspace_service().remote_missing_tab(tab_id));
+                }
+                self.workspace_service().remote_use_card(&owned_space, tab_id)?;
+                let mut front = vec![tab_id];
+                if let Ok(cards) = serde_json::from_value::<terax_state::workspace::cards::WorkspaceLayout>(
+                    view["cards"].clone(),
+                ) {
+                    front.extend(cards.front().into_iter().filter(|id| *id != tab_id));
+                }
                 // A restored pane in a space no window shows stays new; the
                 // browser looking at it opens it, as React's browser app did.
-                if listed.get("kind").and_then(|v| v.as_str()) == Some("terminal") {
+                // So does every other card in view.
+                for listed in tabs.iter().filter(|tab| id_of(tab).is_some_and(|id| front.contains(&id))) {
+                    if listed["kind"] != "terminal" {
+                        continue;
+                    }
                     let shell = listed.get("shell").and_then(|v| v.as_str()).map(str::to_string);
                     let blocks = listed.get("blocks").and_then(|v| v.as_bool()) == Some(true);
                     let cwd = listed.get("cwd").and_then(|v| v.as_str()).map(str::to_string);
                     self.open_vacant_leaves(
                         &self.workspace_service(),
                         &owned_space,
-                        tab_id,
+                        id_of(listed).unwrap_or(tab_id),
                         blocks,
                         None,
                         (shell, cwd),
@@ -1618,6 +1627,38 @@ impl SolidAccess {
                 };
                 self.workspace_service()
                     .remote_place_tab(&self.app, scope, tab_id, target_tab_id, edge, &stamp)?;
+            }
+            "splitCard" => {
+                let parsed: terax_state::workspace::WorkspaceCommand =
+                    serde_json::from_value(command.clone())
+                        .map_err(|_| AccessError::invalid_request("invalid splitCard"))?;
+                let terax_state::workspace::WorkspaceCommand::SplitCard {
+                    tab_id,
+                    target_tab_id,
+                    edge,
+                } = parsed
+                else {
+                    return Err(AccessError::invalid_request("invalid splitCard"));
+                };
+                self.workspace_service()
+                    .remote_split_card(&self.app, scope, tab_id, target_tab_id, edge, &stamp)?;
+            }
+            "resizeCards" => {
+                let parsed: terax_state::workspace::WorkspaceCommand =
+                    serde_json::from_value(command.clone())
+                        .map_err(|_| AccessError::invalid_request("invalid resizeCards"))?;
+                let terax_state::workspace::WorkspaceCommand::ResizeCards { space_id, .. } = &parsed
+                else {
+                    return Err(AccessError::invalid_request("invalid resizeCards"));
+                };
+                // Refuses a Space this page may not see.
+                let view = self.workspace_service().remote_space_view(scope, space_id, None)?;
+                let tab_id = view["activeTabId"]
+                    .as_u64()
+                    .and_then(|id| u32::try_from(id).ok())
+                    .ok_or_else(|| AccessError::not_found("No such space."))?;
+                self.workspace_service()
+                    .remote_edit_tab(&self.app, scope, tab_id, parsed, &stamp)?;
             }
             "setEditorDirty" | "setPreviewUrl" | "setMarkdownView" | "setOverrideLanguage"
             | "pinTab" | "renameTab" => {

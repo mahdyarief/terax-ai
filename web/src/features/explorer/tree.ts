@@ -20,7 +20,8 @@ export type Row =
       error: boolean;
     };
 
-export const rowKey = (row: Row) => `${row.kind}:${row.path}`;
+export const rowKey = (row: Pick<Row, "kind" | "path">) =>
+  `${row.kind}:${row.path}`;
 
 /** A folder whose files have not arrived yet. */
 export const isLoading = (row: Row) => row.kind === "status" && !row.error;
