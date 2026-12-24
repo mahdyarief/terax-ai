@@ -1,6 +1,6 @@
 import { App } from "@/app/App";
 import { useTopic } from "@/core/state";
-import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -47,6 +47,7 @@ const ipc = vi.hoisted(() => ({
   openSettingsWindow: vi.fn(async () => null),
   controlFrontendReady: vi.fn(async () => {}),
   workspaceCommand: vi.fn(async () => null),
+  workspacePane: vi.fn(async () => null),
   scmGetTarget: vi.fn(async () => null),
   scmPlanContext: vi.fn(async () => ({ live: true, summaryPath: "/work", graphPath: "/work" })),
   fsWarmIndex: vi.fn(async () => null),
@@ -82,7 +83,7 @@ let tabsSignal: ReturnType<typeof createSignal<any[]>>;
 let activeSignal: ReturnType<typeof createSignal<number>>;
 let spaceIdSignal: ReturnType<typeof createSignal<string>>;
 let nodesSignal: ReturnType<typeof createSignal<Record<string, any>>>;
-let cardsSignal: ReturnType<typeof createSignal<any>>;
+let groupsSignal: ReturnType<typeof createSignal<any>>;
 let metaSignal: ReturnType<typeof createSignal<any>>;
 
 beforeEach(() => {
@@ -112,7 +113,7 @@ beforeEach(() => {
   ]);
   activeSignal = createSignal(1);
   spaceIdSignal = createSignal("a");
-  cardsSignal = createSignal<any>(undefined);
+  groupsSignal = createSignal<any>(undefined);
   nodesSignal = createSignal<Record<string, any>>({});
   metaSignal = createSignal<any>({ root: "/work", expanded: [], preferences: { showHidden: false, gitDecorations: true } });
 
@@ -142,7 +143,7 @@ beforeEach(() => {
             tabs: tabsSignal[0](),
             tabMru: tabsSignal[0]().map((t: any) => t.id),
             activeTabId: activeSignal[0](),
-            cards: name === "space:a" ? cardsSignal[0]() : undefined,
+            tabGroups: name === "space:a" ? groupsSignal[0]() : undefined,
           };
         },
       };
@@ -163,10 +164,10 @@ beforeEach(() => {
     }
     if (arg?.kind === "splitCard") {
       const rest = tabsSignal[0]().map((t: any) => t.id).filter((id: number) => id !== arg.tabId);
-      cardsSignal[1]({ kind: "split", id: 1, dir: "row", ratios: [0.5, 0.5], children: [
+      groupsSignal[1]([{ tabs: [...rest, arg.tabId], activeTabId: rest[0], layout: { kind: "split", id: 1, dir: "row", ratios: [0.5, 0.5], children: [
         { kind: "card", tabs: rest, activeTabId: rest[0] },
         { kind: "card", tabs: [arg.tabId], activeTabId: arg.tabId },
-      ] });
+      ] } }]);
       return null;
     }
     return null;
@@ -187,6 +188,19 @@ function divider() {
 }
 
 const file = (id: number) => ({ id, kind: "editor", title: `File ${id}`, path: `/work/${id}.txt`, preview: false, cold: false, dirty: false, overrideLanguage: null });
+/** Files 1 and 2 as sub tabs of one main tab. */
+const twoSubTabs = () => {
+  tabsSignal[1]([file(1), file(2)]);
+  groupsSignal[1]([{ tabs: [1, 2], activeTabId: 1 }]);
+};
+/** The tabs with this name in the rows of the cards, not in the strip above. */
+const subTab = (name: string) =>
+  waitFor(() => {
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-card]:not([hidden])")];
+    const [tab] = rows.flatMap((row) => within(row).queryAllByRole("tab", { name }));
+    if (!tab) throw new Error(`no sub tab ${name}`);
+    return tab;
+  });
 const sent = () => (ipc.workspaceCommand as any).mock.calls.map((c: any[]) => c[0]);
 
 it("opens a file to the side in a card of its own", async () => {
@@ -200,10 +214,10 @@ it("opens a file to the side in a card of its own", async () => {
 });
 
 it("splits a tab off with its own strip, per Space", async () => {
-  tabsSignal[1]([file(1), file(2)]);
+  twoSubTabs();
   const view = render(() => <App registry={{ editor: () => null }} />);
-  fireEvent.contextMenu(await screen.findByRole("tab", { name: "File 2" }));
-  fireEvent.click(await screen.findByText("Split right"));
+  fireEvent.contextMenu(await subTab("File 2"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Split right" }));
   await waitFor(() => expect(divider()).not.toBeNull());
   const strips = [...view.container.querySelectorAll("[data-card] [role=tablist]")];
   expect(strips.map((s) => s.textContent)).toEqual(["File 1", "File 2"]);
@@ -219,8 +233,8 @@ it("splits a tab off with its own strip, per Space", async () => {
 
 it("opens a terminal beside a tab that is alone in its card", async () => {
   render(() => <App registry={{ editor: () => null }} />);
-  fireEvent.contextMenu(await screen.findByRole("tab", { name: "File 1" }));
-  fireEvent.click(await screen.findByText("Split down"));
+  fireEvent.contextMenu(await subTab("File 1"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Split down" }));
   await waitFor(() =>
     expect(sent()).toContainEqual({ kind: "splitCard", tabId: 2, targetTabId: 1, edge: "down" }),
   );
@@ -250,11 +264,11 @@ it("opens a terminal beside a card in the home of its own environment only", asy
   );
   render(() => <App registry={{ editor: () => null }} />);
   const opened = async (count: number) => {
-    fireEvent.contextMenu(await screen.findByRole("tab", { name: "File 1" }));
-    fireEvent.click(await screen.findByText("Split down"));
+    fireEvent.contextMenu(await subTab("File 1"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Split down" }));
     const opens = () => sent().filter((c: any) => c.kind === "openTab");
     await waitFor(() => expect(opens()).toHaveLength(count));
-    cardsSignal[1](undefined);
+    groupsSignal[1](undefined);
     flush();
     return opens().at(-1).tab.cwd;
   };
@@ -268,19 +282,73 @@ it("opens a terminal beside a card in the home of its own environment only", asy
   expect(await opened(3)).toBe("/home/debian");
 });
 
-it("has one row of tabs in the top bar until the cards are two", async () => {
-  tabsSignal[1]([file(1), file(2)]);
-  const view = render(() => <App registry={{ editor: () => null }} />);
-  await screen.findByRole("tab", { name: "File 2" });
-  const inCards = () => view.container.querySelectorAll("[data-card] [role=tab]").length;
-  expect([screen.getAllByRole("tab").length, inCards()]).toEqual([2, 0]);
-  await (ipc.workspaceCommand as any)({ kind: "splitCard", tabId: 2 });
-  await waitFor(() => expect(inCards()).toBe(2));
-  expect(screen.getAllByRole("tab")).toHaveLength(2);
-  cardsSignal[1](undefined);
+const terminal = (id: number, cwd: string, more = {}) => ({
+  id, kind: "terminal", title: `shell ${id}`, cwd, blocks: false, private: false,
+  tree: { kind: "leaf", id, cwd }, activeLeafId: id, ...more,
+});
+const rowTabs = () =>
+  [...document.querySelectorAll("[data-card]:not([hidden]) [role=tab]")].map((e) => e.textContent);
+
+it("draws the row of the main tab in front, also for one tab", async () => {
+  tabsSignal[1]([file(1), file(2), file(3)]);
+  groupsSignal[1]([{ tabs: [1, 2], activeTabId: 1 }]);
+  render(() => <App registry={{ editor: () => <i data-testid="body" /> }} />);
+  await screen.findAllByTestId("body");
+  const before = screen.getAllByTestId("body");
+  expect(rowTabs()).toEqual(["File 1", "File 2"]);
+  activeSignal[1](3);
   flush();
-  await waitFor(() => expect(inCards()).toBe(0));
-  expect(screen.getAllByRole("tab")).toHaveLength(2);
+  await waitFor(() => expect(rowTabs()).toEqual(["File 3"]));
+  activeSignal[1](1);
+  flush();
+  await waitFor(() => expect(rowTabs()).toEqual(["File 1", "File 2"]));
+  expect(screen.getAllByTestId("body")).toEqual(before);
+});
+
+it("opens a terminal in the folder of the card whose split button is pressed", async () => {
+  tabsSignal[1]([terminal(1, "/work"), terminal(3, "/work/src")]);
+  await (ipc.workspaceCommand as any)({ kind: "splitCard", tabId: 3 });
+  render(() => <App />);
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "Split down" })).toHaveLength(2));
+  fireEvent.click(screen.getAllByRole("button", { name: "Split down" })[1]);
+  await waitFor(() =>
+    expect(sent()).toContainEqual({ kind: "splitCard", tabId: 2, targetTabId: 3, edge: "down" }),
+  );
+  expect(sent().find((c: any) => c.kind === "openTab")).toMatchObject({ activate: false, tab: { kind: "terminal", cwd: "/work/src" } });
+  await waitFor(() => expect(sent()).toContainEqual({ kind: "focusTab", tabId: 2 }));
+});
+
+const splitKey = () =>
+  fireEvent.keyDown(window, { key: "D", code: "KeyD", ctrlKey: true, shiftKey: true });
+
+it("splits the card with the key", async () => {
+  tabsSignal[1]([terminal(1, "/work/src")]);
+  render(() => <App />);
+  await waitFor(() => expect(rowTabs()).toHaveLength(1));
+  await vi.dynamicImportSettled();
+  splitKey();
+  await waitFor(() =>
+    expect(sent()).toContainEqual({ kind: "splitCard", tabId: 2, targetTabId: 1, edge: "right" }),
+  );
+  expect(ipc.workspacePane).not.toHaveBeenCalled();
+});
+
+it("keeps splitting inside a tab that has splits, and inside a private terminal", async () => {
+  const leaf = (id: number) => ({ kind: "leaf", id, cwd: "/work" });
+  tabsSignal[1]([
+    terminal(1, "/work", { tree: { kind: "split", id: 9, dir: "row", ratios: [0.5, 0.5], children: [leaf(1), leaf(5)] } }),
+    terminal(3, "/work", { private: true }),
+  ]);
+  render(() => <App />);
+  await waitFor(() => expect(rowTabs()).toHaveLength(1));
+  await vi.dynamicImportSettled();
+  splitKey();
+  await waitFor(() => expect(ipc.workspacePane).toHaveBeenCalledWith(1, { kind: "split", direction: "row" }));
+  activeSignal[1](3);
+  flush();
+  splitKey();
+  await waitFor(() => expect(ipc.workspacePane).toHaveBeenCalledWith(3, { kind: "split", direction: "row" }));
+  expect(sent().some((c: any) => c.kind === "openTab")).toBe(false);
 });
 
 it("uses the card a person presses", async () => {
@@ -295,10 +363,6 @@ it("uses the card a person presses", async () => {
 });
 
 it("moves the explorer with the terminal while git and authorization keep the Space folder", async () => {
-  const terminal = (id: number, cwd: string) => ({
-    id, kind: "terminal", title: "shell", cwd, blocks: false, private: false,
-    tree: { kind: "leaf", id, cwd }, activeLeafId: id,
-  });
   tabsSignal[1]([terminal(1, "/work/src"), terminal(2, "/etc")]);
   const view = render(() => <App />);
   await vi.dynamicImportSettled();
