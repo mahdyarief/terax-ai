@@ -851,8 +851,6 @@ mod tests {
         for (id, settings_file, event, resume, first) in [
             ("opencode", ".config/opencode/plugins/terax-notifications/tui.js",
                 "UserPromptSubmit", "--session", &["--auto", "--prompt", "first"][..]),
-            ("kilo", ".config/kilo/terax-notifications/tui.js",
-                "UserPromptSubmit", "--session", &["--auto", "--prompt", "first"]),
             ("openclaude", ".openclaude/settings.json", "UserPromptSubmit", "--resume",
                 &["--dangerously-skip-permissions", "first"]),
             ("commandcode", ".commandcode/settings.json", "Stop", "--session",
@@ -940,6 +938,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Like Kilo 7.11.3, the stand-in sends `--prompt` only without `--session`.
+    #[cfg(unix)]
+    #[test]
+    fn an_idle_kilo_worker_gets_its_next_job_in_the_same_tab() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("kilo");
+        let script = "#!/bin/sh\nfor word; do case $word in --session) exit 0;; esac; done\n\
+            while [ $# -gt 0 ]; do [ \"$1\" = --prompt ] && printf %s \"$2\"; shift; done\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut settings = Settings::default();
+        let patch = json!({"cliAgents":{"stored":{"overrides":{
+            "kilo":{"command":program.display().to_string()}}}}});
+        settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+
+        let (mut workers, model, scope, [a, _]) = open_rig();
+        let run = workers.live.get_mut(&a).unwrap();
+        run.provider = "kilo".into();
+        run.set_report_state("done", None, Some("done"));
+        let at = place(&model, &scope.space_id);
+        let follow = Member { provider: "kilo".into(), ..next(&a) };
+        // Its session is known and it is idle.
+        let session = workers.resumes(&at, std::slice::from_ref(&follow)).remove(0);
+        assert_eq!(session.as_deref(), Some("s-0"));
+        assert_eq!(workers.past(&a).unwrap().why_new(&settings, &model, ROOT), Some(CANNOT));
+        let tab = workers.live[&a].tab;
+        let seat = workers.seats(&at, std::slice::from_ref(&follow)).remove(0).unwrap();
+        assert_eq!(seat.tab, tab);
+
+        let review_scope =
+            ReviewScope { root: ROOT, session: "s", epoch: 5, coordinator: Some(2), cli: None };
+        let reviewed =
+            review(&review_scope, &Default::default(), &settings, &[follow], &[session]).unwrap();
+        assert_eq!(reviewed.continues, [false]);
+        let argv = &reviewed.launches[0].argv;
+        let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "more", "{argv:?}");
     }
 
     /// CommandCode 1.100.3 runs a hook without the variables whose names look

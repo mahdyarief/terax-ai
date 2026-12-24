@@ -454,7 +454,7 @@ it.each(["reserve", "approve"] as const)(
       initial: finishedJob,
       handle: (request) => {
         if (request.kind === step && refuse)
-          return Promise.reject(new Error("conflict"));
+          return Promise.reject(new Error("limit_reached"));
         return request.kind === "reserve"
           ? { runs: [], approvalId: "ticket" }
           : undefined;
@@ -463,7 +463,7 @@ it.each(["reserve", "approve"] as const)(
     continueWith(view, "Now the errors");
     fireEvent.click(startNext(view));
     expect((await view.findByRole("alert")).textContent).toContain(
-      "Too many workers are running",
+      "Three workers are already open",
     );
     await settle();
     expect(nextText(view).value).toBe("Now the errors");

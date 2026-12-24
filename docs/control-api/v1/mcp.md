@@ -294,10 +294,11 @@ repeats it, because the brief must then carry everything the worker needs.
 
 It continues only when all of this holds:
 
-- The agent is `claude`, `codex`, `opencode`, `antigravity`, `pi`, `openclaude` or
-  `commandcode`, `kilo`, or a custom
+- The agent is `claude`, `codex`, `opencode`, `antigravity`, `pi`, `openclaude`,
+  `commandcode`, or a custom
   agent whose command starts one of their programs directly, with options Terax
-  knows are safe to combine with resuming. Any other agent starts anew.
+  knows are safe to combine with resuming. Any other agent starts anew, also `kilo`: it does not
+  send a new task when it opens an old session.
 - The agent's hooks reported one session in the worker's own terminal, and it
   never changed. Without hooks a follow-up is always a new conversation. Terax
   turns the hooks of `opencode`, `openclaude`, `commandcode` and `kilo` on when it starts

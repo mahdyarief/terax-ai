@@ -537,7 +537,7 @@ it("holds claimed workers when reserve fails, also after the bar closed", async 
         return { runs: [], members: shown };
       }
       if (request.kind === "reserve") {
-        if (full) throw new Error("conflict");
+        if (full) throw new Error("limit_reached");
         return { runs: [], approvalId: "ticket", members: shown };
       }
       return { runs: [] };
@@ -560,7 +560,7 @@ it("holds claimed workers when reserve fails, also after the bar closed", async 
   const bar = await open();
   fireEvent.click(bar.getByRole("button", { name: "Approve 1" }));
   expect((await bar.findByRole("alert")).textContent).toContain(
-    "Too many workers are running",
+    "Three workers are already open",
   );
   expect(kinds(send)).not.toContain("approve");
   bar.unmount();
