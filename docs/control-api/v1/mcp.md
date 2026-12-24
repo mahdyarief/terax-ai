@@ -243,7 +243,13 @@ closed tasks.
 - Loading uses the human-only action `claimProposals { ids }` with 1 to 4
   distinct ids. It returns `members` in the requested order and is all or
   nothing: if one id is expired or already claimed, none is taken.
-- A Space runs at most 4 workers.
+- A Space runs at most 4 workers, over all agents together.
+- A worker opens as a sub tab of its agent's main tab: two `opencode` workers
+  share the main tab "OpenCode", a `codex` worker gets "Codex". A custom command
+  has a main tab of its own, under its name. The coordinator is alone in its main
+  tab, also when it runs the same agent. Opening a worker brings nothing to the
+  front, and `name` names the sub tab. The main tab goes with its last tab; the
+  next worker of that agent then gets a new one at the end of the strip.
 - `agent_assign`/`task_create` target an existing worker and create a follow-up
   run in that worker's tab, under its name; they require human review before
   launch. The run takes the old one's place, so it also works with 4 workers
@@ -311,7 +317,8 @@ It continues only when all of this holds:
 
 The follow-up runs in the old worker's tab: same place, same name, and no tab
 comes or goes. That also holds when it starts a new conversation. It gets a tab
-of its own, named `<name>-next`, and the old one is left alone, when the old
+of its own in the same main tab, named `<name>-next`, and the old one is left
+alone, when the old
 worker is still busy, a person took it over or typed there after its report, or
 another next task already waits for it. A tab a person closed is not reopened.
 
