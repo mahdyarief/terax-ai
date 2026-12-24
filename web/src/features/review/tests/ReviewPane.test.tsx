@@ -14,6 +14,7 @@ import {
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReviewAgent } from "../model";
+import { selectReviewPull } from "../pullSelection";
 import { kept, ReviewPane } from "../ReviewPane";
 
 const commands = vi.hoisted(() => ({
@@ -24,6 +25,8 @@ const commands = vi.hoisted(() => ({
   reviewUndo: vi.fn(),
   reviewRestorePreview: vi.fn(),
   reviewRestore: vi.fn(),
+  githubItem: vi.fn(),
+  githubFiles: vi.fn(),
 }));
 vi.mock("@/core/commands", () => ({ commands }));
 
@@ -150,6 +153,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  selectReviewPull(undefined);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -365,4 +369,32 @@ it("keeps a comment when the pane is built again", async () => {
     ).value,
   ).toBe("a thought");
   expect(await screen.findByText("new")).toBeTruthy();
+});
+
+it("shows a pull request of this repository and goes back to the local changes", async () => {
+  const repo = { host: "github.com", owner: "ada", name: "harbor" };
+  commands.githubItem.mockResolvedValue({
+    repo,
+    number: 3,
+    title: "Carts get lost",
+    url: "https://github.com/ada/harbor/issues/3",
+    state: "open",
+    author: "grace",
+    body: "",
+    createdAt: new Date().toISOString(),
+    pull: null,
+    comments: [],
+    earlier: 0,
+  });
+  open();
+  await screen.findByRole("option", { name: /a\.ts/ });
+  selectReviewPull({ folder: "/other", repo, number: 3 });
+  flush();
+  expect(screen.queryByText("Review · #3")).toBeNull();
+  selectReviewPull({ folder: "/repo", repo, number: 3 });
+  flush();
+  await screen.findByRole("heading", { name: "Carts get lost" });
+  expect(screen.queryByRole("option", { name: /a\.ts/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Local changes" }));
+  await screen.findByRole("option", { name: /a\.ts/ });
 });

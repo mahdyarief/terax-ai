@@ -1649,19 +1649,29 @@ export function App(props: {
     if (!info) throw new Error("No Git repository at this path.");
     open({ kind: "gitHistory", repoRoot: info.repoRoot, branch: info.branch });
   }
+  let reviewRequest = 0;
   /** The review beside the terminal; where there is no room, in front. */
-  async function openReview() {
+  async function openReview(
+    pull?: WindowEventMap["terax:open-github-item"]["detail"],
+  ) {
     const spaceId = meta()?.id;
-    const path = repository.graphPath() ?? explorerRoot();
-    if (!spaceId || !path) return;
+    const path = pull?.folder ?? repository.graphPath() ?? explorerRoot();
+    if (!spaceId || !path || !localSpace()) return;
+    const request = ++reviewRequest;
     const info = await commands.gitResolveRepo(path, null);
-    if (spaceId !== meta()?.id) return;
+    if (request !== reviewRequest || spaceId !== meta()?.id || !localSpace())
+      return;
     if (!info) throw new Error("No Git repository at this path.");
     setDrawer(false);
+    const { selectReviewPull } = await import("@/features/review/pullSelection");
+    if (request !== reviewRequest || spaceId !== meta()?.id) return;
+    const select = () =>
+      selectReviewPull(pull && { ...pull, folder: info.repoRoot });
     const known = space()?.tabs.find(
       (tab) => tab.kind === "review" && tab.repoRoot === info.repoRoot,
     );
     if (known) {
+      select();
       focusTab(known.id);
       return;
     }
@@ -1672,13 +1682,22 @@ export function App(props: {
       tab: { kind: "review", repoRoot: info.repoRoot },
       activate: false,
     });
-    if (id == null || spaceId !== meta()?.id) return;
+    if (id == null || request !== reviewRequest || spaceId !== meta()?.id) return;
+    select();
     if (window.innerWidth >= 900 && current != null) {
       if (cards.many()) await joinCard(id, nextCard());
       else await splitTab(id, "right", current);
     }
     focusTab(id);
   }
+  const onPullReview = (event: WindowEventMap["terax:open-github-item"]) => {
+    void openReview(event.detail).catch(reportError);
+  };
+  window.addEventListener("terax:open-github-item", onPullReview);
+  onCleanup(() => {
+    reviewRequest++;
+    window.removeEventListener("terax:open-github-item", onPullReview);
+  });
   function openFile(path: string, pin = false) {
     void previews.openFile(path, pin).catch(reportError);
   }
