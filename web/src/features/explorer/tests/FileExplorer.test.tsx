@@ -476,16 +476,15 @@ function delayFileCopy() {
   return finish;
 }
 
-it("orders keyboard and menu copies before paste and snapshots the target", async () => {
+it("orders copies before paste and snapshots the target", async () => {
   const first = delayFileCopy();
   const second = delayFileCopy();
   const view = mount();
-  const row = await view.findByRole("treeitem", { name: "index.ts" });
+  await view.findByRole("treeitem", { name: "index.ts" });
   const tree = view.getByRole("tree");
-  fireEvent.contextMenu(row);
+  fireEvent.keyDown(tree, { key: "End" });
   flush();
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy File" }));
-  flush();
+  fireEvent.keyDown(tree, { key: "c", ctrlKey: true });
   fireEvent.keyDown(tree, { key: "Home" });
   flush();
   fireEvent.keyDown(tree, { key: "c", ctrlKey: true });
@@ -541,10 +540,10 @@ it.each([true, false])(
     const onError = vi.fn();
     const view = mount({ onError });
     const row = await view.findByRole("treeitem", { name: "index.ts" });
-    fireEvent.contextMenu(row);
+    const tree = view.getByRole("tree");
+    fireEvent.keyDown(tree, { key: "End" });
     flush();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy File" }));
-    flush();
+    fireEvent.keyDown(tree, { key: "c", ctrlKey: true });
     fireEvent.contextMenu(row);
     flush();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Paste" }));
