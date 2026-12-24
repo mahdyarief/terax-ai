@@ -932,11 +932,12 @@ mod tests {
         let text = start_text(&team, &settings, Reach::Cli(None)).unwrap();
         assert!(text.contains("You coordinate CLI workers in this Terax Space"));
         assert!(text.contains(
-            "terax agent spawn --tab <name> --provider <agent> --brief \"<text>\" --request-id <id> [--title \"<title>\"] [--task <n>]"
+            "`agent spawn --tab <name> --provider <agent> --brief \"<text>\" --request-id <id> [--title \"<title>\"] [--task <n>]"
         ));
-        assert!(text.contains("terax agent wait"));
-        assert!(text.contains("terax agent list"));
-        assert!(text.contains("terax task complete"));
+        assert!(text.contains("`terax task create"), "without a bundled CLI");
+        assert!(text.contains("`agent wait`"));
+        assert!(text.contains("`agent list`"));
+        assert!(text.contains("`task complete`"));
         assert!(text.contains(DEFAULT_INSTRUCTIONS));
         assert!(text.contains("Agents turned on:"));
         assert!(text.contains("claude, codex"));
@@ -1133,7 +1134,7 @@ mod tests {
         let text = launch.argv.last().unwrap();
         assert!(text.contains("MCP server terax_pane"), "{text}");
         assert!(text.contains(&format!("run the program {quoted} with agent spawn")), "{text}");
-        assert!(!text.contains("`terax agent spawn"));
+        assert!(!text.contains("`agent spawn"));
     }
 
     #[test]

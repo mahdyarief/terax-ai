@@ -298,18 +298,18 @@ pub(super) fn finished_own(
 }
 
 pub(super) fn limit_reached(finished_own: bool, cli: Option<&str>) -> Value {
-    let named = crate::modules::agent_adapters::reach::named(cli);
+    let program = crate::modules::agent_adapters::reach::program(cli);
     let advice = if finished_own {
         format!(
             "Three workers are already open, and at least one has finished. Give it this task with \
-             agent_assign, or run{named} `terax agent assign --tab <name> --brief <text> --request-id <id>` \
-             on the command line. For another agent, use agent_stop, or run \
-             `terax agent stop --tab <name> --request-id <id>`, to end a finished worker, then \
+             agent_assign, or run `{program} agent assign --tab <name> --brief <text> --request-id <id>` \
+             on the command line. For another agent, use agent_stop, or the \
+             same program with `agent stop --tab <name> --request-id <id>`, to end a finished worker, then \
              try again."
         )
     } else {
         format!(
-            "Three workers are already running. Use agent_wait, or run{named} `terax agent wait` on the \
+            "Three workers are already running. Use agent_wait, or run `{program} agent wait` on the \
              command line, and try again."
         )
     };
@@ -355,15 +355,15 @@ mod tests {
         let quoted = serde_json::to_string(cli).unwrap();
         let stop = limit_reached(true, Some(cli));
         let advice = stop["advice"].as_str().unwrap();
-        assert!(advice.contains("`terax agent stop --tab"), "{advice}");
+        assert!(advice.contains("same program with `agent stop --tab"), "{advice}");
         let assign = advice
-            .find(&format!("run (`terax` means {quoted}) `terax agent assign --tab"))
+            .find(&format!("run `{quoted} agent assign --tab"))
             .unwrap();
         assert!(assign < advice.find("agent stop").unwrap(), "the free worker first: {advice}");
         assert_eq!(advice.matches(cli).count(), 1, "{advice}");
         let wait = limit_reached(false, Some(cli));
         let advice = wait["advice"].as_str().unwrap();
-        assert!(advice.contains(&format!("run (`terax` means {quoted}) `terax agent wait`")), "{advice}");
+        assert!(advice.contains(&format!("run `{quoted} agent wait`")), "{advice}");
         let bare = limit_reached(false, None);
         assert_eq!(
             bare["advice"],

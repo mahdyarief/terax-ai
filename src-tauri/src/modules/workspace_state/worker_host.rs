@@ -5059,7 +5059,7 @@ pub(super) mod tests {
             AutoResult::LimitReached(value) => {
                 assert_eq!(value["status"], "limit_reached");
                 let advice = value["advice"].as_str().unwrap();
-                assert!(advice.contains("terax agent stop --tab"), "{advice}");
+                assert!(advice.contains("same program with `agent stop --tab"), "{advice}");
             }
             _ => panic!("expected limit_reached"),
         }

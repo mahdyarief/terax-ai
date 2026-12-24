@@ -1214,7 +1214,7 @@ async function monitorFlow(run) {
   const wakes = run.events().filter((e) => e.event === "wait-return" && e.changed === true);
   check("nothing else woke it", wakes.length === 1, String(wakes.length));
   const ended = await run.waitEvent("the coordinator looked: ended", (e) => e.event === "look" && e.label === "ended", 10_000);
-  check("no terminal has the agent any more", agentsIn(ended).length === 0 && ended.agents.length === 0, JSON.stringify(ended.terminals));
+  check("no terminal has the agent any more", agentsIn(ended).length === 0 && ended.agents.workers?.length === 0 && /^You have no worker/.test(ended.agents.next), JSON.stringify(ended.terminals));
   await run.openPanel(narrow);
   await run.wait("the narrow window shows it too", 10_000, async () => (await run.status(narrow, 1)) === "Needs you");
   await run.shot("monitor-3-ended");

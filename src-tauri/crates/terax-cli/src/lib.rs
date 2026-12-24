@@ -876,7 +876,11 @@ pub(crate) fn wait_state(
     tasks_offered: &mut bool,
     mut call: impl FnMut(&str) -> Result<Value, terax_sdk::Error>,
 ) -> Result<WaitState, CliError> {
-    let agents = call("agent_list").map_err(wait_error)?;
+    let mut agents = call("agent_list").map_err(wait_error)?;
+    // Without workers the list is an answer with a hint.
+    if let Some(workers) = agents.get_mut("workers") {
+        agents = workers.take();
+    }
     let tasks = if *tasks_offered {
         match call("task_list") {
             Ok(response) => task_items(&response),
@@ -1672,6 +1676,13 @@ mod wait_tests {
         );
         assert_eq!(result["changed"], false);
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_wait_reads_a_list_without_workers_as_empty() {
+        let hint = json!({"workers":[],"next":"You have no worker."});
+        let state = wait_state(&mut false, |_| Ok(hint.clone())).unwrap();
+        assert_eq!(state.agents, json!([]));
     }
 
     #[test]

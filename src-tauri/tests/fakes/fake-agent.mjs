@@ -334,11 +334,10 @@ function runCli(command, label) {
   return parsed;
 }
 
-// The CLI a text names: once for its `terax`, or as the way without the tools.
+// The CLI a text names: in its first whole command, or as the way without the tools.
 function programFrom(text) {
-  const match = /`terax` means ("(?:[^"\\]|\\.)*")/.exec(text) ?? /run the program (.+?) with (?:agent spawn|task report)/.exec(text);
-  if (match) return decodeProgram(match[1]);
-  return text.includes("`terax ") ? "terax" : null;
+  const match = /run the program (.+?) with (?:agent spawn|task report)/.exec(text) ?? /`("(?:[^"\\]|\\.)*"|\S+) task (?:create|report) /.exec(text);
+  return match ? decodeProgram(match[1]) : null;
 }
 function decodeProgram(raw) {
   const text = raw.trim();

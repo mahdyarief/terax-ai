@@ -50,8 +50,9 @@ pub(super) fn is_help(arg: &str) -> bool {
     matches!(arg, "--help" | "-h")
 }
 
+/// Without the name of this program: a model ran the word it read here.
 fn usage(command: &str) -> String {
-    let forms: Vec<_> = super::help::forms(command).map(|form| format!("`terax {form}`")).collect();
+    let forms: Vec<_> = super::help::forms(command).map(|form| format!("`{form}`")).collect();
     format!("Use: {}", forms.join(" or "))
 }
 
@@ -459,7 +460,7 @@ mod tests {
 
     #[test]
     fn a_refusal_names_every_option_as_typed_and_ends_with_the_form() {
-        const SPAWN: &str = "Use: `terax agent spawn --tab <name> --provider <agent> \
+        const SPAWN: &str = "Use: `agent spawn --tab <name> --provider <agent> \
             --brief \"<text>\" --request-id <id> [--title \"<title>\"] [--task <n>] \
             [--model <model>] [--new-worker]`";
         for (args, problems) in [
@@ -472,19 +473,19 @@ mod tests {
         }
         assert_eq!(
             run(&["task", "complete", "--tab", "w", "--revision"]).unwrap_err(),
-            "invalid_params: option requires a value: --revision. Use: `terax task complete --tab <name> --revision <n>`"
+            "invalid_params: option requires a value: --revision. Use: `task complete --tab <name> --revision <n>`"
         );
         assert_eq!(
             run(&["agent", "status", "--tab", "w", "--brief", "b"]).unwrap_err(),
-            "invalid_params: unexpected field: --brief. Use: `terax agent status --tab <name>`"
+            "invalid_params: unexpected field: --brief. Use: `agent status --tab <name>`"
         );
         let wait = run(&["agent", "wait", "--seconds", "0", "--bogus", "1"]).unwrap_err();
         assert_eq!(
             wait,
             "invalid_params: --seconds must be from 1 to 600; unknown option: --bogus. \
-             Use: `terax agent wait [--since <cursor>] [--seconds <1-600>]`"
+             Use: `agent wait [--since <cursor>] [--seconds <1-600>]`"
         );
-        assert!(run(&["agent", "start"]).unwrap_err().contains("`terax agent spawn --tab"));
+        assert!(run(&["agent", "start"]).unwrap_err().contains("`agent spawn --tab"));
     }
 
     #[test]
