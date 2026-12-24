@@ -13,7 +13,6 @@ import {
   type TabPointerGesture,
   tabDragStarted,
 } from "@/features/tabs/tabPointerGesture";
-import { FolderIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
 import { defaultShellPath } from "@/features/terminal/lib/shells";
 import { type MenuAction, MenuActions } from "@/ui/menu-items";
@@ -24,6 +23,7 @@ import {
   Cancel01Icon,
   CancelCircleIcon,
   ComputerTerminal02Icon,
+  Folder01Icon,
   GitBranchIcon,
   LayoutTwoColumnIcon,
   LayoutTwoRowIcon,
@@ -881,7 +881,6 @@ export function TabBar(props: {
                               {(item) => (
                                 <MainTabIcon
                                   main={item()}
-                                  name={labelOf(tab())}
                                   agents={props.agents}
                                 />
                               )}
@@ -954,8 +953,8 @@ export function TabBar(props: {
               props.spaceId === null || (!!props.groups && !props.onNewGroup)
             }
             class={[
-              "relative flex size-6 shrink-0 items-center justify-center text-koma-dim transition-colors hover:bg-koma-hover hover:text-koma-fg pointer-coarse:w-9",
-              props.groups ? "rounded-full bg-koma-hover" : "rounded-md",
+              "flex size-6 shrink-0 items-center justify-center rounded-md text-koma-dim transition-colors hover:bg-koma-hover hover:text-koma-fg pointer-coarse:w-9",
+              !!props.groups && "bg-koma-hover",
             ]}
             aria-expanded={
               props.groups ? undefined : newTabMenuOpen() ? "true" : "false"
@@ -1013,7 +1012,6 @@ function DropIndicator() {
 
 function MainTabIcon(props: {
   main: MainTab;
-  name: string;
   agents?: TabAgents;
 }) {
   const tab = () => props.main.tabs[0];
@@ -1025,7 +1023,7 @@ function MainTabIcon(props: {
         fallback={
           <Show
             when={isPrivate(tab())}
-            fallback={<FolderIcon name={props.name} width={16} height={16} />}
+            fallback={<Icon icon={Folder01Icon} size={14} strokeWidth={2} />}
           >
             <TabIcon tab={tab()} />
           </Show>
