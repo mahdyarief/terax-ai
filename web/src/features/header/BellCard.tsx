@@ -44,6 +44,7 @@ const statusLabels: Record<AgentState, string> = {
 export type BellDecision = {
   tabId: number;
   leafId: number;
+  agent?: string;
   permission: PendingPermission;
 };
 

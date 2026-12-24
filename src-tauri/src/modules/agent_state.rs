@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 use specta::Type;
 use tauri::{AppHandle, Manager, Webview};
-use terax_control_protocol::hook::AgentEvent;
+use terax_control_protocol::hook::{AgentEvent, AgentName};
 use terax_state::agents::policy::{
     display_agent, AgentNotification, AgentSource, NotificationEffect, NotificationFocus,
     NotificationSettings, NotificationState,
@@ -141,6 +141,25 @@ impl AgentService {
                 }
             });
         }
+    }
+
+    /// Adds to each decision a browser gets the agent that asks, so its bell can
+    /// leave a muted one out of the count.
+    pub(super) fn name_deciders(&self, mut rows: serde_json::Value) -> serde_json::Value {
+        let number = |value: &serde_json::Value| u32::try_from(value.as_u64()?).ok();
+        let registry = self.lock();
+        for row in rows.as_array_mut().into_iter().flatten() {
+            let (Some(tab), Some(leaf)) = (number(&row["tabId"]), number(&row["leafId"])) else {
+                continue;
+            };
+            let agent = registry.windows.values().find_map(|owner| {
+                owner.agents.agent(owner.agents.pty_in(leaf, tab)?)
+            });
+            if let Some(agent) = agent {
+                row["agent"] = agent.agent.as_str().into();
+            }
+        }
+        rows
     }
 
     /// Adds to each listed terminal the agent in it, what is known about that
@@ -679,7 +698,7 @@ pub(crate) fn close_window(app: &AppHandle, label: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use terax_control_protocol::hook::{AgentName, HookFacts, HookKind};
+    use terax_control_protocol::hook::{HookFacts, HookKind};
 
     fn event(kind: HookKind, session_id: Option<&str>) -> AgentEvent {
         AgentEvent {
@@ -921,6 +940,42 @@ mod tests {
     }
 
     #[test]
+    fn muting_an_agent_holds_for_every_space_and_names_only_known_agents() {
+        let mut bell = NotificationState::default();
+        let act = |bell: &mut NotificationState, agent: &str, muted| {
+            let action = AgentAcknowledgement::MuteAgent { agent: agent.into(), muted };
+            apply_bell_action(bell, "a", action, 1, |_| false)
+        };
+        assert!(act(&mut bell, "claude", true).unwrap().0);
+        assert!(!act(&mut bell, "claude", true).unwrap().0);
+        assert!(act(&mut bell, "not-an-agent", true).is_err());
+        assert_eq!(bell.muted_agents().iter().collect::<Vec<_>>(), ["claude"]);
+        assert!(act(&mut bell, "claude", false).unwrap().0);
+        assert!(bell.muted_agents().is_empty());
+    }
+
+    #[test]
+    fn a_browser_decision_names_the_agent_that_asks() {
+        let service = AgentService::default();
+        let mut agents = WindowAgents::default();
+        let _ = agents.open(7, Some(3), Some(5));
+        let _ = agents.apply(
+            7,
+            ModelEvent::Signal { id: 7, kind: SignalKind::Started, agent: Some("codex"), at: 1 },
+            1,
+        );
+        service.lock().windows.insert("main".into(), Owner { agents, ..Default::default() });
+        let rows = serde_json::json!([{ "tabId": 5, "leafId": 3 }, { "tabId": 5, "leafId": 4 }]);
+        assert_eq!(
+            service.name_deciders(rows),
+            serde_json::json!([
+                { "tabId": 5, "leafId": 3, "agent": "codex" },
+                { "tabId": 5, "leafId": 4 },
+            ])
+        );
+    }
+
+    #[test]
     fn duplicate_hooks_never_rewrite_and_stale_ids_are_ignored() {
         let e = event(HookKind::Prompt, Some("sess-1"));
         assert_eq!(
@@ -1033,6 +1088,10 @@ pub enum AgentAcknowledgement {
         leaf_id: u32,
         muted: bool,
     },
+    MuteAgent {
+        agent: String,
+        muted: bool,
+    },
     Skip,
     Undo {
         token: String,
@@ -1097,6 +1156,11 @@ fn apply_bell_action(
             leaf_id,
             muted,
         } => bell.mute(tab_id, leaf_id, muted, now, allows),
+        // For every Space, so not limited to the lines `allows` shows.
+        AgentAcknowledgement::MuteAgent { agent, muted } => {
+            let agent = AgentName::parse(&agent).ok_or("unknown agent")?;
+            bell.mute_agent(agent.as_str(), muted)
+        }
         AgentAcknowledgement::Skip => {
             let mut random = [0u8; 16];
             getrandom::fill(&mut random).map_err(|_| "Could not create an undo token")?;
