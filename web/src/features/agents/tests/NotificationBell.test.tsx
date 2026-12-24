@@ -153,3 +153,45 @@ it("handles a command failure and a request that already ended", async () => {
   ).toBeDefined();
   expect(deny.disabled).toBe(true);
 });
+
+it("uses the Skip token returned for a paired browser and sends it back to Undo", async () => {
+  native.agentAcknowledge.mockClear();
+  native.agentAcknowledge.mockImplementation(async ({ kind }) =>
+    kind === "skip" ? "issued-token" : null,
+  );
+  render(() => (
+    <NotificationBell
+      webDecisions={[]}
+      summary={{
+        ...summary,
+        history: [
+          {
+            id: "n1",
+            source: "terminal",
+            agent: "codex",
+            kind: "finished",
+            tabId: 2,
+            leafId: 3,
+            title: "Codex finished",
+            at: Date.now(),
+            read: false,
+            group: "new",
+            muted: false,
+          },
+        ],
+      }}
+      onActivate={vi.fn()}
+    />
+  ));
+  screen.getByRole("button", { name: "Agent notifications" }).click();
+  (await screen.findByRole("button", { name: "Skip all" })).click();
+  expect(native.agentAcknowledge).toHaveBeenCalledWith({
+    kind: "read-history",
+  });
+  expect(native.agentAcknowledge).toHaveBeenCalledWith({ kind: "skip" });
+  (await screen.findByRole("button", { name: "Undo" })).click();
+  expect(native.agentAcknowledge).toHaveBeenCalledWith({
+    kind: "undo",
+    token: "issued-token",
+  });
+});

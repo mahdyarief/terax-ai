@@ -3,6 +3,7 @@ import {
   requestPermission,
   sendNotification,
 } from "@tauri-apps/plugin-notification";
+import type { AgentFocus_Deserialize } from "@/core/commands";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
 
 export type OsNotificationResult = "requested" | "denied" | "failed";
@@ -60,4 +61,50 @@ export async function testAgentOsNotification(
     playAgentNotificationSound();
   }
   return result;
+}
+
+export function relativeNotificationTime(at: number): string {
+  const minutes = Math.floor((Date.now() - at) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
+}
+
+export function awayDuration(ms: number): string | undefined {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 5) return;
+  const hours = Math.floor(minutes / 60);
+  return [hours && `${hours}h`, minutes % 60 && `${minutes % 60}m`]
+    .filter(Boolean)
+    .join(" ");
+}
+
+export function reportBrowserBellFocus(
+  send: (focus: AgentFocus_Deserialize) => Promise<unknown>,
+): () => void {
+  let last: boolean | undefined;
+  let queued = Promise.resolve();
+  let disposed = false;
+  const report = () => {
+    const windowFocused = document.hasFocus() && !document.hidden;
+    if (windowFocused === last) return;
+    last = windowFocused;
+    queued = queued
+      .then(async () => {
+        if (!disposed)
+          await send({ windowFocused, visibleLeaves: [], focusedLeaf: null });
+      })
+      .catch((error) => console.error(error));
+  };
+  window.addEventListener("focus", report);
+  window.addEventListener("blur", report);
+  document.addEventListener("visibilitychange", report);
+  report();
+  return () => {
+    disposed = true;
+    window.removeEventListener("focus", report);
+    window.removeEventListener("blur", report);
+    document.removeEventListener("visibilitychange", report);
+  };
 }

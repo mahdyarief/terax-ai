@@ -2,13 +2,10 @@ pub mod managed;
 pub mod policy;
 pub mod reducer;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use managed::{ManagedAgent, ManagedPhase, ManagedRegistration, ManagedReview};
-use policy::{
-    AgentNotification, NotificationIntent,
-    NotificationKind, NotificationState,
-};
+use policy::{AgentNotification, NotificationIntent, NotificationKind, NotificationState};
 use reducer::{
     accepted_notification, attention_order, reduce_agent, Agent, AgentState, ModelEvent, SignalKind,
 };
@@ -90,14 +87,13 @@ pub struct AgentsSummary<'a> {
     pub attention_queue: Vec<u32>,
     pub next_waiting: Option<u32>,
     pub away_since: Option<u64>,
-    pub history: &'a VecDeque<AgentNotification>,
+    pub history: Vec<&'a AgentNotification>,
 }
 
 #[derive(Default)]
 pub struct WindowAgents {
     terminals: BTreeMap<u32, Terminal>,
     managed: BTreeMap<u32, ManagedAgent>,
-    pub notifications: NotificationState,
 }
 
 impl WindowAgents {
@@ -436,7 +432,12 @@ impl WindowAgents {
         best
     }
 
-    pub fn summary(&self) -> AgentsSummary<'_> {
+    pub fn summary<'a>(
+        &self,
+        notifications: &'a NotificationState,
+        away_since: Option<u64>,
+        allows: impl Fn(&AgentNotification) -> bool,
+    ) -> AgentsSummary<'a> {
         let live = || self.terminals.values().filter_map(Terminal::live);
         let ranked = attention_order(live(), true);
         let next_waiting = ranked
@@ -444,19 +445,33 @@ impl WindowAgents {
             .max_by_key(|a| (a.attention_since, std::cmp::Reverse(a.pty_id)))
             .map(|a| a.pty_id);
         let waiting_count = ranked.len();
-        let history = self.notifications.history();
+        let history: Vec<_> = notifications
+            .history()
+            .iter()
+            .filter(|line| allows(line))
+            .collect();
         AgentsSummary {
             active_count: live().count(),
             waiting_count,
             unread_count: history.iter().filter(|n| !n.read).count(),
-            badge: waiting_count
+            badge: ranked
+                .iter()
+                .filter(|agent| {
+                    let Some(terminal) = self.terminals.get(&agent.pty_id) else {
+                        return false;
+                    };
+                    !terminal
+                        .leaf_id
+                        .is_some_and(|leaf| notifications.is_muted(terminal.tab_id, leaf))
+                })
+                .count()
                 + history
                     .iter()
                     .filter(|n| !n.read && n.target.kind != NotificationKind::Attention)
                     .count(),
             attention_queue: ranked.into_iter().map(|a| a.pty_id).collect(),
             next_waiting,
-            away_since: None,
+            away_since,
             history,
         }
     }

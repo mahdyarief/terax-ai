@@ -184,6 +184,7 @@ it("uses the Rust badge, acknowledges history and activates a notification", asy
         unreadCount: 11,
         badge: badge(),
         attentionQueue: [],
+        awaySince: null,
         history: [
           {
             id: "finished",
@@ -195,6 +196,8 @@ it("uses the Rust badge, acknowledges history and activates a notification", asy
             leafId: 3,
             title: "Finished",
             kind: "finished",
+            group: "new",
+            muted: false,
           },
         ],
       }}
