@@ -12,7 +12,6 @@ import {
   type Component,
   createEffect,
   createSignal,
-  onSettled,
   Show,
 } from "solid-js";
 import { OsIcon } from "./OsIcon";
@@ -80,6 +79,7 @@ export function WorkspaceInputBar(props: {
     cwd?: string | null;
   }>;
   leafId?: number;
+  ptyId?: number;
   block: boolean;
   terminal: boolean;
   cwd: string | null;
@@ -91,26 +91,29 @@ export function WorkspaceInputBar(props: {
       ? { Shell: props.prompt, leaf: props.leafId }
       : undefined;
   const [shell, setShell] = createSignal<string>();
-  let shellRequested = false;
-  let disposed = false;
-  onSettled(() => () => {
-    disposed = true;
-  });
   createEffect(
-    () => ({
-      open: props.block,
-      terminal: props.terminal,
-    }),
-    ({ open, terminal }) => {
-      if (open && terminal && props.native && !shellRequested) {
-        shellRequested = true;
-        void commands
-          .ptyShellName()
-          .then((value) => {
-            if (!disposed) setShell(value || undefined);
-          })
-          .catch(() => {});
-      }
+    () =>
+      props.block && props.terminal && props.native
+        ? { leaf: props.leafId, pty: props.ptyId }
+        : null,
+    (target) => {
+      setShell(undefined);
+      if (!target || (target.leaf !== undefined && target.pty === undefined))
+        return;
+      let current = true;
+      const request =
+        target.pty !== undefined
+          ? commands.ptySessionShell(target.pty)
+          : commands.ptyShellName();
+      void request
+        .then((value) => {
+          if (current)
+            setShell(value?.split(/[\\/]/).pop()?.replace(/\.exe$/i, "") || undefined);
+        })
+        .catch(() => {});
+      return () => {
+        current = false;
+      };
     },
   );
 

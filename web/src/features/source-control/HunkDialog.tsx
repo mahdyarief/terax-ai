@@ -5,7 +5,7 @@ import {
   type GitFileDiff_Serialize,
   type WorkspaceEnv,
 } from "@/core/commands";
-import { notifyRepositoryChanged } from "@/core/gitChanges";
+import { notifyRepositoryChanged, requestFileRefresh } from "@/core/gitChanges";
 import { errorMessage } from "@/core/errorMessage";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
@@ -80,7 +80,10 @@ export function HunkDialog(props: {
         },
         workspace,
       );
-      if (result.applied) notifyRepositoryChanged(repoRoot, workspace);
+      if (result.applied) {
+        if (mode === "revert") requestFileRefresh(repoRoot, workspace, [path]);
+        notifyRepositoryChanged(repoRoot, workspace);
+      }
       if (!active) return;
       if (result.applied)
         setMessage(

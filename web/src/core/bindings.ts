@@ -1460,6 +1460,11 @@ export type GitDiffSummary_Deserialize = {
 	from: DiffSide_Deserialize,
 	to: DiffSide_Deserialize,
 	mergeBase?: string | null,
+	/**
+	 *  Paths a compared snapshot could not record, such as a nested repository
+	 *  without a commit. Nothing in them is listed, changed or not.
+	 */
+	leftOut: string[],
 };
 
 export type GitDiffSummary_Serialize = {
@@ -1472,6 +1477,11 @@ export type GitDiffSummary_Serialize = {
 	from: DiffSide_Serialize,
 	to: DiffSide_Serialize,
 	mergeBase: string | null,
+	/**
+	 *  Paths a compared snapshot could not record, such as a nested repository
+	 *  without a commit. Nothing in them is listed, changed or not.
+	 */
+	leftOut: string[],
 };
 
 export type GitFileDiff = GitFileDiff_Serialize | GitFileDiff_Deserialize;

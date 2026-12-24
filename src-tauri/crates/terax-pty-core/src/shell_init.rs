@@ -213,6 +213,9 @@ fn apply_common(
     cmd.env("TERAX_TERMINAL", "1");
     if blocks {
         cmd.env("TERAX_BLOCKS", "1");
+    } else {
+        // A nested terminal can inherit its parent's block-mode setting.
+        cmd.env_remove("TERAX_BLOCKS");
     }
     let appimage_overrides = appimage::appimage_env_overrides();
     let clean_path = match appimage_overrides.iter().find(|(key, _)| *key == "PATH") {
@@ -888,6 +891,7 @@ mod windows {
             }
             (ShellKind::Fish, WslShellIntegration::Fish) => {
                 args.push("env".to_string());
+                args.push("TERAX_TERMINAL=1".to_string());
                 args.push("fish_features=no-mark-prompt".to_string());
                 args.push(shell_path.to_string());
                 args.push("-i".to_string());
@@ -1391,6 +1395,7 @@ mod windows {
                     "/home/vinicios/repo".to_string(),
                     "--exec".to_string(),
                     "env".to_string(),
+                    "TERAX_TERMINAL=1".to_string(),
                     "fish_features=no-mark-prompt".to_string(),
                     "/usr/bin/fish".to_string(),
                     "-i".to_string(),

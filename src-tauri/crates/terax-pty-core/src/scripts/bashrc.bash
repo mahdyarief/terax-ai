@@ -165,7 +165,13 @@ if [ -z "${__TERAX_HOOKS_LOADED-}" ]; then
     if _terax_pc_runs_arrays; then
       _terax_has_precmd=
       for _terax_entry in "${PROMPT_COMMAND[@]}"; do
-        [ "$_terax_entry" = _terax_precmd ] && _terax_has_precmd=1
+        # A prompt framework may wrap our old scalar in one array entry.
+        case "$_terax_entry" in
+          _terax_precmd|'_terax_precmd;'*|_terax_precmd$'\n'*)
+            _terax_has_precmd=1
+            break
+            ;;
+        esac
       done
       if [ -z "$_terax_has_precmd" ]; then
         PROMPT_COMMAND=(_terax_precmd "${PROMPT_COMMAND[@]}")
@@ -199,12 +205,14 @@ if [ -z "${__TERAX_HOOKS_LOADED-}" ]; then
   # on every command including inside PROMPT_COMMAND.
   if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] \
      || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 4 ]; }; then
+    # The marker ends with BEL: the backslash of ESC \ would escape a `$` that
+    # starts the user's own PS0.
     if [ -n "${TERAX_BLOCKS-}" ]; then
       # PS0 only expands, never executes: the arithmetic inside the array
       # subscript sets the seen flag while the unset array expands to nothing.
-      PS0='\[\e]133;C$(_terax_command)\e\\\]${_terax_noop[$((_terax_block_seen=1))]-}'"${PS0:-}"
+      PS0='\e]133;C$(_terax_command)\a${_terax_noop[$((_terax_block_seen=1))]-}'"${PS0:-}"
     else
-      PS0='\[\e]133;C$(_terax_command)\e\\\]'"${PS0:-}"
+      PS0='\e]133;C$(_terax_command)\a'"${PS0:-}"
     fi
   fi
 

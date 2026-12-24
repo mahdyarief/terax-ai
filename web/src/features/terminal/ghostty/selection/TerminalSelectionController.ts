@@ -70,6 +70,7 @@ export class TerminalSelectionController {
   private touchPress: TouchPress | null = null;
   private touchActive = false;
   private suppressTouchMenu = false;
+  private pausedDirection = 0;
   private disposed = false;
 
   constructor(private readonly options: TerminalSelectionControllerOptions) {
@@ -118,6 +119,14 @@ export class TerminalSelectionController {
 
   reconcile(): boolean {
     const tracked = this.options.model.trackedSelection?.();
+    // A native scroll sent before a reversal can move a stationary drag off the edge.
+    if (
+      this.pausedDirection &&
+      tracked !== null &&
+      !this.atScrollBoundary(this.pausedDirection)
+    ) {
+      this.updateAutoScroll();
+    }
     if (tracked === undefined || selectionsEqual(this.selection, tracked)) {
       return false;
     }
@@ -129,7 +138,8 @@ export class TerminalSelectionController {
     }
     if (!tracked) {
       this.anchorRange = null;
-      this.stopAutoScroll();
+      if (this.pointerId === null) this.stopAutoScroll();
+      else this.suspend();
     }
     this.options.onChange();
     return true;
@@ -166,7 +176,8 @@ export class TerminalSelectionController {
       target.removeEventListener("contextmenu", this.handleContextMenu);
   }
 
-  suspend(): void {
+  readonly suspend = (): void => {
+    window.removeEventListener("blur", this.suspend);
     this.cancelTouchPress();
     this.touchActive = false;
     this.stopAutoScroll();
@@ -174,11 +185,18 @@ export class TerminalSelectionController {
     const pointerId = this.pointerId;
     this.pointerId = null;
     this.mousePress = null;
-    if (!this.meaningful) this.clear();
+    if (!this.meaningful && this.selection) {
+      this.selection = null;
+      this.anchorRange = null;
+      // Output can have pruned the range already: do not clear it again.
+      if (this.options.model.trackedSelection?.() !== null)
+        this.options.model.setSelection?.(null);
+      this.options.onChange();
+    }
     if (pointerId !== null && target.hasPointerCapture?.(pointerId)) {
       target.releasePointerCapture?.(pointerId);
     }
-  }
+  };
 
   /** True while a long press has started selecting and the finger is down. */
   isTouchSelecting(): boolean {
@@ -310,6 +328,8 @@ export class TerminalSelectionController {
         ? { x: event.clientX, y: event.clientY }
         : null;
     this.options.target.setPointerCapture?.(event.pointerId);
+    // A window can lose focus without hiding the pane or releasing capture.
+    window.addEventListener("blur", this.suspend);
     this.lastClientX = event.clientX;
     this.lastClientY = event.clientY;
 
@@ -375,7 +395,7 @@ export class TerminalSelectionController {
       this.lastClientX = event.clientX;
       this.lastClientY = event.clientY;
       this.updateFocus(event);
-      this.updateAutoScroll();
+      if (this.touchActive) this.updateAutoScroll();
       return;
     }
     if (event.pointerId !== this.pointerId || !this.selection) return;
@@ -390,7 +410,7 @@ export class TerminalSelectionController {
     this.lastClientX = event.clientX;
     this.lastClientY = event.clientY;
     this.updateFocus(event);
-    this.updateAutoScroll();
+    if (this.pointerId !== null) this.updateAutoScroll();
   };
 
   private readonly handlePointerUp = (event: PointerEvent): void => {
@@ -417,18 +437,7 @@ export class TerminalSelectionController {
     if (event.pointerId !== this.pointerId) return;
     event.preventDefault();
     if (this.passedMouseDragThreshold(event)) this.updateFocus(event);
-    if (!this.meaningful) {
-      this.selection = null;
-      this.anchorRange = null;
-      this.options.model.setSelection?.(null);
-      this.options.onChange();
-    }
-    if (this.options.target.hasPointerCapture?.(event.pointerId)) {
-      this.options.target.releasePointerCapture?.(event.pointerId);
-    }
-    this.pointerId = null;
-    this.mousePress = null;
-    this.stopAutoScroll();
+    this.suspend();
   };
 
   private passedMouseDragThreshold(event: PointerEvent): boolean {
@@ -515,7 +524,13 @@ export class TerminalSelectionController {
     };
   }
 
+  private atScrollBoundary(direction: number): boolean {
+    const { offset, history } = this.options.model.scrollPosition();
+    return direction < 0 ? offset >= history : offset <= 0;
+  }
+
   private updateAutoScroll(): void {
+    this.pausedDirection = 0;
     const rect = this.options.target.getBoundingClientRect();
     if (this.lastClientY >= rect.top && this.lastClientY <= rect.bottom) {
       this.stopAutoScroll();
@@ -541,6 +556,17 @@ export class TerminalSelectionController {
           : this.lastClientY - currentRect.bottom;
       const cellHeight = Math.max(1, this.options.cellSize().height);
       const direction = Math.sign(overflow);
+      // Native scroll requests are asynchronous. Finish the drag focus on
+      // the last visible row once the viewport reports the requested edge.
+      if (this.atScrollBoundary(direction)) {
+        this.pausedDirection = direction;
+        this.updateFocus({
+          clientX: this.lastClientX,
+          clientY: this.lastClientY,
+          altKey: this.selection?.rectangular ?? false,
+        });
+        return;
+      }
       if (pendingRows !== 0 && Math.sign(pendingRows) !== direction)
         pendingRows = 0;
       if (lastFrame === null) {
@@ -564,6 +590,8 @@ export class TerminalSelectionController {
           clientY: this.lastClientY,
           altKey: this.selection?.rectangular ?? false,
         });
+        // Scrolling can prune the selection and end the drag.
+        if (this.pointerId === null) return;
       }
       this.autoScrollFrame = requestAnimationFrame(tick);
     };
@@ -571,6 +599,7 @@ export class TerminalSelectionController {
   }
 
   private stopAutoScroll(): void {
+    this.pausedDirection = 0;
     if (this.autoScrollFrame !== null)
       cancelAnimationFrame(this.autoScrollFrame);
     this.autoScrollFrame = null;
