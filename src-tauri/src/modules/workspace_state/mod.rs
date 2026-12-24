@@ -373,6 +373,19 @@ impl WorkspaceService {
         space_id: &str,
         focused_tab: Option<u32>,
     ) -> Result<serde_json::Value, AccessError> {
+        self.remote_page_view(scope, space_id, focused_tab, &[])
+    }
+
+    /// [`Self::remote_space_view`] for a page that showed the tabs in `shown`, the last
+    /// one first. When its tab is gone, the main tab that comes up next does so with the
+    /// sub tab this page had there, not the one of the desktop.
+    pub(crate) fn remote_page_view(
+        &self,
+        scope: &AccessScope,
+        space_id: &str,
+        focused_tab: Option<u32>,
+        shown: &[u32],
+    ) -> Result<serde_json::Value, AccessError> {
         if !scope.space_ids.contains(space_id) {
             return Err(AccessError::not_found("No such space."));
         }
@@ -395,10 +408,15 @@ impl WorkspaceService {
                 .filter(|tab| remote_visible(&tab.kind))
                 .map(|tab| tab.id)
                 .collect();
-            let active_tab_id = focused_tab
-                .filter(|id| tab_ids.contains(id))
-                .or_else(|| space.active_tab_id.filter(|id| tab_ids.contains(id)))
-                .or_else(|| tab_ids.first().copied());
+            let active_tab_id = focused_tab.filter(|id| tab_ids.contains(id)).or_else(|| {
+                let next = space
+                    .active_tab_id
+                    .filter(|id| tab_ids.contains(id))
+                    .or_else(|| tab_ids.first().copied())?;
+                let own = space.main_tab_members(next);
+                let before = |id: &&u32| own.contains(id) && tab_ids.contains(id);
+                Some(shown.iter().find(before).copied().unwrap_or(next))
+            });
             let tab_mru: Vec<u32> = {
                 let mut mru: Vec<u32> = space
                     .tab_mru

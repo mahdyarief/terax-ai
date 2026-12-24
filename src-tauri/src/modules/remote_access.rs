@@ -66,7 +66,7 @@ fn select_docs_for_scope(
     for token in &tokens {
         if let Some(doc) = docs.get_mut(token) {
             doc.selected_space = Some(space_id.to_string());
-            doc.focused_tab = Some(tab_id);
+            doc.focus_tab(tab_id);
             doc.needs_snapshot = true;
             doc.bump();
         }
@@ -500,7 +500,7 @@ impl SolidAccess {
             _ if topic.starts_with("space:") => {
                 let space_id = topic.strip_prefix("space:").unwrap_or_default();
                 self.workspace_service()
-                    .remote_space_view(scope, space_id, doc.focused_tab)
+                    .remote_page_view(scope, space_id, doc.focused_tab, &doc.shown_tabs)
             }
             // Null, not an error: losing this grant must not stop the page.
             _ if topic.starts_with("workers:") => {
@@ -1362,7 +1362,7 @@ impl SolidAccess {
                             if owned_space != shown {
                                 doc.selected_space = Some(owned_space.to_string());
                             }
-                            doc.focused_tab = Some(tab_id);
+                            doc.focus_tab(tab_id);
                             doc.needs_snapshot = true;
                             doc.bump();
                         }

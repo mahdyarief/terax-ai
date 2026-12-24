@@ -52,6 +52,8 @@ pub struct RemoteDocument {
     /// The active space in the last workspace view this page was sent.
     pub shown_space: Option<String>,
     pub focused_tab: Option<u32>,
+    /// The tabs this page chose, the last one first.
+    pub shown_tabs: Vec<u32>,
     /// This page already got a space of its own; it never gets a second one.
     pub own_space: bool,
     /// The space this page showed before it slept, now in another tab of the
@@ -82,6 +84,7 @@ impl RemoteDocument {
             selected_space: None,
             shown_space: None,
             focused_tab: None,
+            shown_tabs: Vec::new(),
             own_space: false,
             taken: None,
             leaving: false,
@@ -92,6 +95,13 @@ impl RemoteDocument {
             needs_snapshot: true,
             poll: 0,
         }
+    }
+
+    pub fn focus_tab(&mut self, tab_id: u32) {
+        self.focused_tab = Some(tab_id);
+        self.shown_tabs.retain(|id| *id != tab_id);
+        self.shown_tabs.insert(0, tab_id);
+        self.shown_tabs.truncate(256);
     }
 
     pub fn bump(&mut self) {

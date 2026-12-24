@@ -1795,6 +1795,19 @@ mod tests {
         };
         let sub = WorkspaceCommand::OpenTab { space_id: space.into(), tab: shell, activate: false };
         let sub = service.remote_open(app, space, sub, &stamp()).unwrap().unwrap();
+        service
+            .with_session(|s| {
+                s.model.apply(WorkspaceCommand::FocusTab { tab_id: tab }, 0.0).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        // A page whose tab is gone comes back on the sub tab it had, not the desktop's.
+        let back = |focused, shown: &[u32]| {
+            service.remote_page_view(&fixture.scope, space, focused, shown).unwrap()["activeTabId"].clone()
+        };
+        assert_eq!(back(Some(999), &[]), tab);
+        assert_eq!(back(Some(999), &[999, own, sub, tab]), sub);
+        assert_eq!(back(Some(own), &[own, sub]), own);
         let order = || -> Vec<u64> {
             let view = service.remote_space_view(&fixture.scope, space, Some(tab)).unwrap();
             view["tabs"].as_array().unwrap().iter().filter_map(|tab| tab["id"].as_u64()).collect()
