@@ -68,7 +68,7 @@ struct Continue {
 
 /// Checked against each CLI's own `--help` on 2026-12-23 (claude 2.1.357,
 /// codex 0.180.0, opencode 2.6.7, agy 1.6.1) or its documentation (pi, gemini,
-/// grok). An option that is not listed could be a subcommand, choose another
+/// grok); openclaude 0.39.2 and commandcode 1.100.1 on 2026-12-24. An option that is not listed could be a subcommand, choose another
 /// session or swallow the id, so it starts a new conversation. For opencode
 /// that includes `--server` and `--standalone`: another server may not have the
 /// session, and opencode silently creates one for an id it does not know.
@@ -143,6 +143,37 @@ const CONTINUE: &[Continue] = &[
         program: "grok",
         give: Give::Option("--resume"),
         follow_up: None,
+    },
+    Continue {
+        agent: AgentName::OpenClaude,
+        program: "openclaude",
+        give: Give::Option("--resume"),
+        follow_up: Some(FollowUp {
+            flags: &[
+                "--allow-dangerously-skip-permissions", "--chrome",
+                "--dangerously-skip-permissions", "--disable-slash-commands", "--ide",
+                "--no-chrome", "--strict-mcp-config", "--verbose", "--yolo",
+            ],
+            valued: &[
+                "--agent", "--append-system-prompt", "--effort", "--fallback-model", "--model",
+                "--permission-mode", "--plugin-dir", "--provider", "--setting-sources",
+                "--settings",
+            ],
+            brief: None,
+        }),
+    },
+    Continue {
+        agent: AgentName::CommandCode,
+        program: "commandcode",
+        give: Give::Option("--resume"),
+        follow_up: Some(FollowUp {
+            flags: &[
+                "--accept-edits", "--dangerously-skip-permissions", "--local-only",
+                "--no-auto-update", "--plan", "--skip-onboarding", "-t", "--trust", "--yolo",
+            ],
+            valued: &["--effort", "-m", "--model", "--permission-mode", "--theme"],
+            brief: None,
+        }),
     },
 ];
 
@@ -238,6 +269,8 @@ mod tests {
             (AgentName::OpenCode, vec!["opencode", "--session", id]),
             (AgentName::Grok, vec!["grok", "--resume", id]),
             (AgentName::Antigravity, vec!["agy", "--conversation", id]),
+            (AgentName::OpenClaude, vec!["openclaude", "--resume", id]),
+            (AgentName::CommandCode, vec!["commandcode", "--resume", id]),
         ] {
             assert_eq!(
                 resume_argv(agent, id),
@@ -291,6 +324,16 @@ mod tests {
             argv("codex", "codex", &["--yolo", "-c", "a=b"]),
             ["codex", "resume", "--yolo", "-c", "a=b", "s-1", "--model", "m", "next task"]
         );
+        assert_eq!(
+            argv("openclaude", "openclaude", &["--yolo", "--provider", "openai"]),
+            ["openclaude", "--yolo", "--provider", "openai", "--resume", "s-1", "--model", "m",
+                "next task"]
+        );
+        assert_eq!(
+            argv("commandcode", "/opt/commandcode", &["--yolo", "--trust"]),
+            ["/opt/commandcode", "--yolo", "--trust", "--resume", "s-1", "--model", "m",
+                "next task"]
+        );
     }
 
     #[test]
@@ -312,7 +355,15 @@ mod tests {
             ("antigravity", "agy", &[]),
             ("grok", "grok", &[]),
             ("custom-1", "command-code", &[]),
-            ("custom-1", "openclaude", &[]),
+            ("custom-1", "my-openclaude", &[]),
+            ("openclaude", "claude", &[]),
+            ("openclaude", "openclaude", &["--bare"]),
+            ("openclaude", "openclaude", &["--fork-session"]),
+            ("openclaude", "openclaude", &["mcp"]),
+            ("commandcode", "cmd", &[]),
+            ("commandcode", "commandcode", &["--no-session"]),
+            ("commandcode", "commandcode", &["--session", "x"]),
+            ("commandcode", "commandcode", &["--worktree"]),
             ("custom-1", "npx", &["claude"]),
             ("freebuff", "freebuff", &[]),
             ("mine", "claude", &[]),
@@ -399,7 +450,8 @@ mod tests {
         assert_eq!(resumed("/opt/claude").unwrap(), ["--resume", "s-1"]);
         assert_eq!(resumed("codex").unwrap(), ["resume", "s-1"]);
         assert_eq!(hook_name("custom-1", "/opt/claude"), "claude");
-        for (id, program) in [("custom-1", "openclaude"), ("claude", "codex"), ("opencode", "npx")] {
+        assert_eq!(hook_name("custom-1", "/opt/openclaude"), "openclaude");
+        for (id, program) in [("custom-1", "command-code"), ("claude", "codex"), ("opencode", "npx")] {
             assert_eq!(hook_name(id, program), id);
         }
     }

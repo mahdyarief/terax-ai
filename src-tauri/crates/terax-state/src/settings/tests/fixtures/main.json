@@ -130,6 +130,22 @@
           "kind": "manual"
         },
         "modelFlag": null
+      },
+      {
+        "id": "openclaude",
+        "command": "openclaude",
+        "brief": {
+          "kind": "argument"
+        },
+        "modelFlag": "--model"
+      },
+      {
+        "id": "commandcode",
+        "command": "commandcode",
+        "brief": {
+          "kind": "argument"
+        },
+        "modelFlag": "--model"
       }
     ],
     "stored": null

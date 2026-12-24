@@ -504,3 +504,26 @@ fn antigravity_reports_only_the_turns_of_the_main_conversation() {
     let trimmed = crate::hook::trim_payload(&with("parentConversationId", json!("c-0")), 1);
     assert!(normalize(AgentName::Antigravity, "Stop", &trimmed).is_err());
 }
+
+#[test]
+fn openclaude_reports_as_claude_and_commandcode_only_what_it_has() {
+    let payload = json!({ "session_id": "s-1", "prompt": "go", "last_assistant_message": "ok" });
+    for event in ["SessionStart", "UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd"] {
+        assert_eq!(
+            run(AgentName::OpenClaude, event, payload.clone()),
+            run(AgentName::Claude, event, payload.clone()),
+            "{event}"
+        );
+    }
+    for event in ["SessionStart", "Stop"] {
+        let facts = run(AgentName::CommandCode, event, payload.clone());
+        assert_eq!(facts.session_id.as_deref(), Some("s-1"), "{event}");
+    }
+    for event in ["UserPromptSubmit", "PermissionRequest", "Notification", "SessionEnd"] {
+        assert_eq!(
+            normalize(AgentName::CommandCode, event, &payload),
+            Err(NormalizeError::UnsupportedEvent),
+            "{event}"
+        );
+    }
+}

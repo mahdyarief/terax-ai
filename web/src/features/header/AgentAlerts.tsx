@@ -18,6 +18,8 @@ const agents = [
   "antigravity",
   "pi",
   "opencode",
+  "openclaude",
+  "commandcode",
 ] as const;
 
 export function AgentAlerts() {

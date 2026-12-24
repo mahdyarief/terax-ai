@@ -25,6 +25,8 @@ const RESUME_AGENTS = new Set([
   "pi",
   "opencode",
   "grok",
+  "openclaude",
+  "commandcode",
 ]);
 
 export type ResumeHistoryEntry = {

@@ -8,6 +8,8 @@ const LABELS: Record<string, string> = {
   opencode: "OpenCode",
   grok: "Grok",
   freebuff: "Freebuff",
+  openclaude: "OpenClaude",
+  commandcode: "CommandCode",
 };
 
 export function displayAgent(agent: string): string {

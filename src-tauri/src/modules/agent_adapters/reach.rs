@@ -7,7 +7,7 @@ use terax_state::settings::AgentBrief;
 
 use crate::modules::agent_command::ResolvedAgent;
 
-/// The MCP server every started Codex and Claude points at Terax.
+/// The MCP server every started Codex, Claude and OpenClaude points at Terax.
 pub const SERVER: &str = "terax_pane";
 
 /// The tools of that server an agent may call without a question, plus the
@@ -77,7 +77,7 @@ pub fn tools(id: &str, agent: &ResolvedAgent, cli: Option<&str>) -> Option<Vec<S
     match id {
         "codex" if stem == "codex" && !has_flag(&agent.args, "--remote")
             && !has_flag(&agent.args, "--cloud") => Some(codex_args(&quoted)),
-        "claude" if stem == "claude" => Some(claude_args(&quoted)),
+        "claude" | "openclaude" if stem == id => Some(claude_args(&quoted)),
         _ => None,
     }
 }
@@ -317,12 +317,19 @@ mod tests {
     }
 
     #[test]
-    fn only_codex_and_claude_argument_briefs_with_a_cli_get_tools() {
+    fn only_codex_and_claude_form_argument_briefs_with_a_cli_get_tools() {
         let cli = Some("/cli");
+        assert_eq!(
+            tools("openclaude", &agent("/opt/openclaude", &["--yolo"]), cli),
+            tools("claude", &agent("/opt/claude", &[]), cli)
+        );
         for (id, program) in [
             ("agy", "/opt/agy"),
             ("antigravity", "/opt/agy"),
             ("freebuff", "/opt/freebuff"),
+            ("commandcode", "/opt/commandcode"),
+            ("openclaude", "/opt/claude"),
+            ("claude", "/opt/openclaude"),
             ("mine", "/opt/claude"),
             ("claude", "/usr/bin/npx"),
             ("claude", "/opt/my-claude"),

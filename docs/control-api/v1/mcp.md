@@ -65,7 +65,7 @@ agent and task tools need all of these.
    [Configure an agent](#configure-an-agent). The SDK accepts only a loopback
    address or a local socket path. "Extra tools for agents" in
    Settings writes other MCP servers to the project files of Claude, Codex,
-   Antigravity, Freebuff and OpenCode. An agent without MCP can coordinate with the `terax` command instead,
+   Antigravity, Freebuff and OpenCode. OpenClaude and CommandCode read Claude's file, `.mcp.json`. An agent without MCP can coordinate with the `terax` command instead,
    see [CLI equivalents](#cli-equivalents).
 5. **Coordinator or worker.** A **coordinator** is a terminal pane explicitly bound by a human
    with "Bind current terminal" (`BindCoordinator`). Binding requires `manage`
@@ -291,7 +291,8 @@ repeats it, because the brief must then carry everything the worker needs.
 
 It continues only when all of this holds:
 
-- The agent is `claude`, `codex`, `opencode`, `antigravity` or `pi`, or a custom
+- The agent is `claude`, `codex`, `opencode`, `antigravity`, `pi`, `openclaude` or
+  `commandcode`, or a custom
   agent whose command starts one of their programs directly, with options Terax
   knows are safe to combine with resuming. Any other agent starts anew.
 - The agent's hooks reported one session in the worker's own terminal, and it

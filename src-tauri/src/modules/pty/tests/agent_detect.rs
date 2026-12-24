@@ -58,7 +58,7 @@ fn arms_on_pi_command() {
 
 #[test]
 fn arms_on_opencode_and_grok_commands() {
-    for agent in ["opencode", "grok"] {
+    for agent in ["opencode", "grok", "openclaude", "commandcode"] {
         let mut d = AgentDetector::new();
         assert_eq!(
             run(&mut d, &osc(&format!("133;C;{agent}"))),

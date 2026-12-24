@@ -215,6 +215,14 @@ fn event_kind(agent: AgentName, event: &str) -> Option<HookKind> {
             "Stop" => HookKind::Stop,
             _ => return None,
         },
+        // It has no event for a sent prompt or a permission question.
+        AgentName::CommandCode => match event {
+            "SessionStart" => HookKind::SessionStart,
+            "PreToolUse" => HookKind::ToolStart,
+            "PostToolUse" => HookKind::ToolEnd,
+            "Stop" => HookKind::Stop,
+            _ => return None,
+        },
         _ => match event {
             "SessionStart" => HookKind::SessionStart,
             "UserPromptSubmit" => HookKind::Prompt,

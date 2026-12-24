@@ -223,7 +223,7 @@ fn with_every_event_installed(agent: &str, windows: bool, base: &str) -> String 
 
 #[test]
 fn install_reconciles_away_stale_groups_it_no_longer_wants() {
-    for agent in ["claude", "codex", "gemini"] {
+    for agent in ["claude", "codex", "gemini", "openclaude", "commandcode"] {
         for windows in [false, true] {
             let user = "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      { \"hooks\": [ { \"type\": \"command\", \"command\": \"audit\" } ] }\n    ],\n    \"BeforeTool\": [\n      { \"hooks\": [ { \"type\": \"command\", \"command\": \"audit\" } ] }\n    ]\n  }\n}\n";
             let bloated = with_every_event_installed(agent, windows, user);
@@ -335,7 +335,7 @@ fn installed_hook_definitions_are_byte_stable_across_versions() {
 
 #[test]
 fn install_is_idempotent_per_agent_and_platform() {
-    for agent in ["claude", "codex", "gemini"] {
+    for agent in ["claude", "codex", "gemini", "openclaude", "commandcode"] {
         for windows in [false, true] {
             let once = install(agent, None, windows);
             let twice = install(agent, Some(&once), windows);
@@ -439,7 +439,7 @@ fn invalid_or_unexpected_configs_are_refused() {
 
 #[test]
 fn uninstall_removes_everything_it_installed_and_nothing_else() {
-    for agent in ["claude", "codex", "gemini"] {
+    for agent in ["claude", "codex", "gemini", "openclaude", "commandcode"] {
         let installed = install(agent, Some("{\n  \"keep\": true\n}\n"), false);
         let removed = json_after(
             spec(agent),
@@ -552,7 +552,7 @@ fn temp_files_are_private_unique_and_never_leak_a_wider_mode() {
 #[test]
 fn reconcile_leaves_empty_arrays_the_user_wrote_alone() {
     let user = "{\n  \"hooks\": {\n    \"PreToolUse\": [],\n    \"BeforeTool\": []\n  }\n}\n";
-    for agent in ["claude", "codex", "gemini"] {
+    for agent in ["claude", "codex", "gemini", "openclaude", "commandcode"] {
         let out = install(agent, Some(user), false);
         let value = parsed(&out);
         for event in ["PreToolUse", "BeforeTool"] {
@@ -722,4 +722,25 @@ fn conout_marker_matches_detector_format() {
         conout_marker("gemini", "attention"),
         "\u{1b}]777;notify;Terax;gemini;attention\u{7}"
     );
+}
+
+#[test]
+fn openclaude_and_commandcode_install_only_the_events_they_have() {
+    assert_eq!(
+        wanted("openclaude"),
+        ["SessionStart", "UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd"]
+    );
+    assert_eq!(wanted("commandcode"), ["SessionStart", "Stop"]);
+    for windows in [false, true] {
+        let value = parsed(&install("commandcode", None, windows));
+        for event in ["SessionStart", "Stop"] {
+            let group = &value["hooks"][event][0];
+            // With a matcher these events never fire.
+            assert!(group.get("matcher").is_none());
+            let hook = group["hooks"][0].as_object().unwrap();
+            assert_eq!(hook.len(), 2, "only type and command: {hook:?}");
+            assert_eq!(hook["type"], "command");
+            assert!(commands(&value, event)[0].contains(&format!("hook commandcode {event}")));
+        }
+    }
 }

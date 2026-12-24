@@ -74,6 +74,8 @@ pub fn builtin_agents() -> Vec<BuiltinAgent> {
         builtin("opencode", "opencode", flag("--prompt"), None),
         builtin("grok", "grok", Argument, Some("--model")),
         builtin(FREEBUFF, FREEBUFF, manual(), None),
+        builtin("openclaude", "openclaude", Argument, Some("--model")),
+        builtin("commandcode", "commandcode", Argument, Some("--model")),
     ]
 }
 

@@ -129,13 +129,19 @@ const PROGRAMS: Record<string, string> = {
   codex: "codex",
   agy: "antigravity",
   opencode: "opencode",
+  // Both read the project file of Claude.
+  openclaude: "claude",
+  commandcode: "claude",
 };
 
 /** The agent whose project file this one reads, if Terax knows it. */
 export function toolAgent(agent: AgentProfile): string | undefined {
   if (startsFreebuff(agent)) return "freebuff";
   if (agent.builtin)
-    return Object.values(PROGRAMS).find((id) => id === agent.id);
+    return (
+      PROGRAMS[agent.id] ??
+      Object.values(PROGRAMS).find((id) => id === agent.id)
+    );
   const program = agent.command.trim().split(/\s+/)[0]?.split("/").pop() ?? "";
   return PROGRAMS[agent.integration ?? program];
 }
@@ -156,7 +162,7 @@ export function toolTargets(
 ): ToolTarget[] {
   const known = files.map((file): ToolTarget => {
     const users = agents.filter((agent) => toolAgent(agent) === file.agent);
-    const own = users.find((agent) => agent.builtin);
+    const own = users.find((agent) => agent.id === file.agent);
     return {
       id: file.agent,
       label: users.map((agent) => agent.label).join(", ") || file.agent,

@@ -4,6 +4,7 @@ import {
   ChatGptIcon,
   ClaudeIcon,
   CodeIcon,
+  CommandIcon,
   GoogleGeminiIcon,
   Grok02Icon,
 } from "@hugeicons/core-free-icons";
@@ -14,6 +15,7 @@ function agentGlyph(agent: string) {
   if (agent.includes("gemini")) return GoogleGeminiIcon;
   if (agent.includes("opencode")) return CodeIcon;
   if (agent.includes("grok")) return Grok02Icon;
+  if (agent.includes("commandcode")) return CommandIcon;
   if (
     agent.includes("codex") ||
     agent.includes("gpt") ||

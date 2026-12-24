@@ -1,7 +1,7 @@
 import { normalizeAgentSettings } from "@/features/agents/lib/profiles";
 import { AgentMark } from "@/features/header/AgentMark";
 import { SidebarRail } from "@/features/sidebar/SidebarRail";
-import { BotIcon } from "@hugeicons/core-free-icons";
+import { BotIcon, ClaudeIcon, CommandIcon } from "@hugeicons/core-free-icons";
 import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, expect, it } from "vitest";
 import { AgentGlyph } from "../tabPresentation";
@@ -9,7 +9,25 @@ import { AgentGlyph } from "../tabPresentation";
 afterEach(cleanup);
 const shape = (root: Element | null) =>
   [...(root?.querySelectorAll("path") ?? [])].map((p) => p.getAttribute("d"));
-const robot = BotIcon.map(([, path]) => path.d);
+const drawn = (icon: typeof BotIcon) => icon.map(([, path]) => path.d);
+const robot = drawn(BotIcon);
+
+it("draws OpenClaude and CommandCode the same everywhere", () => {
+  for (const [agent, icon] of [
+    ["openclaude", ClaudeIcon],
+    ["commandcode", CommandIcon],
+  ] as const) {
+    const ui = render(() => (
+      <>
+        <AgentGlyph agent={agent} size={14} />
+        <AgentMark agent={agent} size={14} />
+      </>
+    ));
+    const marks = [...ui.container.querySelectorAll("svg")];
+    expect(marks.map(shape)).toEqual([drawn(icon), drawn(icon)]);
+    cleanup();
+  }
+});
 
 it("shows an agent without its own logo as a robot everywhere", () => {
   // A choice saved before the robot, as settings read it back.

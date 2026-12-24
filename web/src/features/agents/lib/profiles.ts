@@ -14,6 +14,8 @@ export const AGENT_INTEGRATIONS = [
   { id: "codex", label: "Codex" },
   { id: "gemini", label: "Gemini CLI" },
   { id: "pi", label: "Pi" },
+  { id: "openclaude", label: "OpenClaude" },
+  { id: "commandcode", label: "CommandCode" },
 ] as const;
 
 export type AgentIntegration = (typeof AGENT_INTEGRATIONS)[number]["id"];
@@ -27,6 +29,7 @@ export const AGENT_ICON_KEYS = [
   "pi",
   "opencode",
   "grok",
+  "commandcode",
   "agent",
 ] as const;
 
@@ -93,6 +96,18 @@ export const BUILTIN_AGENTS: readonly BuiltinAgent[] = [
     icon: "grok",
   },
   { id: "freebuff", label: "Freebuff", integration: null, icon: "agent" },
+  {
+    id: "openclaude",
+    label: "OpenClaude",
+    integration: "openclaude",
+    icon: "claude",
+  },
+  {
+    id: "commandcode",
+    label: "CommandCode",
+    integration: "commandcode",
+    icon: "commandcode",
+  },
 ];
 
 /** What a user changed about a built-in agent. */

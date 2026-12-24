@@ -13,7 +13,7 @@ const MAX_DENY_MESSAGE: usize = 1000;
 pub fn is_decision_event(agent: AgentName, event: &str) -> bool {
     matches!(
         (agent, event),
-        (AgentName::Claude | AgentName::Codex, "PermissionRequest")
+        (AgentName::Claude | AgentName::OpenClaude | AgentName::Codex, "PermissionRequest")
     )
 }
 
@@ -28,11 +28,13 @@ pub fn decision_output(
     if !is_decision_event(agent, event) {
         return json!({});
     }
+    // OpenClaude is made from Claude Code and answers in its form.
+    let claude_form = matches!(agent, AgentName::Claude | AgentName::OpenClaude);
     let body = match decision {
         HookDecision::Ask => return json!({}),
         HookDecision::Allow { remember } => {
             let mut body = json!({ "behavior": "allow" });
-            if agent == AgentName::Claude {
+            if claude_form {
                 if let Some(update) = remember.and_then(|index| suggestion(original, index)) {
                     body["updatedPermissions"] = json!([update]);
                 }
@@ -45,7 +47,7 @@ pub fn decision_output(
                 .map(|message| truncate_str(message, MAX_DENY_MESSAGE))
                 .unwrap_or_else(|| "Denied in Terax".to_string());
             let mut body = json!({ "behavior": "deny", "message": text });
-            if agent == AgentName::Claude && *interrupt {
+            if claude_form && *interrupt {
                 body["interrupt"] = json!(true);
             }
             body
@@ -83,12 +85,25 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_and_codex_permission_requests_take_decisions() {
+    fn only_the_claude_form_and_codex_take_permission_decisions() {
         assert!(is_decision_event(AgentName::Claude, "PermissionRequest"));
         assert!(is_decision_event(AgentName::Codex, "PermissionRequest"));
         assert!(!is_decision_event(AgentName::Claude, "PreToolUse"));
         assert!(!is_decision_event(AgentName::Gemini, "PermissionRequest"));
         assert!(!is_decision_event(AgentName::Pi, "PermissionRequest"));
+        assert!(!is_decision_event(AgentName::CommandCode, "PermissionRequest"));
+    }
+
+    #[test]
+    fn openclaude_answers_exactly_as_claude() {
+        assert!(is_decision_event(AgentName::OpenClaude, "PermissionRequest"));
+        for decision in [
+            HookDecision::Allow { remember: Some(0) },
+            HookDecision::Deny { message: None, interrupt: true },
+        ] {
+            let answer = |agent| decision_output(agent, "PermissionRequest", &decision, &original());
+            assert_eq!(answer(AgentName::OpenClaude), answer(AgentName::Claude));
+        }
     }
 
     #[test]

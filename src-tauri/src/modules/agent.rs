@@ -14,6 +14,7 @@ enum Style {
     Codex,
     Gemini,
     Antigravity,
+    CommandCode,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -136,6 +137,32 @@ const AGENTS: &[AgentSpec] = &[
         file: "hooks.json",
         style: Style::Antigravity,
         events: &[event("SessionStart"), event("PreInvocation"), event("Stop")],
+    },
+    AgentSpec {
+        agent: "openclaude",
+        dir: ".openclaude",
+        file: "settings.json",
+        style: Style::Claude,
+        events: &[
+            event("SessionStart"),
+            event("UserPromptSubmit"),
+            timed("PermissionRequest", DECISION_HOOK_TIMEOUT),
+            event("Stop"),
+            timed("SessionEnd", 5),
+        ],
+    },
+    // It has no event for a sent prompt or a permission question.
+    AgentSpec {
+        agent: "commandcode",
+        dir: ".commandcode",
+        file: "settings.json",
+        style: Style::CommandCode,
+        events: &[
+            event("SessionStart"),
+            event("PreToolUse").off(),
+            event("PostToolUse").off(),
+            event("Stop"),
+        ],
     },
 ];
 
@@ -283,7 +310,7 @@ fn shell_for(style: Style, windows: bool) -> Dialect {
     match (style, windows) {
         (_, false) => Dialect::Posix,
         (Style::Claude, true) => Dialect::PowerShell,
-        (Style::Codex | Style::Gemini | Style::Antigravity, true) => Dialect::Cmd,
+        (Style::Codex | Style::Gemini | Style::Antigravity | Style::CommandCode, true) => Dialect::Cmd,
     }
 }
 
@@ -338,6 +365,7 @@ fn hook_group(spec: &AgentSpec, event: &EventSpec, windows: bool) -> Value {
                 hook["timeout"] = json!(u64::from(timeout) * 1000);
             }
         }
+        Style::CommandCode => {}
         // Its lifecycle events list the commands without a matcher group.
         Style::Antigravity => return hook,
     }
@@ -504,22 +532,20 @@ pub struct HooksPlan {
     pub changed: bool,
 }
 
-fn home_path(dir: &str, file: &str) -> Result<PathBuf, String> {
-    Ok(dirs::home_dir()
-        .ok_or_else(|| "could not resolve home dir".to_string())?
-        .join(dir)
-        .join(file))
+fn home() -> Result<PathBuf, String> {
+    dirs::home_dir().ok_or_else(|| "could not resolve home dir".to_string())
 }
 
-fn config_path(agent: &str) -> Result<PathBuf, String> {
-    if agent == "pi" {
-        return home_path(PI_EXTENSION_DIR, PI_EXTENSION_FILE);
-    }
-    if agent == "opencode" {
-        return home_path(OPENCODE_PLUGIN_DIR, OPENCODE_TUI_FILE);
-    }
-    let spec = find(agent)?;
-    home_path(spec.dir, spec.file)
+fn config_path(home: &Path, agent: &str) -> Result<PathBuf, String> {
+    let (dir, file) = match agent {
+        "pi" => (PI_EXTENSION_DIR, PI_EXTENSION_FILE),
+        "opencode" => (OPENCODE_PLUGIN_DIR, OPENCODE_TUI_FILE),
+        _ => {
+            let spec = find(agent)?;
+            (spec.dir, spec.file)
+        }
+    };
+    Ok(home.join(dir).join(file))
 }
 
 fn read_existing(path: &Path) -> Result<Option<String>, String> {
@@ -558,7 +584,11 @@ fn plan_at(
 }
 
 fn plan(agent: &str, action: Action) -> Result<HooksPlan, String> {
-    let path = config_path(agent)?;
+    plan_in(&home()?, agent, action)
+}
+
+fn plan_in(home: &Path, agent: &str, action: Action) -> Result<HooksPlan, String> {
+    let path = config_path(home, agent)?;
     let existing = read_existing(&path)?;
     plan_at(agent, action, &path, existing, cfg!(windows))
 }

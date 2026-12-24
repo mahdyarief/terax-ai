@@ -112,7 +112,7 @@ Three distinct surfaces:
 
 ### Agent hooks (`src-tauri/src/modules/agent.rs`)
 
-- `agent_enable_hooks` / `agent_hooks_status` - install/status terminal coding-agent hooks (Claude Code, Codex, Gemini CLI, Antigravity, Pi, OpenCode)
+- `agent_enable_hooks` / `agent_hooks_status` - install/status terminal coding-agent hooks (Claude Code, Codex, Gemini CLI, Antigravity, Pi, OpenCode, OpenClaude, CommandCode)
 
 ### History (`src-tauri/src/modules/history/`)
 

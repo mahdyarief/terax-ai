@@ -2086,7 +2086,8 @@ pub(super) mod tests {
             (
                 json!({}),
                 "unknown_agent:provider is required. Agents turned on: claude, codex, antigravity, \
-                 pi, opencode, grok, freebuff (the person pastes its task, no setting changes that).",
+                 pi, opencode, grok, freebuff (the person pastes its task, no setting changes that), \
+                 openclaude, commandcode.",
             ),
             (json!({"role":"gone"}), "unknown_role"),
             (json!({"role":"review","provider":"claude"}), "provider_mismatch"),
@@ -3256,12 +3257,13 @@ pub(super) mod tests {
         let mut settings = labelled("Command Code");
         settings.cli_agents.stored.as_mut().unwrap().custom[1].enabled = false;
         let mut c = bound(&model_on());
-        for name in ["commandcode", "second", "custom-gone"] {
+        for name in ["command", "second", "custom-gone"] {
             let ask = json!({"name":"a","provider":name,"brief":"b","requestId":"r"});
             assert_eq!(
                 c.propose(&ask, &role_less_team(), &settings).unwrap_err(),
                 "unknown_agent:Agents turned on: claude, codex, antigravity, pi, opencode, grok, \
-                 freebuff (the person pastes its task, no setting changes that), command-code."
+                 freebuff (the person pastes its task, no setting changes that), openclaude, commandcode, \
+                 command-code."
             );
         }
     }

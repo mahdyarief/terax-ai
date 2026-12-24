@@ -314,10 +314,10 @@ fn custom_agents_and_changes_round_trip_through_the_file() {
     let stored = json!({
         "overrides": {"claude": {"modelFlag": null, "brief": {"kind": "manual"},
             "workspaceCommands": {"ssh:box": "~/bin/claude"}}, "grok": {"enabled": false}},
-        "custom": [{"id": "commandcode", "label": "Command Code", "command": "cmd", "enabled": true,
+        "custom": [{"id": "my-coder", "label": "My Coder", "command": "cmd", "enabled": true,
             "integration": null, "icon": "agent", "brief": {"kind": "flag", "flag": "-p"},
             "modelFlag": "--model"}],
-        "order": ["commandcode", "claude"]
+        "order": ["my-coder", "claude"]
     });
     let mut settings = Settings::default();
     save_agents(&mut settings, json!({"stored": stored})).unwrap();
@@ -329,7 +329,7 @@ fn custom_agents_and_changes_round_trip_through_the_file() {
     assert_eq!(claude.command, "~/bin/claude");
     assert_eq!((claude.brief, claude.model_flag), (AgentBrief::Manual { auto: false }, None));
     assert_eq!(settings.agent_launch("claude", "local").unwrap().command, "claude");
-    let custom = settings.agent_launch("commandcode", "local").unwrap();
+    let custom = settings.agent_launch("my-coder", "local").unwrap();
     assert_eq!(custom.model_flag.as_deref(), Some("--model"));
     assert_eq!(settings.agent_launch("grok", "local"), None);
     assert_eq!(settings.agent_launch("missing", "local"), None);
@@ -357,6 +357,8 @@ fn a_custom_agent_gets_a_short_name_from_its_label() {
         ("42", "agent"),
         ("日本", "agent"),
         ("Claude", "claude-2"),
+        // An agent a person added before it became a built-in one keeps working.
+        ("OpenClaude", "openclaude-2"),
         ("custom-a", "custom-a"),
     ] {
         let settings = named(&[("custom-a", label)]);
@@ -377,7 +379,7 @@ fn a_custom_agent_gets_a_short_name_from_its_label() {
         ("custom-f", "Late"),
         ("late", "Other"),
     ]);
-    let names: Vec<String> = many.agent_names().into_iter().skip(7).map(|(_, name)| name).collect();
+    let names: Vec<String> = many.agent_names().into_iter().skip(builtin_agents().len()).map(|(_, name)| name).collect();
     assert_eq!(names, ["same", "same-2", "same-2-2", "agent", "agent-2", "late-2", "other"]);
     assert!(names.iter().all(|name| valid_agent_id(name)));
     assert_eq!(many.agent_id("late").as_deref(), Some("late"));
@@ -514,9 +516,9 @@ fn freebuff_never_gets_its_task_or_a_model_whatever_is_stored() {
 }
 
 #[test]
-fn pi_and_grok_take_the_brief_as_the_last_argument_but_stored_overrides_win() {
+fn agents_with_a_prompt_argument_take_the_brief_as_the_last_argument_but_stored_overrides_win() {
     let builtins = builtin_agents();
-    for id in ["pi", "grok"] {
+    for id in ["pi", "grok", "openclaude", "commandcode"] {
         let agent = builtins.iter().find(|agent| agent.id == id).unwrap();
         assert_eq!(agent.brief, AgentBrief::Argument, "{id}");
         assert_eq!(agent.model_flag.as_deref(), Some("--model"), "{id}");

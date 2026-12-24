@@ -13,6 +13,7 @@ import {
   ClaudeIcon,
   Clock01Icon,
   CodeIcon,
+  CommandIcon,
   ComputerTerminal02Icon,
   GitCompareIcon,
   Globe02Icon,
@@ -86,6 +87,7 @@ function brand(name: string | null) {
   if (value.includes("gemini")) return GoogleGeminiIcon;
   if (value.includes("opencode")) return CodeIcon;
   if (value.includes("grok")) return Grok02Icon;
+  if (value.includes("commandcode")) return CommandIcon;
   if (/codex|gpt|openai/.test(value)) return ChatGptIcon;
   return value ? BotIcon : ComputerTerminal02Icon;
 }

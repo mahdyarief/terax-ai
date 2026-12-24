@@ -29,6 +29,16 @@ export const AGENT_LAUNCHERS = [
     label: "Grok",
     supportsHooks: false,
   },
+  {
+    id: "openclaude",
+    label: "OpenClaude",
+    supportsHooks: true,
+  },
+  {
+    id: "commandcode",
+    label: "CommandCode",
+    supportsHooks: true,
+  },
 ] as const;
 
 export type AgentLauncherId = (typeof AGENT_LAUNCHERS)[number]["id"];
