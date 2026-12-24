@@ -148,7 +148,15 @@ export function Sidebar(props: {
           inert={sidebar.collapsed()}
           aria-hidden={sidebar.collapsed() ? "true" : undefined}
         >
-          <div class="terax-pane flex h-full min-h-0 flex-col !bg-koma-panel">
+          <div class="terax-pane flex h-full min-h-0 !bg-koma-panel">
+            <SidebarRail
+              vertical
+              view={sidebar.view()}
+              onSelect={sidebar.selectView}
+              changedCount={props.changedCount}
+              problemCount={props.problemCount}
+              desktop={props.desktop}
+            />
             <Show when={sidebar.view()} keyed>
               {(view) => (
                 <div class="terax-panel-in min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -156,13 +164,6 @@ export function Sidebar(props: {
                 </div>
               )}
             </Show>
-            <SidebarRail
-              view={sidebar.view()}
-              onSelect={sidebar.selectView}
-              changedCount={props.changedCount}
-              problemCount={props.problemCount}
-              desktop={props.desktop}
-            />
           </div>
         </div>
       </ResizablePanel>

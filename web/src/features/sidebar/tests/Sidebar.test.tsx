@@ -161,6 +161,10 @@ it("always offers Agents and keeps a saved rail order", () => {
       b.getAttribute("aria-label"),
     );
   expect(icons()).toEqual(["Agents", "Files", "Git"]);
+  // The icons stand at the side of the view, not under it.
+  const rail = ui.getByRole("button", { name: "Files" }).parentElement!;
+  expect(rail.className).toContain("flex-col");
+  expect(rail.nextElementSibling?.contains(ui.getByTestId("view"))).toBe(true);
   // The saved view loads too.
   expect(ui.getByTestId("view").textContent).toBe("explorer");
 });
