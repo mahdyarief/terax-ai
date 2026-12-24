@@ -104,7 +104,7 @@ pub async fn github_repository(
 #[tauri::command]
 #[specta::specta]
 pub async fn github_item(repo: GithubRepo, number: u32, webview: Webview) -> Result<GithubItem> {
-    let question = format!("item:{}:{number}", webview.label());
+    let question = format!("item:{number}:{}", webview.label());
     in_repo(webview, repo, false, move |github, repo| {
         github.item(repo, number, Some(&github.ask(&question)))
     })
@@ -120,7 +120,7 @@ pub async fn github_files(
     head: String,
     webview: Webview,
 ) -> Result<GithubFiles> {
-    let question = format!("files:{}:{number}", webview.label());
+    let question = format!("files:{number}:{}", webview.label());
     in_repo(webview, repo, false, move |github, repo| {
         github.files(repo, number, &base, &head, Some(&github.ask(&question)))
     })
@@ -130,7 +130,11 @@ pub async fn github_files(
 #[tauri::command]
 #[specta::specta]
 pub async fn github_mine(repo: GithubRepo, webview: Webview) -> Result<Vec<GithubFound>> {
-    in_repo(webview, repo, false, |github, repo| github.mine(repo)).await
+    let asker = webview.label().to_owned();
+    in_repo(webview, repo, false, move |github, repo| {
+        github.mine(repo, &asker)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -140,8 +144,9 @@ pub async fn github_search(
     words: String,
     webview: Webview,
 ) -> Result<Vec<GithubFound>> {
+    let asker = webview.label().to_owned();
     in_repo(webview, repo, false, move |github, repo| {
-        github.search(repo, &words)
+        github.search(repo, &words, &asker)
     })
     .await
 }

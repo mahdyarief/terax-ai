@@ -454,7 +454,10 @@ mod with_gh {
             program: Some("/nowhere/gh".into()),
             ..Github::default()
         };
-        assert_eq!(missing.mine(&repo()).unwrap_err(), GithubProblem::NoGh);
+        assert_eq!(
+            missing.mine(&repo(), "main").unwrap_err(),
+            GithubProblem::NoGh
+        );
     }
 
     #[test]
@@ -489,6 +492,25 @@ mod with_gh {
     }
 
     #[test]
+    fn a_search_on_one_device_does_not_stop_one_on_another() {
+        let fake = Fake::new("while [ ! -e go ]; do sleep 0.05; done; cat found")
+            .answer("found", &json!({ "data": { "search": { "nodes": [] } } }));
+        std::thread::scope(|scope| {
+            let desktop = scope.spawn(|| fake.github.search(&repo(), "cart", "main"));
+            while fake.asked().is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let phone = scope.spawn(|| fake.github.search(&repo(), "cart", "remote-a"));
+            while fake.asked().len() < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::fs::write(fake.dir.path().join("go"), "").unwrap();
+            assert!(desktop.join().unwrap().is_ok());
+            assert!(phone.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
     fn a_list_only_holds_this_repository() {
         let row = |number: u32, name: &str| {
             json!({ "number": number, "title": "t", "state": "OPEN", "isDraft": true,
@@ -502,14 +524,18 @@ mod with_gh {
         );
         let found = fake
             .github
-            .search(&repo(), "a \"b\"\nrepo:other/thing")
+            .search(&repo(), "a \"b\"\nrepo:other/thing", "main")
             .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].state, GithubState::Draft);
         assert_eq!(found[0].checks, Some(GithubCheckState::Running));
         let asked = fake.asked();
         assert!(asked[0].contains("-f search=repo:crynta/terax-ai a \"b\" repo:other/thing"));
-        assert!(fake.github.search(&repo(), "  ").unwrap().is_empty());
+        assert!(fake
+            .github
+            .search(&repo(), "  ", "main")
+            .unwrap()
+            .is_empty());
         assert_eq!(fake.asked().len(), asked.len());
     }
 

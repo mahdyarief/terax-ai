@@ -1,5 +1,6 @@
 import type { GithubFound_Serialize, WorkspaceEnv } from "@/core/commands";
 import { writeClipboardText } from "@/core/textClipboard";
+import { requestPullReview } from "@/features/review/pullSelection";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/toast";
 import {
@@ -10,7 +11,6 @@ import {
 } from "@hugeicons/core-free-icons";
 import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { createFound } from "./createFound";
-import { requestPullReview } from "@/features/review/pullSelection";
 import { CheckIcon, StateIcon } from "./icons";
 import { createMine } from "./mine";
 import "./github.css";

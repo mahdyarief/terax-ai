@@ -1,8 +1,8 @@
 import type {
-  GithubChecks_Serialize,
-  GithubPull_Serialize,
   GithubCheckState,
+  GithubChecks_Serialize,
   GithubProblem,
+  GithubPull_Serialize,
   GithubState,
   MergeMethod,
 } from "@/core/commands";

@@ -36,10 +36,10 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
-  lazy,
-  Loading,
   type Element,
   For,
+  Loading,
+  lazy,
   Match,
   onCleanup,
   Show,
@@ -60,9 +60,8 @@ import {
   STATUS_LETTER,
   turnLabel,
 } from "./model";
-import { RestoreDialog } from "./RestoreDialog";
-
 import { reviewPull, selectReviewPull } from "./pullSelection";
+import { RestoreDialog } from "./RestoreDialog";
 
 const ItemView = lazy(() => import("@/features/github/ItemView"), {
   export: "ItemView",

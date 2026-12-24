@@ -1,3 +1,4 @@
+import { type RemoteContext, setRemoteContext } from "@/core/remoteWorkspace";
 import {
   cleanup,
   fireEvent,
@@ -5,9 +6,9 @@ import {
   screen,
   waitFor,
 } from "@solidjs/testing-library";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ItemView } from "../ItemView";
-import { files, item, repo } from "./data";
+import { files, item, pull, repo } from "./data";
 
 const native = vi.hoisted(() => ({
   githubItem: vi.fn(),
@@ -17,8 +18,21 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("@/core/commands", () => ({ commands: native }));
 
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+});
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  setRemoteContext(null);
   vi.clearAllMocks();
 });
 
@@ -58,4 +72,47 @@ it("only merges after confirmation and pins that request to the displayed commit
   await waitFor(() =>
     expect(native.githubMerge).toHaveBeenCalledWith(repo, 7, "rebase", "h1"),
   );
+});
+
+const device = (tabs: boolean): RemoteContext => ({
+  session: { id: "s", label: "remote-s" },
+  grant: { input: true, tabs, app: true },
+  documentNonce: "0".repeat(32),
+});
+
+it("offers the merge to a paired device only with full access", async () => {
+  native.githubItem.mockResolvedValue(item({ number: 8 }));
+  native.githubFiles.mockResolvedValue(files());
+  setRemoteContext(device(false));
+  render(() => <ItemView item={{ repo, number: 8 }} onClose={() => {}} />);
+  await screen.findByRole("button", { name: /src\/cart.ts/ });
+  expect(screen.queryByRole("button", { name: "Merge…" })).toBeNull();
+  cleanup();
+  setRemoteContext(device(true));
+  render(() => <ItemView item={{ repo, number: 8 }} onClose={() => {}} />);
+  await screen.findByRole("button", { name: "Merge…" });
+});
+
+it("does not offer a merge that GitHub blocks", async () => {
+  native.githubItem.mockResolvedValue(
+    item({ number: 9, pull: pull({ mergeable: "blocked" }) }),
+  );
+  native.githubFiles.mockResolvedValue(files());
+  render(() => <ItemView item={{ repo, number: 9 }} onClose={() => {}} />);
+  await screen.findByRole("button", { name: /src\/cart.ts/ });
+  await screen.findByText("Merging is blocked");
+  expect(screen.queryByRole("button", { name: "Merge…" })).toBeNull();
+});
+
+it("keeps the question open and says so when new commits arrived", async () => {
+  native.githubItem.mockResolvedValue(item({ number: 10 }));
+  native.githubFiles.mockResolvedValue(files());
+  native.githubMerge.mockRejectedValue({ kind: "moved" });
+  render(() => <ItemView item={{ repo, number: 10 }} onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Merge…" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Squash and merge" }),
+  );
+  await screen.findByText("New commits arrived. Look at them first.");
+  expect(screen.queryByRole("dialog")).not.toBeNull();
 });

@@ -60,9 +60,10 @@ impl Github {
             .collect())
     }
 
-    /// The person's own open pull requests, newest first.
-    pub fn mine(&self, repo: &GithubRepo) -> Result<Vec<GithubFound>> {
-        let kind = format!("mine {}/{}", repo.owner, repo.name);
+    /// The person's own open pull requests, newest first. Only a newer
+    /// question of the same `asker` stops this one, here and in a search.
+    pub fn mine(&self, repo: &GithubRepo, asker: &str) -> Result<Vec<GithubFound>> {
+        let kind = format!("mine:{asker}");
         self.list(
             repo,
             &kind,
@@ -71,7 +72,7 @@ impl Github {
         )
     }
 
-    pub fn search(&self, repo: &GithubRepo, words: &str) -> Result<Vec<GithubFound>> {
+    pub fn search(&self, repo: &GithubRepo, words: &str, asker: &str) -> Result<Vec<GithubFound>> {
         let words: String = words
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
@@ -80,6 +81,6 @@ impl Github {
         if words.trim().is_empty() {
             return Ok(Vec::new());
         }
-        self.list(repo, "search", words.trim(), HITS)
+        self.list(repo, &format!("search:{asker}"), words.trim(), HITS)
     }
 }

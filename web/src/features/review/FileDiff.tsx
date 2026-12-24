@@ -73,14 +73,7 @@ export function FileDiff(
     // The same file at a later moment stays up until its new text is here.
     setPatch((shown) => (shown?.path === path ? shown : undefined));
     void commands
-      .reviewFiles(
-        root,
-        from,
-        to,
-        [{ path, oldPath }],
-        true,
-        workspace,
-      )
+      .reviewFiles(root, from, to, [{ path, oldPath }], true, workspace)
       .then(
         ([result]) => {
           if (current)

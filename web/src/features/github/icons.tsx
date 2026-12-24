@@ -1,7 +1,6 @@
 import type { GithubCheckState, GithubState } from "@/core/commands";
 import { Icon } from "@/ui/Icon";
 import {
-  MultiplicationSignCircleIcon,
   CheckmarkCircle02Icon,
   GitMergeIcon,
   GitPullRequestClosedIcon,
@@ -9,6 +8,7 @@ import {
   GitPullRequestIcon,
   Loading03Icon,
   MinusSignCircleIcon,
+  MultiplicationSignCircleIcon,
   RecordIcon,
 } from "@hugeicons/core-free-icons";
 import { checksName, stateName } from "./lib/words";
