@@ -264,9 +264,9 @@ impl PtyState {
 
     /// A close plan uses the newest live session for a leaf, just as the terminal view does.
     pub(crate) fn pane_has_process(&self, owner: &str, pane_id: u32) -> bool {
-        let pid = Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner))
-            .map(|(_, session)| session.shell_pid);
-        pid.is_some_and(|pid| pid != 0 && foreground::shell_has_children(pid))
+        let session = Self::latest_pane(&self.sessions.read().unwrap(), pane_id, Some(owner))
+            .map(|(_, session)| session.clone());
+        session.is_some_and(|session| session.has_process())
     }
 
     /// The host already records this pane's folder from its output, so a page

@@ -176,6 +176,8 @@ pub struct Session {
     /// The process was reaped. `finished` can stay unset long after that: it
     /// also waits for a desktop view to take the last output.
     pub(super) exited: Arc<AtomicBool>,
+    /// The process is the agent of a worker or coordinator, not a shell.
+    is_agent: AtomicBool,
     /// The folder the reader last recorded for this pane.
     pub(super) cwd: Arc<Mutex<Option<String>>>,
     /// One-time agent resume: typed after the shell's first prompt.
@@ -310,6 +312,11 @@ impl Session {
     pub(super) fn runs_freebuff(&self) -> bool {
         self.link.is_freebuff()
             || self.shell_pid != 0 && super::foreground::runs_freebuff(self.shell_pid)
+    }
+    /// Something runs that a close would end: a child of the shell, or the agent itself.
+    pub(super) fn has_process(&self) -> bool {
+        self.is_agent.load(Ordering::Acquire) && !self.exited.load(Ordering::Acquire)
+            || self.shell_pid != 0 && super::foreground::shell_has_children(self.shell_pid)
     }
     /// A job owns the terminal (its foreground group is not the shell's).
     pub(crate) fn has_foreground_job(&self) -> bool {
@@ -1039,6 +1046,7 @@ pub(super) fn name_worker(
     armed: bool,
     signal: &Arc<dyn Fn(Transition) + Send + Sync>,
 ) {
+    session.is_agent.store(true, Ordering::Release);
     if armed {
         signal(Transition::Started { agent: "freebuff".into() });
         return;
@@ -1444,6 +1452,7 @@ fn run_filtered(
         native: native.clone(),
         finished: finished.clone(),
         exited: exited.clone(),
+        is_agent: AtomicBool::new(false),
         cwd: Arc::default(),
         resume: resume.clone(),
     });

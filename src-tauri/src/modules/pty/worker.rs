@@ -710,6 +710,27 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_worker_without_children_still_counts_as_running_until_it_ends() {
+        let state = PtyState::default();
+        let mut command = CommandBuilder::new("/bin/sleep");
+        command.arg("0.4");
+        let ended = spawn_probe(&state, 22, 8, command);
+        assert!(!state.pane_has_process("main", 8), "as a shell it would be at its prompt");
+        let session = state.sessions.read().unwrap()[&22].clone();
+        let signal: Arc<dyn Fn(_) + Send + Sync> = Arc::new(|_| {});
+        session::name_worker(&session, false, &signal);
+        assert!(state.pane_has_process("main", 8));
+        for _ in 0..400 {
+            if ended.now() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!state.pane_has_process("main", 8), "nothing is left to ask about");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_running_worker_makes_no_wake_and_no_thread() {
         let state = PtyState::default();
         let invalidation = state.subscribe_invalidation();
