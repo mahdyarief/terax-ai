@@ -1132,6 +1132,19 @@ impl SolidAccess {
         Ok(serde_json::Value::Null)
     }
 
+    /// A new tab of this page joins the main tab the page shows, not the one the
+    /// desktop or another page used last.
+    fn use_shown_tab(&self, scope: &AccessScope, space_id: &str) -> Result<(), AccessError> {
+        let shown = {
+            let docs = self.documents.lock().unwrap();
+            docs.values().filter(|doc| doc.matches_scope(scope)).find_map(|doc| doc.focused_tab)
+        };
+        match shown {
+            Some(tab_id) => self.workspace_service().remote_use_card(space_id, tab_id),
+            None => Ok(()),
+        }
+    }
+
     fn scoped_doc_tokens(&self, scope: &AccessScope) -> Result<Vec<String>, AccessError> {
         let docs = self.documents.lock().unwrap();
         let toks: Vec<String> = docs
@@ -1312,14 +1325,19 @@ impl SolidAccess {
                 };
                 self.workspace_service().remote_use_card(owned_space, tab_id)?;
                 let mut front = vec![tab_id];
-                if let Ok(cards) = serde_json::from_value::<terax_state::workspace::cards::WorkspaceLayout>(
-                    view["cards"].clone(),
-                ) {
+                let group = view["tabGroups"].as_array().into_iter().flatten().find(|group| {
+                    group["tabs"].as_array().is_some_and(|tabs| tabs.contains(&tab_id.into()))
+                });
+                if let Some(Ok(cards)) = group.map(|group| {
+                    serde_json::from_value::<terax_state::workspace::cards::WorkspaceLayout>(
+                        group["layout"].clone(),
+                    )
+                }) {
                     front.extend(cards.front().into_iter().filter(|id| *id != tab_id));
                 }
                 // A restored pane in a space no window shows stays new; the
                 // browser looking at it opens it, as React's browser app did.
-                // So does every other card in view.
+                // So does every other card of its main tab.
                 for listed in tabs.iter().filter(|tab| id_of(tab).is_some_and(|id| front.contains(&id))) {
                     if listed["kind"] != "terminal" {
                         continue;
@@ -1575,7 +1593,8 @@ impl SolidAccess {
                     "grantEpoch": grant_epoch,
                 }));
             }
-            "openTab" => {
+            "openTab" | "openWorkspace" => {
+                let own = command["kind"] == "openWorkspace";
                 let space_id = command
                     .get("spaceId")
                     .and_then(|v| v.as_str())
@@ -1583,9 +1602,12 @@ impl SolidAccess {
                 if !scope.space_ids.contains(space_id) {
                     return Err(AccessError::not_found("space not granted"));
                 }
-                let tab: terax_state::workspace::OpenTab = command
-                    .get("tab")
-                    .cloned()
+                let tab: terax_state::workspace::OpenTab = own
+                    .then(|| {
+                        let cwd = &command["cwd"];
+                        serde_json::json!({ "kind": "terminal", "cwd": cwd, "blocks": false, "private": false })
+                    })
+                    .or_else(|| command.get("tab").cloned())
                     .and_then(|v| serde_json::from_value(v).ok())
                     .ok_or_else(|| AccessError::invalid_request("invalid tab"))?;
                 let activate = command
@@ -1602,9 +1624,19 @@ impl SolidAccess {
                     _ => None,
                 };
                 let tab = self.remote_tab(scope, space_id, tab)?;
-                let id = self
-                    .workspace_service()
-                    .remote_open_scoped_tab(&self.app, space_id, tab, activate, &stamp)?;
+                self.use_shown_tab(scope, space_id)?;
+                let id = match tab {
+                    terax_state::workspace::OpenTab::Terminal { cwd, .. } if own => {
+                        let command = terax_state::workspace::WorkspaceCommand::OpenWorkspace {
+                            space_id: space_id.to_string(),
+                            cwd,
+                        };
+                        self.workspace_service().remote_open(&self.app, space_id, command, &stamp)?
+                    }
+                    tab => self
+                        .workspace_service()
+                        .remote_open_scoped_tab(&self.app, space_id, tab, activate, &stamp)?,
+                };
                 if let Some(tab_id) = id {
                     if let Some((cwd, blocks, shell)) = &terminal_info {
                         self.open_vacant_leaves(
@@ -1649,6 +1681,21 @@ impl SolidAccess {
                     .ok_or_else(|| AccessError::invalid_request("missing gap"))?;
                 self.workspace_service()
                     .remote_reorder_tab(&self.app, scope, tab_id, gap, &stamp)?;
+            }
+            "reorderWorkspaceByGap" => {
+                let parsed: terax_state::workspace::WorkspaceCommand =
+                    serde_json::from_value(command.clone()).map_err(|_| {
+                        AccessError::invalid_request("invalid reorderWorkspaceByGap")
+                    })?;
+                let terax_state::workspace::WorkspaceCommand::ReorderWorkspaceByGap { tab_id, .. } =
+                    parsed
+                else {
+                    return Err(AccessError::invalid_request("invalid reorderWorkspaceByGap"));
+                };
+                // shortcut: a page sees every kind of tab, so its gap is the Space's;
+                // map it as `remote_reorder_tab` does once a kind is hidden from pages.
+                self.workspace_service()
+                    .remote_edit_tab(&self.app, scope, tab_id, parsed, &stamp)?;
             }
             "moveTab" => {
                 let parsed: terax_state::workspace::WorkspaceCommand =
@@ -3182,6 +3229,7 @@ impl AccessProvider for SolidAccess {
             return Err(AccessError::stale_revision("Tab snapshot is stale."));
         }
         self.check_device(scope)?;
+        self.use_shown_tab(scope, space_id)?;
         let workspace = self.app.state::<WorkspaceService>();
         let tab_id = workspace.remote_open_tab(
             &self.app,
@@ -3214,6 +3262,7 @@ impl AccessProvider for SolidAccess {
             return Err(AccessError::stale_revision("Tab snapshot is stale."));
         }
         self.check_device(scope)?;
+        self.use_shown_tab(scope, space_id)?;
         let workspace = self.app.state::<WorkspaceService>();
         let tab_id = workspace
             .remote_open_agent_group(&self.app, scope, space_id, title, instances, &stamp)?;
@@ -3240,6 +3289,7 @@ impl AccessProvider for SolidAccess {
             "new" => {
                 let space_id = space_id.ok_or_else(|| AccessError::invalid_request("Missing spaceId."))?;
                 self.check_device(scope)?;
+                self.use_shown_tab(scope, space_id)?;
                 let tab_id =
                     workspace.remote_open_tab(&self.app, scope, space_id, mode, None, &stamp)?;
                 // Newly created vacant leaf: one main-owned open at 80x24.
@@ -3251,6 +3301,12 @@ impl AccessProvider for SolidAccess {
             "close" => {
                 self.check_device(scope)?;
                 let tab_id = tab_id.ok_or_else(|| AccessError::invalid_request("Missing tabId."))?;
+                if mode == "group" {
+                    let all = terax_state::workspace::close::CloseTarget::Group { tab_id };
+                    return workspace
+                        .remote_close(&self.app, scope, space_id, tab_id, all, &stamp, confirmed)
+                        .map(|_| None);
+                }
                 workspace
                     .remote_close_tab(&self.app, scope, space_id, tab_id, &stamp, confirmed)
                     .map(|_| None)

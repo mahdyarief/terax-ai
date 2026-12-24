@@ -828,6 +828,9 @@ enum TabActionRequest {
         /// Bypass the dirty/busy confirmation requirement.
         #[serde(default)]
         confirmed: bool,
+        /// The whole main tab that holds the tab.
+        #[serde(default)]
+        group: bool,
         /// The host the page saw the tab on. Absent from the monitor.
         #[serde(default, rename = "bootId")]
         boot_id: Option<String>,
@@ -1070,14 +1073,14 @@ async fn tabs_action(deps: &Deps, request: Request<ReqBody>) -> Response<Body> {
                 Err(error) => access_error_response(error, current.version),
             }
         }
-        TabActionRequest::Close { window, tab_id, confirmed, .. } => {
+        TabActionRequest::Close { window, tab_id, confirmed, group, .. } => {
             log::debug!("monitor close of tab {tab_id} (reported from {window})");
             let result = deps.access.tab_action(
                 &scope,
                 "close",
                 None,
                 Some(tab_id),
-                "",
+                if group { "group" } else { "" },
                 expected_version,
                 confirmed,
             );

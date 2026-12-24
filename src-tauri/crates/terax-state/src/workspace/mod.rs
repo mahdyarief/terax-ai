@@ -995,7 +995,10 @@ impl Workspace {
         let mut replace = None;
         let space = &self.spaces[space_index];
         let tabs = &space.tabs;
-        let in_use = space.page_tab.or(space.active_tab_id);
+        let in_use = space
+            .page_tab
+            .filter(|id| tabs.iter().any(|tab| tab.id == *id))
+            .or(space.active_tab_id);
         // Only a preview in the row in use gives its place to the next one.
         let in_row =
             |id: TabId| in_use.is_some_and(|used| used == id || space.same_card(used, id));

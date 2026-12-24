@@ -415,6 +415,10 @@ impl WorkspaceService {
                 "activeTabId": active_tab_id,
                 "tabMru": tab_mru,
             });
+            let groups = space.groups(&tab_ids, active_tab_id);
+            if !groups.is_empty() {
+                view["tabGroups"] = serde_json::json!(groups);
+            }
             if let Some(cards) = space.card_layout(&tab_ids, active_tab_id) {
                 view["cards"] = serde_json::json!(cards);
             }
@@ -672,6 +676,22 @@ impl WorkspaceService {
         expected_stamp: &Stamp,
         confirmed: bool,
     ) -> Result<(), AccessError> {
+        let target = CloseTarget::Tab { tab_id };
+        self.remote_close(app, scope, space_id, tab_id, target, expected_stamp, confirmed)
+    }
+
+    /// Closes `target`, which is `tab_id` or the main tab that holds it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn remote_close<R: tauri::Runtime>(
+        &self,
+        app: &tauri::AppHandle<R>,
+        scope: &AccessScope,
+        space_id: Option<&str>,
+        tab_id: u32,
+        target: CloseTarget,
+        expected_stamp: &Stamp,
+        confirmed: bool,
+    ) -> Result<(), AccessError> {
         let service = self.clone();
         let ptys = app.state::<PtyState>();
         let policy = app.state::<SettingsStore>().read_settings(|settings| ClosePolicy {
@@ -697,7 +717,7 @@ impl WorkspaceService {
                 }
                 let plan = session
                     .model
-                    .close_plan(CloseTarget::Tab { tab_id }, policy, |leaf| {
+                    .close_plan(target, policy, |leaf| {
                         ptys.pane_has_process("main", leaf)
                     })
                     .map_err(|e| match e {

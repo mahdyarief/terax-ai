@@ -167,6 +167,11 @@ fn a_page_opens_beside_its_own_tab_and_a_window_beside_the_one_it_shows() {
     let of_page = ws.apply_for_browser(command(), 0.0).unwrap().unwrap();
     let of_window = ws.apply_in_window("main", command(), 0.0).unwrap().unwrap();
     assert_eq!(strip(&ws), [vec![t[0], of_window], vec![t[1], of_page]]);
+    // The tab the page used last is gone: the one in front counts.
+    ws.spaces[0].use_card_of(t[1]);
+    close(&mut ws, CloseTarget::Tab { tab_id: t[1] });
+    let next = ws.apply_for_browser(command(), 0.0).unwrap().unwrap();
+    assert_eq!(strip(&ws), [vec![t[0], of_window, next], vec![of_page]]);
 }
 
 #[test]

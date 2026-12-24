@@ -665,6 +665,18 @@ impl WorkspaceService {
         activate: bool,
         expected_stamp: &Stamp,
     ) -> Result<Option<u32>, AccessError> {
+        let command = WorkspaceCommand::OpenTab { space_id: space_id.to_string(), tab, activate };
+        self.remote_open(app, space_id, command, expected_stamp)
+    }
+
+    /// Applies a command that opens a tab in `space_id`, which the caller checked.
+    pub(crate) fn remote_open<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        space_id: &str,
+        command: WorkspaceCommand,
+        expected_stamp: &Stamp,
+    ) -> Result<Option<u32>, AccessError> {
         let service = self.clone();
         self.with_session_access(|session: &mut Session| {
             if &session.stamp != expected_stamp {
@@ -673,14 +685,7 @@ impl WorkspaceService {
             let before = view_bytes(&session.model);
             let id = session
                 .model
-                .apply_for_browser(
-                    WorkspaceCommand::OpenTab {
-                        space_id: space_id.to_string(),
-                        tab,
-                        activate,
-                    },
-                    now(),
-                )
+                .apply_for_browser(command, now())
                 .map_err(apply_error)?;
             if session
                 .commit_publish(&app.state::<StateStream>(), &[space_id.to_string()], &before)
@@ -1004,9 +1009,9 @@ impl WorkspaceService {
 
     /// Applies a per-tab edit from `/app/` (dirty flag, preview URL,
     /// Markdown view, language, pin) to a tab it can see in a granted space.
-    pub(crate) fn remote_edit_tab(
+    pub(crate) fn remote_edit_tab<R: tauri::Runtime>(
         &self,
-        app: &AppHandle,
+        app: &AppHandle<R>,
         scope: &AccessScope,
         tab_id: u32,
         command: WorkspaceCommand,
@@ -1759,8 +1764,50 @@ mod tests {
             .unwrap();
         let view = service.remote_space_view(&fixture.scope, &fixture.space_b, Some(fixture.tab_a)).unwrap();
         assert_eq!(view["activeTabId"], fixture.tab_a);
+        let group = &view["tabGroups"][0];
+        assert_eq!(group["activeTabId"], fixture.tab_a);
+        assert_eq!(group["layout"]["children"][1]["activeTabId"], fixture.tab_a);
         assert_eq!(view["cards"]["children"][0]["activeTabId"], fixture.tab_b);
         assert_eq!(view["cards"]["children"][1]["activeTabId"], fixture.tab_a);
+    }
+
+    #[test]
+    fn a_page_orders_and_closes_main_tabs_of_granted_spaces_only() {
+        let fixture = pane_fixture(crate::modules::web_remote::Grant::ALL);
+        let (service, app) = (&fixture.service, fixture.app.handle());
+        let stamp = || service.with_session(|s| Ok(s.stamp.clone())).unwrap();
+        let settings_dir = tempfile::tempdir().unwrap();
+        app.manage(terax_state::settings_store::SettingsStore::load(settings_dir.path(), |_, _| {}).unwrap());
+        let (space, tab) = (fixture.space_a.as_str(), fixture.tab_a);
+        let own = WorkspaceCommand::OpenWorkspace { space_id: space.into(), cwd: None };
+        let own = service.remote_open(app, space, own, &stamp()).unwrap().unwrap();
+        service.remote_use_card(space, tab).unwrap();
+        let shell = terax_state::workspace::OpenTab::Terminal {
+            cwd: None, blocks: false, private: false, shell: None,
+        };
+        let sub = WorkspaceCommand::OpenTab { space_id: space.into(), tab: shell, activate: false };
+        let sub = service.remote_open(app, space, sub, &stamp()).unwrap().unwrap();
+        let order = || -> Vec<u64> {
+            let view = service.remote_space_view(&fixture.scope, space, Some(tab)).unwrap();
+            view["tabs"].as_array().unwrap().iter().filter_map(|tab| tab["id"].as_u64()).collect()
+        };
+        let ids = |tabs: &[u32]| tabs.iter().map(|id| u64::from(*id)).collect::<Vec<_>>();
+        assert_eq!(order(), ids(&[tab, sub, own]));
+
+        let only_b = AccessScope {
+            space_ids: [fixture.space_b.clone()].into_iter().collect(),
+            ..fixture.scope.clone()
+        };
+        let reorder = WorkspaceCommand::ReorderWorkspaceByGap { tab_id: tab, gap: 2 };
+        let close = CloseTarget::Group { tab_id: tab };
+        assert!(service.remote_edit_tab(app, &only_b, tab, reorder.clone(), &stamp()).is_err());
+        assert!(service.remote_close(app, &only_b, None, tab, close.clone(), &stamp(), true).is_err());
+        assert_eq!(order(), ids(&[tab, sub, own]), "nothing changed");
+
+        service.remote_edit_tab(app, &fixture.scope, tab, reorder, &stamp()).unwrap();
+        assert_eq!(order(), ids(&[own, tab, sub]));
+        service.remote_close(app, &fixture.scope, None, tab, close, &stamp(), true).unwrap();
+        assert_eq!(order(), ids(&[own]));
     }
 
     #[test]
