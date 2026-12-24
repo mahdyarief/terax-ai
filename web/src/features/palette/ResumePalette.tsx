@@ -368,7 +368,7 @@ export default function ResumePalette(props: Props) {
                         if (!inFlight) setSelected(row().key);
                       }}
                       onClick={() => activate(row())}
-                      class="group/resume-item relative flex w-full cursor-default items-center h-7 gap-2 rounded-md px-2.5 text-left text-xs pointer-coarse:h-9 font-medium outline-hidden select-none aria-selected:bg-muted aria-selected:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                      class="group/resume-item relative flex w-full cursor-default items-center h-7 gap-2 rounded-md px-2.5 text-left text-xs pointer-coarse:h-8 font-medium outline-hidden select-none aria-selected:bg-muted aria-selected:text-foreground disabled:pointer-events-none disabled:opacity-50"
                     >
                       <RowContent row={row} />
                     </button>

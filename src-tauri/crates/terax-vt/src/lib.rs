@@ -2,11 +2,13 @@ mod controls;
 mod effects;
 pub mod frame;
 pub mod render;
+mod replay;
 mod shell_markers;
 mod text;
 
 pub use effects::TerminalEvent;
 pub use render::RenderBridge;
+pub use replay::Frozen;
 pub use text::{Cell, Search, SearchMatch, TrackedCell};
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,6 +70,13 @@ impl Terminal {
         };
         terminal.set_scrollback_limits(8 * 1024 * 1024, scrollback_lines)?;
         terminal.install_effects()?;
+        let unfinished = replay::CONTINUATION_BYTES;
+        unsafe {
+            terminal.set(
+                sys::GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES,
+                ptr::from_ref(&unfinished).cast(),
+            )?;
+        }
         let terminfo = byte_string(b"xterm-ghostty");
         unsafe {
             terminal.set(

@@ -1,6 +1,6 @@
 import { Icon } from "@/ui/Icon";
 import {
-  AiBrowserIcon,
+  BotIcon,
   ChatGptIcon,
   ClaudeIcon,
   CodeIcon,
@@ -21,7 +21,7 @@ function agentGlyph(agent: string) {
   ) {
     return ChatGptIcon;
   }
-  return AiBrowserIcon;
+  return BotIcon;
 }
 
 export function AgentMark(props: { agent: string; size: number }) {

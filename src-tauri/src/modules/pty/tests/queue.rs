@@ -415,9 +415,74 @@ fn the_replay_log_knows_the_grid_each_part_was_written_for() {
     q.record_size((80, 24), (150, 40));
     q.record_size((150, 40), (150, 45));
     q.push(b"two");
-    let (seq, bytes, sizes) = q.replay_sized();
-    assert_eq!((seq, bytes.as_slice()), (6, b"onetwo".as_slice()));
-    assert_eq!(sizes, vec![(0, 80, 24), (3, 150, 45)]);
+    let log = q.replay_log();
+    assert_eq!((log.seq, log.bytes.as_slice(), log.cut), (6, b"onetwo".as_slice(), false));
+    assert_eq!(log.sizes, vec![(0, 80, 24), (3, 150, 45)]);
+}
+
+#[test]
+fn a_cut_log_starts_at_a_sequence_of_its_own() {
+    let tail = "\x1b[1mbold\r\nnext";
+    for sequence in [
+        "\x1b[38;2;255;255;255m",
+        "\x1b]0;a title\x07",
+        "\x1b]0;a title\x1b\\",
+        "\u{4f60}\u{1f600}",
+        "\x1b[?1049;25h",
+    ] {
+        for cut in 1..=sequence.len() {
+            let q = OutputQueue::new(None);
+            q.record_raw(&sequence.as_bytes()[..cut]);
+            q.record_size((80, 24), (100, 30));
+            q.record_raw(&sequence.as_bytes()[cut..]);
+            q.record_raw(tail.as_bytes());
+            let fill = vec![b'x'; REPLAY_BYTES - tail.len() - (sequence.len() - cut)];
+            q.record_raw(&fill);
+            let log = q.replay_log();
+            assert!(log.cut && log.bytes.starts_with(tail.as_bytes()), "{sequence:?} cut at {cut}");
+            assert_eq!(log.sizes, vec![(0, 100, 30)]);
+        }
+    }
+}
+
+#[test]
+fn the_log_serves_only_what_it_still_holds() {
+    let q = OutputQueue::new(None);
+    q.record_raw(&vec![b'a'; REPLAY_BYTES]);
+    q.record_raw(b"12345");
+    assert!(matches!(q.replay_since(4), ReplaySince::Cut));
+    assert!(matches!(q.replay_since(5), ReplaySince::Bytes(b) if b.len() == REPLAY_BYTES));
+    let end = q.replay_seq();
+    assert!(matches!(q.replay_since(end - 3), ReplaySince::Bytes(b) if b == b"345"));
+    assert!(matches!(q.replay_since(end + 1), ReplaySince::Ahead));
+    q.record_raw(&vec![b'b'; REPLAY_BYTES + 7]);
+    assert!(matches!(q.replay_since(end + 7), ReplaySince::Bytes(b) if b == vec![b'b'; REPLAY_BYTES]));
+}
+
+#[test]
+fn only_a_shell_at_its_prompt_is_idle() {
+    let idle = |text: &str| idle_shell(text.as_bytes());
+    assert!(idle("\x1b]133;C\x07out\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07"));
+    assert!(!idle("\x1b]133;A\x07$ vim\x1b]133;C\x07text"));
+    assert!(!idle("plain output"));
+    // The program entered before the log starts: its shell's screen is lost.
+    assert!(!idle("text\x1b[?1049l\x1b]133;A\x07$ "));
+    assert!(idle("\x1b[?25;1049hvim\x1b[?1049l\x1b]133;A\x07$ "));
+}
+
+/// `cargo test -p terax --lib replay_flood -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement"]
+fn replay_flood() {
+    let q = OutputQueue::new(None);
+    let read = vec![b'x'; 16 * 1024];
+    q.record_raw(&vec![b'x'; REPLAY_BYTES]);
+    let start = Instant::now();
+    for _ in 0..4096 {
+        q.record_raw(&read);
+    }
+    let took = start.elapsed();
+    println!("64 MiB at the cap: {took:?}, {:?} a read", took / 4096);
 }
 
 #[test]

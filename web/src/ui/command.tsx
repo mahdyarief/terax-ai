@@ -7,7 +7,7 @@ import { omit } from "solid-js";
 export const commandHeadingClass =
   "px-3 py-2 text-xs font-medium text-muted-foreground";
 export const commandItemClass =
-  "relative flex w-full cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs pointer-coarse:py-2.5 font-medium outline-hidden select-none [&_svg]:size-3.5 [&_svg]:shrink-0";
+  "relative flex w-full cursor-default items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs pointer-coarse:py-2 font-medium outline-hidden select-none [&_svg]:size-3.5 [&_svg]:shrink-0";
 
 /** The search field on top of a list of commands, branches or hosts. */
 export function CommandInput(props: JSX.IntrinsicElements["input"]) {

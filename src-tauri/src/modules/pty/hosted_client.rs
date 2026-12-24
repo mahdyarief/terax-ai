@@ -639,6 +639,11 @@ fn attach_inner(
         .collect::<Vec<_>>()
         .concat();
     let _ = ws.pty_credit(wire, first.len() as u64);
+    // The host dropped the front of its log, maybe inside a sequence.
+    let first = match snapshot.truncated {
+        true => first[super::queue::safe_start(&first)..].to_vec(),
+        false => first,
+    };
     let host = session::app_host(
         id,
         app.clone(),

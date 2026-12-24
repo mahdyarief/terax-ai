@@ -86,6 +86,10 @@ impl NativeModel {
         Ok(model)
     }
 
+    pub fn grid(&self) -> (u16, u16) {
+        self.size
+    }
+
     fn validate_size(cols: u16, rows: u16) -> Result<(), String> {
         if cols == 0 || rows == 0 || usize::from(cols) * usize::from(rows) > MAX_CELLS {
             return Err("Invalid native terminal dimensions".into());

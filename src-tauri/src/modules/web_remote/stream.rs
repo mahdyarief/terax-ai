@@ -116,17 +116,18 @@ struct SolidTerminal { session: Arc<crate::modules::pty::session::Session> }
 impl Terminal for SolidTerminal {
     fn subscribe(&self) -> watch::Receiver<u64> { self.session.replay_subscribe() }
     fn snapshot(&self) -> ReplaySnapshot {
-        let (seq, bytes, sizes) = self.session.replay_sized();
+        let crate::modules::pty::queue::ReplayLog { seq, bytes, sizes, cut } = self.session.replay_view();
         let (cols, rows) = self.session.size_now().unwrap_or((80, 24));
-        ReplaySnapshot { cols, rows, truncated: false, sequence: seq, events: if bytes.is_empty() { vec![] } else { vec![ReplayEvent::Output { bytes }] }, sizes }
+        ReplaySnapshot { cols, rows, truncated: cut, sequence: seq, events: if bytes.is_empty() { vec![] } else { vec![ReplayEvent::Output { bytes }] }, sizes }
     }
     fn replay_after(&self, checkpoint: u64) -> Result<Vec<ReplayEvent>, ReplayError> {
-        let (base, seq, bytes) = self.session.replay_snapshot();
-        if checkpoint < base { return Err(ReplayError::Truncated); }
-        if checkpoint > seq { return Err(ReplayError::InvalidCheckpoint); }
-        let start = (checkpoint - base) as usize;
-        let slice = bytes.get(start..).unwrap_or(&[]);
-        Ok(if slice.is_empty() { vec![] } else { vec![ReplayEvent::Output { bytes: slice.to_vec() }] })
+        use crate::modules::pty::queue::ReplaySince;
+        match self.session.replay_since(checkpoint) {
+            ReplaySince::Cut => Err(ReplayError::Truncated),
+            ReplaySince::Ahead => Err(ReplayError::InvalidCheckpoint),
+            ReplaySince::Bytes(bytes) if bytes.is_empty() => Ok(vec![]),
+            ReplaySince::Bytes(bytes) => Ok(vec![ReplayEvent::Output { bytes }]),
+        }
     }
     fn exit_code(&self) -> Option<i32> { self.session.exit_code_now() }
     fn generation(&self) -> Option<u64> { Some(self.session.generation) }

@@ -17,7 +17,7 @@ mod output;
 pub(crate) mod paste_image;
 mod presentation;
 mod protocol;
-mod queue;
+pub(crate) mod queue;
 mod reconcile;
 pub(crate) mod reconcile_app;
 #[cfg(test)]

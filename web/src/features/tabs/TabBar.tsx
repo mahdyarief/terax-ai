@@ -17,8 +17,8 @@ import { defaultShellPath } from "@/features/terminal/lib/shells";
 import { type MenuAction, MenuActions } from "@/ui/menu-items";
 import { type MenuAnchor, MenuPopup } from "@/ui/menu-popup";
 import {
-  AiBrowserIcon,
   ArrowRight01Icon,
+  BotIcon,
   Cancel01Icon,
   CancelCircleIcon,
   ComputerTerminal02Icon,
@@ -508,7 +508,7 @@ export function TabBar(props: {
     // /app/ lists the same items; those the browser cannot open stay idle.
     {
       label: "Agents",
-      icon: AiBrowserIcon,
+      icon: BotIcon,
       endIcon: ArrowRight01Icon,
       disabled: !props.onLaunchAgents,
       select: () =>

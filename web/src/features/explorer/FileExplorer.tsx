@@ -1025,6 +1025,7 @@ function Explorer(props: ExplorerProps) {
             .transfer!.downloadZip([...menu.paths])
             .catch((error) => reportError(error));
         });
+      separator("Delete");
       actions.push({
         id: "delete",
         destructive: true,
@@ -1100,9 +1101,10 @@ function Explorer(props: ExplorerProps) {
         }, "Could not copy relative path"),
       );
 
-      separator("Delete actions");
+      separator("Rename actions");
       item("Rename", () => setEdit({ path, kind: "rename" }), { shortcut: "F2" });
       item("Duplicate", () => duplicateSelected(menu));
+      separator("Delete");
       actions.push({
         id: "delete",
         destructive: true,

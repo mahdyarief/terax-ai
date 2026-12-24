@@ -1,8 +1,10 @@
 import { Select } from "@/ui/select";
 import { quietSolid } from "@/ui/tests/quietSolid";
-import { fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+
+afterEach(cleanup);
 
 it("opens, navigates, commits and dismisses a modal select", async () => {
   await quietSolid(async () => {
@@ -132,4 +134,47 @@ it("shows icons and stays closed while disabled", async () => {
   fireEvent.click(trigger);
   const option = await screen.findByRole("option", { name: "A" });
   expect(option.querySelector('[data-icon="a"]')).not.toBeNull();
+});
+
+it.each([
+  [
+    "mouse",
+    (option: HTMLElement) => {
+      fireEvent.pointerDown(option, { button: 0, pointerType: "mouse" });
+      fireEvent.pointerUp(option, { button: 0, pointerType: "mouse" });
+      fireEvent.click(option);
+    },
+  ],
+  [
+    "touch",
+    (option: HTMLElement) => {
+      fireEvent.pointerDown(option, { button: 0, pointerType: "touch" });
+      fireEvent.pointerUp(option, { button: 0, pointerType: "touch" });
+      fireEvent.click(option);
+    },
+  ],
+  [
+    "Enter",
+    (option: HTMLElement) => fireEvent.keyDown(option, { key: "Enter" }),
+  ],
+  ["Space", (option: HTMLElement) => fireEvent.keyDown(option, { key: " " })],
+])("closes on the present choice by %s without a change", async (_, choose) => {
+  const change = vi.fn();
+  render(() => (
+    <Select
+      label="Choice"
+      value="Bravo"
+      options={[
+        { value: "Alpha", label: "Alpha" },
+        { value: "Bravo", label: "Bravo" },
+      ]}
+      onChange={change}
+    />
+  ));
+  const trigger = screen.getByRole("button", { name: "Choice Bravo" });
+  fireEvent.click(trigger);
+  choose(await screen.findByRole("option", { name: "Bravo" }));
+  await vi.waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+  expect(change).not.toHaveBeenCalled();
 });

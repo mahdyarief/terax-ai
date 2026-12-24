@@ -287,3 +287,85 @@ fn native_faults_close_only_the_failed_pane_and_leave_the_stream_alive() {
     unaffected.close_output();
     peer_reaped.recv_timeout(Duration::from_secs(5)).unwrap();
 }
+
+/// The log a viewer replays, once it lost its front inside a program that
+/// prints only changes, is a whole terminal again.
+#[test]
+fn a_cut_log_is_rebuilt_from_the_model() {
+    let hub = Hub::new();
+    let (mut host, _reaped) = host(1, &hub);
+    host.class = PresentationClass::Hidden;
+    let size = PtySize { rows: 10, cols: 40, pixel_width: 0, pixel_height: 0 };
+    host.native = Some(NativeModel::new(size.cols, size.rows, None, false).unwrap());
+    let session = spawn_with(host, size, || {
+        Ok(sh("stty raw -echo; printf 'shell text\\r\\n\\033[?1049h\\033[?1000h\\033[?25l\\033[H\\033[44mheader'; \
+         read -r _; yes \"$(printf '\\033[3;1H\\033[38;2;1;2;3mchange')\" | head -c 2600000; \
+         printf '\\033[4;1Hflooded'; read -r _; printf '\\033[?1000l\\033[?1049lback'; read -r _"))
+    })
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let enter = || runtime.block_on(session.write(b"\n".to_vec())).unwrap();
+    let until = |text: &str| {
+        let start = Instant::now();
+        loop {
+            let view = session.replay_view();
+            if view.bytes.windows(text.len()).any(|part| part == text.as_bytes()) {
+                return view;
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "no {text:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let drawn = |view: &crate::modules::pty::queue::ReplayLog| {
+        let (_, cols, rows) = *view.sizes.last().unwrap_or(&(0, 40, 10));
+        let mut viewer = terax_vt::Terminal::new(cols, rows, 10_000).unwrap();
+        viewer.write(&view.bytes);
+        viewer
+    };
+    let text = |viewer: &terax_vt::Terminal, row| {
+        let end = terax_vt::Cell { row, col: 9 };
+        String::from_utf8(viewer.text(terax_vt::Cell { row, col: 0 }, end).unwrap()).unwrap()
+    };
+
+    let whole = until("header");
+    assert!(!whole.cut && whole.sizes.is_empty(), "an uncut log stays as it was");
+    enter();
+    let view = until("flooded");
+    assert!(!view.cut && view.bytes.len() < 10_000, "{}", view.bytes.len());
+    assert_eq!(view.sizes, vec![(0, 40, 10)]);
+    let viewer = drawn(&view);
+    assert_eq!(text(&viewer, 0).trim_end(), "header");
+    assert_eq!(text(&viewer, 2).trim_end(), "change");
+    assert!(viewer.mode(1000, false).unwrap() && !viewer.mode(25, false).unwrap());
+
+    // Another viewer's grid, then the end of the program.
+    session.resize(PtySize { rows: 12, cols: 50, pixel_width: 0, pixel_height: 0 }).unwrap();
+    assert_eq!(session.replay_view().sizes, vec![(0, 50, 12)]);
+    enter();
+    let viewer = drawn(&until("back"));
+    assert_eq!(text(&viewer, 0).trim_end(), "shell text");
+    assert_eq!(text(&viewer, 1).trim_end(), "back");
+    assert!(!viewer.mode(1000, false).unwrap());
+    session.close_output();
+    let _ = session.killer.lock().unwrap().kill();
+}
+
+/// `cargo test -p terax --lib model_flood -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement"]
+fn model_flood() {
+    let queue = OutputQueue::new(None);
+    queue.enable_native();
+    let mut model = NativeModel::new(120, 40, None, false).unwrap();
+    let read = b"\x1b[38;2;1;2;3mword \x1b[0mand more text on this line\r\n".repeat(320);
+    let start = Instant::now();
+    for _ in 0..1000 {
+        model.feed(&read, &queue);
+    }
+    println!("{} MiB fed in {:?}", (read.len() * 1000) >> 20, start.elapsed());
+    let start = Instant::now();
+    let frozen = model.terminal.freeze().unwrap();
+    let locked = start.elapsed();
+    let bytes = frozen.replay().unwrap().len();
+    println!("snapshot: locked {locked:?}, whole {:?}, {bytes} bytes", start.elapsed());
+}

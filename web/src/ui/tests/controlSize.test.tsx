@@ -74,6 +74,37 @@ describe("standard control size", () => {
     expect(words(commandItemClass)).toContain("text-xs");
   });
 
+  it.each([
+    "ui/menu-items.tsx",
+    "ui/select-surface.tsx",
+    "ui/command.tsx",
+    "features/palette/ShellPalette.tsx",
+    "features/palette/ResumePalette.tsx",
+  ])("rows of %s are 28 px, and 32 px for a finger", (file) => {
+    const rows = (
+      readFileSync(`web/src/${file}`, "utf8").match(/"[^"\n]*"/g) ?? []
+    )
+      .map((text) => words(text.slice(1, -1)))
+      .filter((row) =>
+        row.some((word) => /^pointer-coarse:(h|py)-/.test(word)),
+      );
+    expect(rows).toHaveLength(1);
+    // A line of text-xs is 16 px high.
+    const height = (prefix: string) => {
+      const sizes = rows[0].flatMap((word) => {
+        const [, kind, value] =
+          new RegExp(`^${prefix}(h|py)-([\\d.]+)$`).exec(word) ?? [];
+        return kind ? [Number(value) * (kind === "h" ? 4 : 8)] : [];
+      });
+      expect(sizes).toHaveLength(1);
+      const fixed = rows[0].some((word) => word.startsWith(`${prefix}h-`));
+      return sizes[0] + (fixed ? 0 : 16);
+    };
+    expect(rows[0]).toContain("text-xs");
+    expect(height("")).toBe(28);
+    expect(height("pointer-coarse:")).toBe(32);
+  });
+
   it("widens only the touch area, and only for a coarse pointer", () => {
     const area = css.match(/@utility hit-area \{[\s\S]*?\n\}/)?.[0] ?? "";
     expect(area).toContain("@media (pointer: coarse)");

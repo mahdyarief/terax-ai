@@ -439,6 +439,7 @@ it("requires a second delete action and uses the native file clipboard", async (
   flush();
   const remove = await screen.findByRole("menuitem", { name: "Delete" });
   expect(remove.dataset.variant).toBe("destructive");
+  expect(remove.previousElementSibling?.tagName).toBe("HR");
   fireEvent.click(remove);
   flush();
   expect(ipc.explorerDelete).not.toHaveBeenCalled();
