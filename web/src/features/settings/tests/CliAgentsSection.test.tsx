@@ -446,3 +446,28 @@ it("keeps the switch in the row and the rest in one menu at phone width", async 
     await screen.findByRole("dialog", { name: "Edit Codex" }),
   ).toBeDefined();
 });
+
+it("offers Install on the row of a missing agent, not to a read-only device", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
+  vi.mocked(invoke).mockImplementation(async (name, args) =>
+    name === "agent_command_available"
+      ? !["kilo", "grok"].includes((args as { command: string }).command)
+      : false,
+  );
+  try {
+    const view = open();
+    await view.findByRole("button", { name: "Install Kilo Code" });
+    expect(view.getAllByText("not found")).toHaveLength(2);
+    expect(view.getAllByRole("button", { name: /^Install / })).toHaveLength(1);
+    cleanup();
+    bridge.remote = true;
+    bridge.grant = { input: true, tabs: true, app: false };
+    const limited = open();
+    expect(await limited.findAllByText("not found")).toHaveLength(2);
+    expect(limited.queryByRole("button", { name: /^Install / })).toBeNull();
+  } finally {
+    vi.mocked(invoke).mockImplementation(async () => true);
+    vi.useRealTimers();
+  }
+});

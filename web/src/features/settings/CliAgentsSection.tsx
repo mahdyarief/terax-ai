@@ -10,6 +10,7 @@ import {
   canAddCustomAgent,
   canChangeAgents,
   checkAgentCommand,
+  InstallAgent,
   connectAgentSettings,
   isAgentOption,
   MANUAL_BRIEF,
@@ -303,7 +304,7 @@ function AgentRow(props: {
             )}
           </Show>
         </span>
-        <span class="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+        <span class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
           <code class="truncate font-mono">{props.agent.command}</code>
           <Show when={found() === false}>
             <span
@@ -312,6 +313,13 @@ function AgentRow(props: {
             >
               not found
             </span>
+          </Show>
+          <Show when={found() === false && !props.readOnly}>
+            <InstallAgent
+              agent={props.agent}
+              command={props.agent.command}
+              onChecked={setFound}
+            />
           </Show>
           <Show when={workspaces().length > 0}>
             <span

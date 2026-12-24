@@ -355,6 +355,8 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         pty::pty_session_shell,
         pty::paste_image::pty_paste_image,
         modules::agent_command::agent_command_available,
+        modules::agent_install::agent_install,
+        modules::agent_install::agent_installing,
         pty::pty_list_shells,
         pty::hosted_client::host_status,
         pty::hosted_client::host_set_enabled,

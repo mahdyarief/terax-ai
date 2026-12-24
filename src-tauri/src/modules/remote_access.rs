@@ -690,6 +690,7 @@ impl SolidAccess {
             "host_reattach_detached" => self.host_reattach_detached(scope, args),
             "mcp_config_read" => self.mcp_config_read(scope, args).await,
             "mcp_config_save" => self.mcp_config_save(scope, args).await,
+            "agent_install" => self.agent_install(scope, args),
             "agent_decision_respond" => {
                 self.scoped_doc_tokens(scope)?;
                 let label = self.relay_label_of(scope)?;
@@ -1030,6 +1031,55 @@ impl SolidAccess {
 
     /// Live documents bound to scope (exact session + device + document + epoch when present).
     /// Used by token-less workspace/explorer commands (contract wire payload has no token).
+    /// The Space this page shows: the one it picked, else the active one.
+    fn shown_space(&self, scope: &AccessScope, tokens: &[String]) -> Result<String, AccessError> {
+        let selected = {
+            let docs = self.documents.lock().unwrap();
+            tokens.iter().find_map(|t| docs.get(t).and_then(|d| d.selected_space.clone()))
+        };
+        if let Some(space) = selected {
+            return Ok(space);
+        }
+        self.workspace_service()
+            .remote_workspace_view(
+                scope,
+                &self.app.state::<WebRemoteState>().devices(),
+                None,
+                scoped::relay_label(&self.app, scope).ok().as_deref(),
+            )
+            .ok()
+            .and_then(|view| view.get("activeId").and_then(|v| v.as_str()).map(str::to_string))
+            .ok_or_else(|| AccessError::not_found("no active space"))
+    }
+
+    /// The Install button of `/app/`: a tab in the Space this page shows.
+    fn agent_install(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        let refused = |error: String| AccessError::invalid_request(&error);
+        let tokens = self.scoped_doc_tokens(scope)?;
+        let space_id = self.shown_space(scope, &tokens)?;
+        if !scope.space_ids.contains(&space_id) {
+            return Err(AccessError::not_found("space not granted"));
+        }
+        let service = self.workspace_service();
+        let env = service.space_root_env(&space_id).unwrap_or_default().1;
+        let install =
+            super::agent_install::Install::claim(args["agent"].as_str().unwrap_or(""), &env)
+                .map_err(refused)?;
+        let (stamp, _) = service.pane_snapshot().map_err(|error| refused(error.message))?;
+        let tab = super::agent_install::tab();
+        let tab_id = service
+            .remote_open_scoped_tab(&self.app, &space_id, tab, true, &stamp)?
+            .ok_or_else(|| refused("No tab was opened.".into()))?;
+        self.open_vacant_leaf(&service, &space_id, tab_id, false);
+        self.select_for_scope(scope, &space_id, tab_id)?;
+        install.run(self.app.clone(), space_id, tab_id);
+        Ok(serde_json::Value::Null)
+    }
+
     fn scoped_doc_tokens(&self, scope: &AccessScope) -> Result<Vec<String>, AccessError> {
         let docs = self.documents.lock().unwrap();
         let toks: Vec<String> = docs
@@ -1196,33 +1246,7 @@ impl SolidAccess {
                     .and_then(|v| v.as_u64())
                     .ok_or_else(|| AccessError::invalid_request("missing tabId"))? as u32;
                 let tokens = self.scoped_doc_tokens(scope)?;
-                let selected = {
-                    let docs = self.documents.lock().unwrap();
-                    tokens
-                        .iter()
-                        .find_map(|t| docs.get(t).and_then(|d| d.selected_space.clone()))
-                };
-                let fallback = if selected.is_none() {
-                    self.workspace_service()
-                        .remote_workspace_view(
-                            scope,
-                            &self.app.state::<WebRemoteState>().devices(),
-                            None,
-                            scoped::relay_label(&self.app, scope).ok().as_deref(),
-                        )
-                        .ok()
-                        .and_then(|view| {
-                            view.get("activeId")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string)
-                        })
-                } else {
-                    None
-                };
-                let owned_space = selected
-                    .clone()
-                    .or(fallback)
-                    .ok_or_else(|| AccessError::not_found("no active space"))?;
+                let owned_space = self.shown_space(scope, &tokens)?;
                 let view = self
                     .workspace_service()
                     .remote_space_view(scope, &owned_space, None)?;

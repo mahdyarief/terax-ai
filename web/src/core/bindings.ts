@@ -112,6 +112,9 @@ export const commands = {
 	 *  told. A server over SSH is never asked: its PATH is the server's.
 	 */
 	agentCommandAvailable: (command: string, distro: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean | null>("agent_command_available", { command, distro }, options),
+	/**  Desktop windows; `/app/` comes through `remote_access`. */
+	agentInstall: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_install", { agent }, options),
+	agentInstalling: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("agent_installing", { agent }, options),
 	ptyListShells: (options?: InvokeOptions) => __TAURI_INVOKE<ShellInfo[]>("pty_list_shells", undefined, options),
 	hostStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_status", undefined, options),
 	hostSetEnabled: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_set_enabled", { enabled }, options),
@@ -704,6 +707,8 @@ export type BuiltinAgent_Deserialize = {
 	modelFlag?: string | null,
 	/**  The command in a WSL or SSH workspace, when this computer has its own. */
 	elsewhere?: string | null,
+	/**  What the Install button runs in a terminal tab; absent: no button. */
+	install?: string | null,
 };
 
 export type BuiltinAgent_Serialize = {
@@ -713,6 +718,8 @@ export type BuiltinAgent_Serialize = {
 	modelFlag: string | null,
 	/**  The command in a WSL or SSH workspace, when this computer has its own. */
 	elsewhere?: string,
+	/**  What the Install button runs in a terminal tab; absent: no button. */
+	install?: string,
 };
 
 export type CardLayout = CardLayout_Serialize | CardLayout_Deserialize;

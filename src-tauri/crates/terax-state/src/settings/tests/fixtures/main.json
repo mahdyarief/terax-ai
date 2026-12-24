@@ -79,7 +79,8 @@
         "brief": {
           "kind": "argument"
         },
-        "modelFlag": "--model"
+        "modelFlag": "--model",
+        "install": "npm install -g @anthropic-ai/claude-code"
       },
       {
         "id": "codex",
@@ -87,7 +88,8 @@
         "brief": {
           "kind": "argument"
         },
-        "modelFlag": "--model"
+        "modelFlag": "--model",
+        "install": "npm install -g @openai/codex"
       },
       {
         "id": "antigravity",
@@ -104,7 +106,8 @@
         "brief": {
           "kind": "argument"
         },
-        "modelFlag": "--model"
+        "modelFlag": "--model",
+        "install": "npm install -g @earendil-works/pi-coding-agent"
       },
       {
         "id": "opencode",
@@ -113,7 +116,8 @@
           "kind": "flag",
           "flag": "--prompt"
         },
-        "modelFlag": null
+        "modelFlag": null,
+        "install": "npm install -g @opencode/cli"
       },
       {
         "id": "grok",
@@ -129,7 +133,8 @@
         "brief": {
           "kind": "manual"
         },
-        "modelFlag": null
+        "modelFlag": null,
+        "install": "npm install -g freebuff"
       },
       {
         "id": "openclaude",
@@ -137,7 +142,8 @@
         "brief": {
           "kind": "argument"
         },
-        "modelFlag": "--model"
+        "modelFlag": "--model",
+        "install": "npm install -g @rayss-dev/openclaude"
       },
       {
         "id": "commandcode",
@@ -145,7 +151,8 @@
         "brief": {
           "kind": "argument"
         },
-        "modelFlag": "--model"
+        "modelFlag": "--model",
+        "install": "npm install -g command-code"
       },
       {
         "id": "kilo",
@@ -154,7 +161,8 @@
           "kind": "flag",
           "flag": "--prompt"
         },
-        "modelFlag": "--model"
+        "modelFlag": "--model",
+        "install": "npm install -g @kilocode/cli"
       }
     ],
     "stored": null

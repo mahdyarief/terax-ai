@@ -29,6 +29,7 @@ pub(crate) const RELAY_ALLOWLIST: &[&str] = &[
     "agent_hooks_apply",
     "agent_hooks_plan",
     "agent_hooks_status",
+    "agent_installing",
     "asset_grant",
     "asset_revoke",
     "explorer_clipboard_set",

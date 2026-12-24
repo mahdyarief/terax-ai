@@ -4,7 +4,7 @@
 // 1440 wide and one 390 with touch, on the same Space.
 //
 //   node scripts/app-lab/agents-tasks.mjs --binary PATH [--web DIR] [--cli PATH]
-//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped|reuse|approval|approval-cli|approval-space|small]
+//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped|reuse|approval|approval-cli|approval-space|small|install]
 //
 // --case freebuff runs only the Freebuff worker: the person copies and pastes.
 // --case monitor watches a Freebuff worker and one typed by hand: running,
@@ -15,6 +15,7 @@
 // in a Space a web page made. All over plain HTTP.
 // --case small loses an approval request in a restart, deletes a Space with tabs and
 // opens a tab in place of a closed one.
+// --case install presses Install for missing agents; its npm is a stand-in.
 // --case names starts a custom agent by its short name; nobody sees its id.
 //
 // The host runs as a headless test service on its own free port with a
@@ -32,6 +33,7 @@ import { holdPort1420 } from "./dev-page.mjs";
 import { reuseFlow } from "./reuse-flow.mjs";
 import { stoppedFlow } from "./stopped-flow.mjs";
 import { approvalFlow } from "./approval-flow.mjs";
+import { installFlow, prepareInstall } from "./install-flow.mjs";
 import { smallFlow } from "./small-flow.mjs";
 
 const HERE = import.meta.dirname;
@@ -255,6 +257,7 @@ exec "$(dirname "$0")/claude" "$@"
       REACH_FAKE_C: "0",
       REACH_FAKE_SCENARIO: this.options.case,
     };
+    if (this.options.case === "install") prepareInstall(this, fakebin);
   }
 
   async startVite() {
@@ -1305,7 +1308,7 @@ try {
   await run.startApp();
   if (["freebuff", "approval", "approval-cli", "approval-space"].includes(options.case)) run.base = run.base.replace("127.0.0.1", PLAIN_HOST);
   await run.openWindows();
-  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow, reuse: reuseFlow, approval: approvalFlow, small: smallFlow, "approval-cli": (...all) => approvalFlow(...all, { cli: true }), "approval-space": (...all) => approvalFlow(...all, { own: true }) }[options.case] ?? flow)(run, check);
+  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow, reuse: reuseFlow, approval: approvalFlow, install: installFlow, small: smallFlow, "approval-cli": (...all) => approvalFlow(...all, { cli: true }), "approval-space": (...all) => approvalFlow(...all, { own: true }) }[options.case] ?? flow)(run, check);
   console.log("ALL PASS");
 } catch (error) {
   console.log(`FAIL case tasks: ${error.message}`);

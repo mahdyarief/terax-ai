@@ -1794,6 +1794,39 @@ impl WorkspaceService {
     }
 
     /// (root, env) of a space, for a main-owned shell spawn.
+    /// The Space a desktop window shows; Settings means the active one.
+    pub(crate) fn shown_in(&self, label: &str) -> Result<String, String> {
+        if let Some(id) = crate::space_id_from_label(label) {
+            return Ok(id.to_string());
+        }
+        self.with_session(|s| {
+            s.model.active_id().map(str::to_owned).ok_or_else(|| "No workspace is open.".into())
+        })
+    }
+
+    /// Opens and shows a tab for a desktop window that is not its Space's own
+    /// (Settings).
+    pub(crate) fn open_tab_in(
+        &self,
+        app: &AppHandle,
+        space_id: &str,
+        tab: OpenTab,
+    ) -> Result<TabId, String> {
+        self.with_session(|s| {
+            let before = view_bytes(&s.model);
+            let command = WorkspaceCommand::OpenTab {
+                space_id: space_id.to_string(),
+                tab,
+                activate: true,
+            };
+            let id = s.model.apply(command, now()).map_err(|e| format!("{e:?}"))?;
+            if s.commit_publish(&app.state::<StateStream>(), &[space_id.to_string()], &before)? {
+                self.changed(s);
+            }
+            id.ok_or_else(|| "No tab was opened.".into())
+        })
+    }
+
     pub(crate) fn space_root_env(
         &self,
         space_id: &str,

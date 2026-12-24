@@ -435,6 +435,7 @@ pub const SCOPED_COMMANDS: &[&str] = &[
     "host_reattach_detached",
     "mcp_config_read",
     "mcp_config_save",
+    "agent_install",
     "workspace_set_space_view",
     "workspace_leave_page",
     "workspace_path_open",

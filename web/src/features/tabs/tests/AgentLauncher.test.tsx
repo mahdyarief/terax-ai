@@ -478,3 +478,38 @@ it("lets a full-access /app/ device edit and save the command and passes it to t
     expect.objectContaining({ command: "claude --remote", instances: 1 }),
   );
 });
+
+it("offers Install for a missing agent only where Terax can install it", async () => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
+  vi.mocked(invoke).mockImplementation(async (name, args) =>
+    name === "agent_command_available"
+      ? (args as { command: string }).command === "npm"
+      : false,
+  );
+  try {
+    for (const env of [
+      { kind: "local" as const },
+      { kind: "wsl" as const, distro: "Ubuntu" },
+    ]) {
+      const ui = render(() => (
+        <AgentLauncher
+          spaceId="a"
+          cwd="/work"
+          env={env}
+          commands={DEFAULT_AGENT_LAUNCH_COMMANDS}
+          onLaunched={vi.fn()}
+          onBack={vi.fn()}
+        />
+      ));
+      await ui.findByText(/Not found on PATH/);
+      if (env.kind === "local")
+        await ui.findByRole("button", { name: "Install Claude" });
+      else expect(ui.queryByRole("button", { name: /^Install / })).toBeNull();
+      cleanup();
+    }
+  } finally {
+    vi.mocked(invoke).mockResolvedValue(true);
+    vi.useRealTimers();
+  }
+});
