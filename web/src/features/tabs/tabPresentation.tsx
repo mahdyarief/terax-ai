@@ -71,6 +71,35 @@ function tabActivity(
   return { state, agent, quiet };
 }
 
+/** The strongest mark of these tabs, for the main tab that holds them. */
+export function tabsMark(
+  agents: TabAgents | undefined,
+  tabs: readonly Tab_Serialize[],
+) {
+  const states = tabs.map((tab) =>
+    tab.kind === "terminal" && !tab.private
+      ? tabActivity(agents, tab).state
+      : null,
+  );
+  return (["attention", "finished"] as const).find((state) =>
+    states.includes(state),
+  );
+}
+
+/** Amber: an agent waits for the person. Plain: one has finished. */
+export const TabDot = (props: { mark: "attention" | "finished" }) => (
+  <span
+    role="img"
+    aria-label={
+      props.mark === "attention" ? "Agent needs attention" : "Agent finished"
+    }
+    class={[
+      "absolute -top-0.5 -right-1 size-1.5 rounded-full",
+      props.mark === "attention" ? "bg-amber-500" : "bg-koma-accent",
+    ]}
+  />
+);
+
 export function tabLabel(tab: Tab_Serialize) {
   if (tab.kind !== "terminal") return tab.title;
   return (
