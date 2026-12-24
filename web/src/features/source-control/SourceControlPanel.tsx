@@ -29,6 +29,7 @@ import {
   FolderCloudIcon,
   FolderGitTwoIcon,
   GitBranchIcon,
+  GitCompareIcon,
   Refresh01Icon,
 } from "@hugeicons/core-free-icons";
 import {
@@ -60,6 +61,7 @@ type Props = {
     tab: Extract<OpenTab_Deserialize, { kind: "gitDiff" }>,
   ): void | Promise<void>;
   onOpenHistory?(): void | Promise<void>;
+  onOpenReview?(): void | Promise<void>;
 };
 
 /** The header the panel keeps while no repository is open: the same pill and
@@ -775,6 +777,21 @@ function RepositoryPanel(props: {
           >
             <Icon icon={GitBranchIcon} size={13} />
             <span class="flex-1 text-xs font-medium">Commit Graph</span>
+            <Icon icon={ArrowRight01Icon} size={12} class="opacity-50" />
+          </button>
+        )}
+      </Show>
+      <Show when={panel().onOpenReview}>
+        {(open) => (
+          <button
+            type="button"
+            class="flex h-7 shrink-0 items-center gap-2 border-b border-border/40 px-3 text-left text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground"
+            onClick={() =>
+              void Promise.resolve(open()()).catch(reportOpenError)
+            }
+          >
+            <Icon icon={GitCompareIcon} size={13} />
+            <span class="flex-1 text-xs font-medium">Review Changes</span>
             <Icon icon={ArrowRight01Icon} size={12} class="opacity-50" />
           </button>
         )}

@@ -16,15 +16,21 @@ pub mod operations;
 pub mod parser;
 pub mod patch;
 mod plumbing;
+pub(super) use plumbing::{head_commit_opt, lock_for_repo, open_worktree};
 mod process;
 pub mod refs;
 pub mod review;
+pub mod review_page;
 #[cfg(test)]
 pub(crate) mod review_tests;
 #[cfg(test)]
 mod tasks_tests;
 #[cfg(test)]
 pub(crate) mod testutil;
+pub mod turn_marks;
+pub mod turn_restore;
+#[cfg(test)]
+mod turn_tests;
 pub mod types;
 mod untracked;
 pub mod utils;

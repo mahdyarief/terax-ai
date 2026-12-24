@@ -38,7 +38,7 @@ type Props = {
   onError(error: unknown): void;
 };
 
-const accent: Record<string, string> = {
+export const accent: Record<string, string> = {
   A: "bg-emerald-500/85",
   "?": "bg-emerald-500/85",
   M: "bg-amber-500/85",

@@ -225,16 +225,22 @@ export function createTerminalFeature(options: {
     if (tree.kind === "leaf") return [tree.id];
     return tree.children.flatMap(paneLeafIds);
   }
-  async function insert(tabId: number, text: string, pane?: number) {
+  /** Whether the text went in. `may` is asked again right before. */
+  async function insert(
+    tabId: number,
+    text: string,
+    pane?: number,
+    may?: () => boolean,
+  ): Promise<boolean> {
     const view = options.space();
     const tab = view?.tabs.find((item) => item.id === tabId);
     if (tab?.kind !== "terminal") {
       toast("Tab is gone", { description: "Nothing was pasted." });
-      return;
+      return false;
     }
     if (tab.private) {
       toast("Tab is private", { description: "Nothing was pasted." });
-      return;
+      return false;
     }
     const leafIds = paneLeafIds(tab.tree);
     let leaf: number | null;
@@ -243,7 +249,7 @@ export function createTerminalFeature(options: {
         toast("Another pane is active", {
           description: "Nothing was pasted.",
         });
-        return;
+        return false;
       }
       leaf = pane;
     } else {
@@ -251,19 +257,19 @@ export function createTerminalFeature(options: {
         toast("Another pane is active", {
           description: "Nothing was pasted.",
         });
-        return;
+        return false;
       }
       leaf = tab.activeLeafId ?? tab.tree.id;
     }
     if (leaf == null) {
       toast("Tab is gone", { description: "Nothing was pasted." });
-      return;
+      return false;
     }
     try {
       await commands.workspaceCommand({ kind: "focusTab", tabId });
     } catch (error) {
       reportError(error);
-      return;
+      return false;
     }
     if (tab.activeLeafId !== leaf || tab.tree.kind !== "leaf") {
       try {
@@ -273,7 +279,7 @@ export function createTerminalFeature(options: {
         });
       } catch (error) {
         reportError(error);
-        return;
+        return false;
       }
     }
     const deadline = Date.now() + 3000;
@@ -316,9 +322,10 @@ export function createTerminalFeature(options: {
           description: "Nothing was pasted.",
         });
       }
-      return;
+      return false;
     }
-    pasteIntoGhosttySession(leaf, text);
+    if (may && !may()) return false;
+    return pasteIntoGhosttySession(leaf, text);
   }
 
   return {

@@ -552,6 +552,13 @@ impl WorkspaceService {
                             space.meta.root.clone(),
                             Vec::new(),
                         ),
+                        TabKind::Review { .. } => (
+                            "review",
+                            tab.title.clone(),
+                            None,
+                            space.meta.root.clone(),
+                            Vec::new(),
+                        ),
                         TabKind::GitCommitFile { .. } => (
                             "git-commit-file",
                             tab.title.clone(),
@@ -1782,6 +1789,26 @@ impl WorkspaceService {
         .is_ok()
     }
 
+    /// The folder of a pane on this computer. `None` for a pane on a server or
+    /// in WSL, and for one that is gone.
+    pub(crate) fn local_pane_folder(&self, leaf_id: u32) -> Option<Option<String>> {
+        self.with_session(|s| {
+            Ok(s.model
+                .spaces()
+                .iter()
+                .filter(|space| space.meta.env.is_local())
+                .flat_map(|space| &space.tabs)
+                .find_map(|tab| match &tab.kind {
+                    TabKind::Terminal(t) if t.tree.has_leaf(leaf_id) => {
+                        Some(t.tree.leaf_cwd(leaf_id).map(str::to_owned))
+                    }
+                    _ => None,
+                }))
+        })
+        .ok()
+        .flatten()
+    }
+
     pub(crate) fn current_leaf_session(&self, pty_id: u32) -> Option<String> {
         self.with_session(|s| Ok(leaf_session_id_in(&s.model, pty_id))).ok().flatten()
     }
@@ -2584,6 +2611,7 @@ pub(crate) fn remote_visible(kind: &TabKind) -> bool {
         | TabKind::Markdown { .. }
         | TabKind::Preview { .. }
         | TabKind::GitHistory { .. }
+        | TabKind::Review { .. }
         | TabKind::GitCommitFile { .. }
         | TabKind::GitDiff { .. }
     )
@@ -2615,6 +2643,7 @@ mod remote_visible_tests {
         assert!(remote_visible(&private));
         assert!(remote_visible(&TabKind::Preview { url: "http://localhost:3000".into() }));
         assert!(remote_visible(&TabKind::GitHistory { repo_root: "/w".into() }));
+        assert!(remote_visible(&TabKind::Review { repo_root: "/w".into() }));
         assert!(remote_visible(&TabKind::GitDiff {
             path: "/w/a.rs".into(),
             repo_root: "/w".into(),

@@ -280,6 +280,15 @@ export const commands = {
 	gitCheckpointRestore: (worktree: string, reference: string, force: boolean | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<RestoreReport_Serialize>("git_checkpoint_restore", { worktree, reference, force, workspace }, options),
 	gitCheckpointPrune: (worktree: string, taskId: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("git_checkpoint_prune", { worktree, taskId, workspace }, options),
 	gitBranchCreate: (repoRoot: string, name: string, base: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<BranchCreated>("git_branch_create", { repoRoot, name, base, workspace }, options),
+	/**  Freezes the folder and lists what changed, with the turns kept there. */
+	reviewPage: (root: string, scope: PageScope, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<ReviewPage_Serialize>("review_page", { root, scope, workspace }, options),
+	/**  Keeps turns in this repository from now on, or stops and deletes all of them. */
+	reviewFollow: (root: string, on: boolean, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("review_follow", { root, on, workspace }, options),
+	reviewFiles: (root: string, from: string, to: string, files: FileRequest_Deserialize[], spacing: boolean, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<FilePatch_Serialize[]>("review_files", { root, from, to, files, spacing, workspace }, options),
+	reviewMarkReviewed: (root: string, tree: string, leftOut: LeftOut[], workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("review_mark_reviewed", { root, tree, leftOut, workspace }, options),
+	reviewUndo: (root: string, request: UndoRequest_Deserialize, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoOutcome_Serialize>("review_undo", { root, request, workspace }, options),
+	reviewRestorePreview: (root: string, to: RestoreTo, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<RestorePreview_Serialize>("review_restore_preview", { root, to, workspace }, options),
+	reviewRestore: (root: string, to: RestoreTo, expected: string | null, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<UndoOutcome_Serialize>("review_restore", { root, to, expected, workspace }, options),
 	gitBranchRename: (repoRoot: string, oldName: string, newName: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_branch_rename", { repoRoot, oldName, newName, workspace }, options),
 	gitUpstreamInfo: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<UpstreamInfo_Serialize>("git_upstream_info", { repoRoot, workspace }, options),
 	gitWatch: (repoRoot: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GitWatchInfo_Serialize>("git_watch", { repoRoot, workspace }, options),
@@ -1275,6 +1284,32 @@ export type FileContents = {
 	modified: string,
 };
 
+export type FilePatch = FilePatch_Serialize | FilePatch_Deserialize;
+
+export type FilePatch_Deserialize = {
+	path: string,
+	hunks: DiffHunk_Deserialize[],
+	truncated: boolean,
+};
+
+export type FilePatch_Serialize = {
+	path: string,
+	hunks: DiffHunk_Serialize[],
+	truncated: boolean,
+};
+
+export type FileRequest = FileRequest_Serialize | FileRequest_Deserialize;
+
+export type FileRequest_Deserialize = {
+	path: string,
+	oldPath?: string | null,
+};
+
+export type FileRequest_Serialize = {
+	path: string,
+	oldPath: string | null,
+};
+
 export type FileStat = {
 	size: number,
 	mtime: number,
@@ -1308,6 +1343,34 @@ export type FolderSize = {
 	unreadable: number,
 };
 
+export type FolderTurns = FolderTurns_Serialize | FolderTurns_Deserialize;
+
+export type FolderTurns_Deserialize = {
+	/**  Turns are being kept here. */
+	following: boolean,
+	/**  The person switched them off here. Otherwise the panel starts them. */
+	off: boolean,
+	/**  Oldest first. */
+	turns: TurnView_Deserialize[],
+	/**  Why the last turn could not be kept. */
+	gaveUp?: GaveUp | null,
+	/**  The last undo, which can itself be undone. */
+	lastUndo?: LastUndo | null,
+};
+
+export type FolderTurns_Serialize = {
+	/**  Turns are being kept here. */
+	following: boolean,
+	/**  The person switched them off here. Otherwise the panel starts them. */
+	off: boolean,
+	/**  Oldest first. */
+	turns: TurnView_Serialize[],
+	/**  Why the last turn could not be kept. */
+	gaveUp: GaveUp | null,
+	/**  The last undo, which can itself be undone. */
+	lastUndo: LastUndo | null,
+};
+
 export type FrontendResponse = FrontendResponse_Serialize | FrontendResponse_Deserialize;
 
 export type FrontendResponse_Deserialize = {
@@ -1328,6 +1391,8 @@ export type FsDeleteBatchResult = {
 };
 
 export type FsMoveResult = { status: "moved" } | { status: "conflict"; replaceable: boolean; token: string };
+
+export type GaveUp = "tooManyFiles" | "tooLarge" | "slow";
 
 export type GitBranchEntry = GitBranchEntry_Serialize | GitBranchEntry_Deserialize;
 
@@ -1853,6 +1918,12 @@ export type KeyBinding_Serialize = {
 	meta?: boolean,
 };
 
+export type LastUndo = {
+	id: number,
+	at: number,
+	files: number,
+};
+
 export type Layout = Layout_Serialize | Layout_Deserialize;
 
 export type Layout_Deserialize = {
@@ -1862,6 +1933,15 @@ export type Layout_Deserialize = {
 export type Layout_Serialize = {
 	default: CardLayout_Serialize,
 };
+
+export type LeftOut = {
+	path: string,
+	reason: LeftOutReason,
+};
+
+export type LeftOutReason = "large" |
+/**  Unreadable, or it kept changing or vanishing while it was read. */
+"unreadable";
 
 export type LegacyHistory = LegacyHistory_Serialize | LegacyHistory_Deserialize;
 
@@ -2094,9 +2174,9 @@ export type OpenEditorView_Serialize = {
 
 export type OpenTab = OpenTab_Serialize | OpenTab_Deserialize;
 
-export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; blocks: boolean; private: boolean; shell?: string | null } | { kind: "agentGroup"; cwd?: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; title?: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch?: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null };
+export type OpenTab_Deserialize = { kind: "terminal"; cwd?: string | null; blocks: boolean; private: boolean; shell?: string | null } | { kind: "agentGroup"; cwd?: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; title?: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch?: string | null } | { kind: "review"; repoRoot: string } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null };
 
-export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: boolean; private: boolean; shell?: string } | { kind: "agentGroup"; cwd: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; title: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch: string | null } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null };
+export type OpenTab_Serialize = { kind: "terminal"; cwd: string | null; blocks: boolean; private: boolean; shell?: string } | { kind: "agentGroup"; cwd: string | null; title: string; instances: number } | { kind: "editor"; path: string; pin: boolean } | { kind: "markdown"; path: string } | { kind: "preview"; url: string } | { kind: "gitDiff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; title: string | null; pin: boolean } | { kind: "gitHistory"; repoRoot: string; branch: string | null } | { kind: "review"; repoRoot: string } | { kind: "gitCommitFile"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null };
 
 /**
  *  Base stamp + pane for a fresh shell. Identity is recorded before the
@@ -2152,6 +2232,78 @@ export type Orchestration = {
 export type OutputDiagnostics = {
 	shellPid: number,
 } & QueueDiagnostics;
+
+export type Page = Page_Serialize | Page_Deserialize;
+
+export type PageFile = PageFile_Serialize | PageFile_Deserialize;
+
+export type PageFile_Deserialize = {
+	conflict: boolean,
+} & DiffFileSummary_Deserialize;
+
+export type PageFile_Serialize = {
+	conflict: boolean,
+} & DiffFileSummary_Serialize;
+
+export type PageProblem = { kind: "notGit" } |
+/**  Folders on a server or in WSL have no snapshots. */
+{ kind: "notLocal" } | { kind: "noGit"; message: string } | { kind: "gaveUp"; reason: GaveUp } |
+/**  The turn is no longer kept. */
+{ kind: "gone" } | { kind: "noBase" } | { kind: "failed"; message: string };
+
+export type PageScope =
+/**  The last turn, or what is new where there are no turns. */
+{ kind: "latest" } |
+/**  Since the person last marked everything reviewed. */
+{ kind: "new" } | { kind: "turn"; id: number } | { kind: "uncommitted" } | { kind: "branch" };
+
+export type Page_Deserialize = {
+	root: string,
+	/**  What this shows. Never `Latest`. */
+	scope: PageScope,
+	branch?: string | null,
+	from: string,
+	to: string,
+	/**  The right side is the working tree as it is now. */
+	live: boolean,
+	/**
+	 *  What the branch is compared with, such as "origin/main". An empty
+	 *  page names it too when the branch itself has something to show.
+	 */
+	base?: string | null,
+	/**  Never marked reviewed: when the oldest kept turn began. */
+	since?: number | null,
+	reviewedAt?: number | null,
+	/**  The branch at that time, when it was another one. */
+	reviewedOn?: string | null,
+	files: PageFile_Deserialize[],
+	truncated: boolean,
+	leftOut: LeftOut[],
+};
+
+export type Page_Serialize = {
+	root: string,
+	/**  What this shows. Never `Latest`. */
+	scope: PageScope,
+	branch: string | null,
+	from: string,
+	to: string,
+	/**  The right side is the working tree as it is now. */
+	live: boolean,
+	/**
+	 *  What the branch is compared with, such as "origin/main". An empty
+	 *  page names it too when the branch itself has something to show.
+	 */
+	base: string | null,
+	/**  Never marked reviewed: when the oldest kept turn began. */
+	since: number | null,
+	reviewedAt: number | null,
+	/**  The branch at that time, when it was another one. */
+	reviewedOn: string | null,
+	files: PageFile_Serialize[],
+	truncated: boolean,
+	leftOut: LeftOut[],
+};
 
 export type PairingInfo = {
 	code: string,
@@ -2560,6 +2712,36 @@ export type ResourceUsage_Serialize = {
 	disks: DiskInfo[],
 };
 
+export type RestorePreview = RestorePreview_Serialize | RestorePreview_Deserialize;
+
+export type RestorePreview_Deserialize = {
+	/**  The files as they are now. Hand it back to restore exactly what was shown. */
+	tree: string,
+	/**  `added` comes back, `deleted` goes away. */
+	changes: ChangedPath[],
+	total: number,
+	skipped: Skipped[],
+	/**  The agent committed or changed branches since. Commits stay. */
+	headMoved: boolean,
+	/**  Agents here whose work cannot be seen. They may be writing now. */
+	unseen: string[],
+	refusal?: UndoRefusal | null,
+};
+
+export type RestorePreview_Serialize = {
+	/**  The files as they are now. Hand it back to restore exactly what was shown. */
+	tree: string,
+	/**  `added` comes back, `deleted` goes away. */
+	changes: ChangedPath[],
+	total: number,
+	skipped: Skipped[],
+	/**  The agent committed or changed branches since. Commits stay. */
+	headMoved: boolean,
+	/**  Agents here whose work cannot be seen. They may be writing now. */
+	unseen: string[],
+	refusal: UndoRefusal | null,
+};
+
 export type RestoreRefusal =
 /**
  *  Files changed since the latest checkpoint, or since the last restore
@@ -2647,6 +2829,24 @@ export type RestoreReport_Serialize = {
 	 */
 	safety: SafetySnapshot | null,
 	atomic: boolean,
+};
+
+export type RestoreTo =
+/**  The files as they were when this turn began. */
+{ kind: "beforeTurn"; id: number } |
+/**  The files as they were before an undo. */
+{ kind: "undo"; id: number };
+
+export type ReviewPage = ReviewPage_Serialize | ReviewPage_Deserialize;
+
+export type ReviewPage_Deserialize = {
+	page: Page_Deserialize,
+	turns: FolderTurns_Deserialize,
+};
+
+export type ReviewPage_Serialize = {
+	page: Page_Serialize,
+	turns: FolderTurns_Serialize,
 };
 
 export type RunMode = "concurrent" | "exclusive";
@@ -3196,11 +3396,15 @@ export type TabKind = TabKind_Serialize | TabKind_Deserialize;
 
 export type TabKind_Deserialize = {
 	kind: "terminal",
-} & TerminalTab_Deserialize | ({ kind: "editor"; path: string; dirty: boolean; preview: boolean; overrideLanguage?: string | null }) & { mode?: never; originalPath?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "preview"; url: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never } | ({ kind: "markdown"; path: string; overrideLanguage?: string | null }) & { dirty?: never; mode?: never; originalPath?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-diff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; preview: boolean }) & { dirty?: never; overrideLanguage?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-history"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-commit-file"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null }) & { dirty?: never; mode?: never; overrideLanguage?: never; preview?: never; url?: never };
+} & TerminalTab_Deserialize | ({ kind: "editor"; path: string; dirty: boolean; preview: boolean; overrideLanguage?: string | null }) & { mode?: never; originalPath?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "preview"; url: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never } | ({ kind: "markdown"; path: string; overrideLanguage?: string | null }) & { dirty?: never; mode?: never; originalPath?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-diff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath?: string | null; preview: boolean }) & { dirty?: never; overrideLanguage?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-history"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } |
+/**  What the agents changed in one repository. */
+({ kind: "review"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-commit-file"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath?: string | null }) & { dirty?: never; mode?: never; overrideLanguage?: never; preview?: never; url?: never };
 
 export type TabKind_Serialize = {
 	kind: "terminal",
-} & TerminalTab_Serialize | ({ kind: "editor"; path: string; dirty: boolean; preview: boolean; overrideLanguage: string | null }) & { mode?: never; originalPath?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "preview"; url: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never } | ({ kind: "markdown"; path: string; overrideLanguage: string | null }) & { dirty?: never; mode?: never; originalPath?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-diff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; preview: boolean }) & { dirty?: never; overrideLanguage?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-history"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-commit-file"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null }) & { dirty?: never; mode?: never; overrideLanguage?: never; preview?: never; url?: never };
+} & TerminalTab_Serialize | ({ kind: "editor"; path: string; dirty: boolean; preview: boolean; overrideLanguage: string | null }) & { mode?: never; originalPath?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "preview"; url: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never } | ({ kind: "markdown"; path: string; overrideLanguage: string | null }) & { dirty?: never; mode?: never; originalPath?: never; preview?: never; repoRoot?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-diff"; path: string; repoRoot: string; mode: GitDiffMode; originalPath: string | null; preview: boolean }) & { dirty?: never; overrideLanguage?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-history"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } |
+/**  What the agents changed in one repository. */
+({ kind: "review"; repoRoot: string }) & { dirty?: never; mode?: never; originalPath?: never; overrideLanguage?: never; path?: never; preview?: never; sha?: never; shortSha?: never; subject?: never; url?: never } | ({ kind: "git-commit-file"; repoRoot: string; sha: string; shortSha: string; subject: string; path: string; originalPath: string | null }) & { dirty?: never; mode?: never; overrideLanguage?: never; preview?: never; url?: never };
 
 export type Tab_Deserialize = {
 	id: number,
@@ -3492,6 +3696,92 @@ export type Theme_Serialize = {
 	author?: string,
 	description?: string,
 	editorTheme?: ThemeEditorVariants_Serialize,
+};
+
+export type TurnView = TurnView_Serialize | TurnView_Deserialize;
+
+export type TurnView_Deserialize = {
+	id: number,
+	agent: string,
+	/**  The pane it ran in. After a restart another agent may be there. */
+	pane?: number | null,
+	startedAt: number,
+	endedAt?: number | null,
+	running: boolean,
+	/**  Its end was not kept, so its changes run on until now. */
+	openEnded: boolean,
+	files: number,
+	/**  Other agents with a turn in this folder at the same time. */
+	others: string[],
+};
+
+export type TurnView_Serialize = {
+	id: number,
+	agent: string,
+	/**  The pane it ran in. After a restart another agent may be there. */
+	pane: number | null,
+	startedAt: number,
+	endedAt: number | null,
+	running: boolean,
+	/**  Its end was not kept, so its changes run on until now. */
+	openEnded: boolean,
+	files: number,
+	/**  Other agents with a turn in this folder at the same time. */
+	others: string[],
+};
+
+export type UndoOutcome = UndoOutcome_Serialize | UndoOutcome_Deserialize;
+
+export type UndoOutcome_Deserialize = {
+	done: boolean,
+	refusal?: UndoRefusal | null,
+	paths: string[],
+	skipped: Skipped[],
+	/**  Undoes this undo. */
+	undo?: number | null,
+	/**  A staged version of the file was left alone. */
+	stagedKept: boolean,
+};
+
+export type UndoOutcome_Serialize = {
+	done: boolean,
+	refusal: UndoRefusal | null,
+	paths: string[],
+	skipped: Skipped[],
+	/**  Undoes this undo. */
+	undo: number | null,
+	/**  A staged version of the file was left alone. */
+	stagedKept: boolean,
+};
+
+export type UndoRefusal =
+/**  The files are no longer what the person was shown. */
+{ kind: "changed"; paths: string[] } |
+/**  Staged content that exists nowhere else would be lost. */
+{ kind: "staged"; paths: string[] } | { kind: "conflict"; paths: string[] } | { kind: "agentsWorking"; names: string[] } |
+/**  The mark is no longer kept. */
+{ kind: "gone" } | { kind: "wholeFileOnly" } | { kind: "unsupported" } | { kind: "gaveUp"; reason: GaveUp };
+
+export type UndoRequest = UndoRequest_Serialize | UndoRequest_Deserialize;
+
+export type UndoRequest_Deserialize = {
+	/**  The two sides the page showed, as it returned them. */
+	from: string,
+	to: string,
+	path: string,
+	oldPath?: string | null,
+	/**  One hunk by its id. Without it, the whole file. */
+	hunk?: string | null,
+};
+
+export type UndoRequest_Serialize = {
+	/**  The two sides the page showed, as it returned them. */
+	from: string,
+	to: string,
+	path: string,
+	oldPath: string | null,
+	/**  One hunk by its id. Without it, the whole file. */
+	hunk: string | null,
 };
 
 export type UpdaterSnapshot = UpdaterSnapshot_Serialize | UpdaterSnapshot_Deserialize;

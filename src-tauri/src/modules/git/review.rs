@@ -40,7 +40,7 @@ const UNTRACKED_COUNT_FILE_MAX: u64 = 1024 * 1024;
 const UNTRACKED_COUNT_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 /// Lines of one file's diff sent over IPC (each costs about 100 bytes of JSON),
 /// for synthesized and git-produced diffs alike.
-const MAX_DIFF_LINES: usize = 20_000;
+pub(super) const MAX_DIFF_LINES: usize = 20_000;
 const MAX_SYNTH_LINES: usize = MAX_DIFF_LINES;
 
 pub use terax_state::review::{
@@ -54,7 +54,7 @@ pub struct ResolvedScope {
     pub untracked: bool,
     pub merge_base: Option<String>,
     /// What one of two compared snapshots does not hold.
-    left_out: Vec<String>,
+    pub(super) left_out: Vec<String>,
 }
 
 pub fn resolve_scope(repo: &ResolvedGitDirectory, scope: &GitDiffScope) -> Result<ResolvedScope> {
@@ -226,14 +226,14 @@ fn resolve_endpoint(
     }
 }
 
-fn head_or_empty(repo: &ResolvedGitDirectory) -> Result<String> {
+pub(super) fn head_or_empty(repo: &ResolvedGitDirectory) -> Result<String> {
     match head_commit_opt(repo)? {
         Some(head) => Ok(head),
         None => empty_tree(repo),
     }
 }
 
-fn merge_base_of(repo: &ResolvedGitDirectory, a: &str, b: &str) -> Result<Option<String>> {
+pub(super) fn merge_base_of(repo: &ResolvedGitDirectory, a: &str, b: &str) -> Result<Option<String>> {
     let output = run(repo, os_args(["merge-base", a, b]))?;
     if output.timed_out {
         return Err(GitError::TimedOut("git merge-base"));
@@ -264,7 +264,7 @@ pub fn merge_base(
     merge_base_of(&repo, &a, &b)
 }
 
-fn diff_command(flags: &[&str], scope: &ResolvedScope, pathspecs: &[String]) -> Vec<OsString> {
+pub(super) fn diff_command(flags: &[&str], scope: &ResolvedScope, pathspecs: &[String]) -> Vec<OsString> {
     let mut args = os_args([
         "--literal-pathspecs",
         "-c",

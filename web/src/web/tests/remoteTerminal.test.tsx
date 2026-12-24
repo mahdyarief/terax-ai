@@ -194,6 +194,7 @@ vi.mock("@/core/commands", async (original) => {
 import { toast } from "@/ui/toast";
 import { Mods } from "@terax/ghostty-core/protocol";
 import { RemoteTerminal, RemoteTerminalView } from "../terminal/RemoteTerminal";
+import { remoteTextReady } from "../terminal/remoteFileDrop";
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
@@ -417,6 +418,38 @@ describe("RemoteTerminal stream lifecycle", () => {
     expect(modelMock.model.dispose).not.toHaveBeenCalled();
     view.unmount();
     expect(openStreams()).toHaveLength(0);
+  });
+
+  it("stays ready for text when its place on the page is worked out again", async () => {
+    stubDom();
+    const mode = vi.spyOn(modelMock.model, "mode").mockReturnValue(true as false);
+    const [moved, move] = createSignal(0);
+    const snapshot = {
+      version: 1,
+      tabs: [{
+        kind: "terminal" as const, spaceId: "a", id: 31, title: "test", window: "main",
+        panes: [{ leafId: 31, ptyId: 131, active: true }],
+      }],
+    };
+    const view = render(() => (
+      <RemoteTerminalView
+        tabId={31}
+        leafId={31}
+        visible={moved() >= 0}
+        focused
+        spaceId={() => "a"}
+        scopedTabs={{ snapshot: () => snapshot }}
+        context={null}
+        grant={{ input: true, tabs: false, app: true }}
+      />
+    ));
+    await vi.waitFor(() => expect(remoteTextReady(31)).toBe(true));
+    move(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(remoteTextReady(31)).toBe(true);
+    view.unmount();
+    expect(remoteTextReady(31)).toBe(false);
+    mode.mockRestore();
   });
 
   it("names a slow opening only after half a second", async () => {

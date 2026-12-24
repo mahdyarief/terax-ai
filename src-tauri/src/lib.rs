@@ -470,6 +470,13 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         git::commands_review::git_checkpoint_restore,
         git::commands_review::git_checkpoint_prune,
         git::commands_review::git_branch_create,
+        modules::turns::commands::review_page,
+        modules::turns::commands::review_follow,
+        modules::turns::commands::review_files,
+        modules::turns::commands::review_mark_reviewed,
+        modules::turns::commands::review_undo,
+        modules::turns::commands::review_restore_preview,
+        modules::turns::commands::review_restore,
         git::commands_review::git_branch_rename,
         git::commands_review::git_upstream_info,
         git::commands_review::git_watch,
@@ -767,6 +774,7 @@ pub fn run() {
         .manage(modules::updater::Updater::default())
         .manage(modules::palette::PaletteState::default())
         .manage(modules::agent_state::AgentService::default())
+        .manage(modules::turns::Turns::default())
         .manage(pty::PtyState::default())
         .manage(modules::explorer::ExplorerState::default())
         .manage(modules::scm::ScmState::default())

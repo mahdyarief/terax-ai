@@ -391,6 +391,11 @@ impl WindowAgents {
     }
 
     /// The agent in one terminal and what is known about it, in one word.
+    /// The agent running in this terminal.
+    pub fn agent(&self, pty: u32) -> Option<&Agent> {
+        self.terminals.get(&pty)?.live()
+    }
+
     pub fn describe(&self, pty: u32) -> Option<(&str, &'static str)> {
         let agent = self.terminals.get(&pty)?.live()?;
         let state = match agent.state {

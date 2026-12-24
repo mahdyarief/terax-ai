@@ -1563,8 +1563,14 @@ export function RemoteTerminalView(props: {
       return keepHidden(() => setKept(null), warmed);
     },
   );
-  createEffect(
+  // A split moves the pane: the same terminal must not register again, because
+  // letting go of it drops its model and with it "ready for text".
+  const registered = createMemo(
     () => [props.visible ? ptyId() : null, props.leafId] as const,
+    { equals: (a, b) => a[0] === b[0] && a[1] === b[1] },
+  );
+  createEffect(
+    registered,
     ([id, leaf]) => {
       const ctx = props.context;
       if (id == null || leaf == null) return;

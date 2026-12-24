@@ -10,6 +10,7 @@ import {
   FileExplorer,
   GitDiffPane,
   GitHistoryPane,
+  ReviewPane,
   SourceControlPanel,
 } from "@/app/repositoryViews";
 import { createTabSwitcher } from "@/app/TabSwitcher";
@@ -1648,6 +1649,36 @@ export function App(props: {
     if (!info) throw new Error("No Git repository at this path.");
     open({ kind: "gitHistory", repoRoot: info.repoRoot, branch: info.branch });
   }
+  /** The review beside the terminal; where there is no room, in front. */
+  async function openReview() {
+    const spaceId = meta()?.id;
+    const path = repository.graphPath() ?? explorerRoot();
+    if (!spaceId || !path) return;
+    const info = await commands.gitResolveRepo(path, null);
+    if (spaceId !== meta()?.id) return;
+    if (!info) throw new Error("No Git repository at this path.");
+    setDrawer(false);
+    const known = space()?.tabs.find(
+      (tab) => tab.kind === "review" && tab.repoRoot === info.repoRoot,
+    );
+    if (known) {
+      focusTab(known.id);
+      return;
+    }
+    const current = space()?.activeTabId;
+    const id = await commands.workspaceCommand({
+      kind: "openTab",
+      spaceId,
+      tab: { kind: "review", repoRoot: info.repoRoot },
+      activate: false,
+    });
+    if (id == null || spaceId !== meta()?.id) return;
+    if (window.innerWidth >= 900 && current != null) {
+      if (cards.many()) await joinCard(id, nextCard());
+      else await splitTab(id, "right", current);
+    }
+    focusTab(id);
+  }
   function openFile(path: string, pin = false) {
     void previews.openFile(path, pin).catch(reportError);
   }
@@ -1932,6 +1963,25 @@ export function App(props: {
             onOpenFile={openFile}
             onOpenDiff={open}
             onOpenHistory={() => openGitHistory().catch(reportError)}
+            onOpenReview={
+              localSpace() ? () => openReview().catch(reportError) : undefined
+            }
+          />
+        </Loading>
+      </AfterFirstShow>
+    ),
+    review: (p) => (
+      <AfterFirstShow visible={p.visible}>
+        <Loading>
+          <ReviewPane
+            repoRoot={p.tab.repoRoot}
+            workspace={environment() ?? null}
+            visible={p.visible}
+            revision={repository.summary()}
+            agents={detectedAgents()}
+            insert={(agent, text, may) =>
+              insert(agent.tabId, text, agent.pane, may)
+            }
           />
         </Loading>
       </AfterFirstShow>
@@ -2322,41 +2372,41 @@ export function App(props: {
     tabId: number,
     text: string,
     pane?: number,
-  ): Promise<void> {
+    may?: () => boolean,
+  ): Promise<boolean> {
     if (!remote) {
-      await terminalFeature?.insert(tabId, text, pane);
-      return;
+      return (await terminalFeature?.insert(tabId, text, pane, may)) ?? false;
     }
     if (!remoteGrant.input) {
       toast("This device has no input permission", {
         description: "Nothing was pasted.",
       });
-      return;
+      return false;
     }
     const tab = (space()?.tabs ?? []).find((item) => item.id === tabId);
     if (tab?.kind !== "terminal") {
       toast("Tab is gone", { description: "Nothing was pasted." });
-      return;
+      return false;
     }
     if (tab.private) {
       toast("Tab is private", { description: "Nothing was pasted." });
-      return;
+      return false;
     }
     const leaves = paneLeaves(tab.tree);
     let leaf = tab.activeLeafId;
     if (pane !== undefined) {
       if (!leaves.some((item) => item.id === pane)) {
         toast("Another pane is active", { description: "Nothing was pasted." });
-        return;
+        return false;
       }
       leaf = pane;
     } else if (tab.tree.kind !== "leaf") {
       toast("Another pane is active", { description: "Nothing was pasted." });
-      return;
+      return false;
     }
     if (leaf == null) {
       toast("Tab is gone", { description: "Nothing was pasted." });
-      return;
+      return false;
     }
     remoteTabs?.focusTab(tabId);
     if (tab.activeLeafId !== leaf || tab.tree.kind !== "leaf") {
@@ -2364,7 +2414,7 @@ export function App(props: {
         await commands.workspacePane(tabId, { kind: "focus", leafId: leaf });
       } catch (error) {
         reportError(error);
-        return;
+        return false;
       }
     }
     const mod = await import("@/web/terminal/remoteFileDrop");
@@ -2399,13 +2449,16 @@ export function App(props: {
       } else {
         toast("Another pane is active", { description: "Nothing was pasted." });
       }
-      return;
+      return false;
     }
+    if (may && !may()) return false;
     if (!mod.pasteRemoteCommand(leaf, text)) {
       toast("This terminal is not ready for text.", {
         description: "Nothing was pasted.",
       });
+      return false;
     }
+    return true;
   }
   async function setApprovalMode(mode: "ask" | "always"): Promise<void> {
     const scope = await ensureOrchestration();

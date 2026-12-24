@@ -24,6 +24,8 @@ const HOST_ONLY_GIT: Ssh =
 /// Task worktrees, their state and the project's task config live on this
 /// machine (`~/.terax`, an OS file lock).
 const TASKS: Ssh = Refused("task worktrees are local: \"only supported in local workspaces\"");
+/// Turn snapshots copy this machine's Git index and files.
+const TURNS: Ssh = Refused("turns are kept on this machine: \"only supported in local workspaces\"");
 
 /// (file under `src/modules`, command, what it does on a server)
 const COMMANDS: &[(&str, &str, Ssh)] = &[
@@ -118,6 +120,13 @@ const COMMANDS: &[(&str, &str, Ssh)] = &[
     ("shell/mod.rs", "shell_run_command", Works("the_ai_runs_a_command_on_the_server_in_its_folder")),
     ("shell/mod.rs", "shell_session_open", Works("a_shell_session_on_the_server_keeps_its_folder")),
     ("shell/mod.rs", "shell_session_run", Works("a_shell_session_on_the_server_keeps_its_folder")),
+    ("turns/commands.rs", "review_files", TURNS),
+    ("turns/commands.rs", "review_follow", TURNS),
+    ("turns/commands.rs", "review_mark_reviewed", TURNS),
+    ("turns/commands.rs", "review_page", TURNS),
+    ("turns/commands.rs", "review_restore", TURNS),
+    ("turns/commands.rs", "review_restore_preview", TURNS),
+    ("turns/commands.rs", "review_undo", TURNS),
     ("web_remote/app/download.rs", "fs_download_grant", Works("a_typescript_file_and_a_folder_download_from_the_server")),
     ("workspace.rs", "workspace_authorize", Works("a_remote_folder_is_resolved_on_the_server_and_confines_the_agent")),
     ("workspace_state/mod.rs", "workspace_switch_environment", Refused("switching the workspace environment is app state on this machine; an SSH environment is validated by that state, not contacted here")),
