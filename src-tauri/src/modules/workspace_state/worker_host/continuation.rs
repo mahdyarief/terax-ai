@@ -940,6 +940,83 @@ mod tests {
         }
     }
 
+    /// CommandCode 1.100.3 runs a hook without the variables whose names look
+    /// secret, and sends exactly these fields.
+    #[cfg(unix)]
+    #[test]
+    fn a_commandcode_worker_continues_though_its_hooks_never_see_the_token() {
+        use crate::modules::control::tests::hook_end_to_end::{invoke, serve};
+        use crate::modules::pty::worker::command_for;
+        use terax_cli::hook::HookEnvironment;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("commandcode");
+        let mut settings = Settings::default();
+        let patch = json!({"cliAgents":{"stored":{"overrides":{
+            "commandcode":{"command":program.display().to_string()}}}}});
+        settings.apply_patch(patch.as_object().unwrap().clone()).unwrap();
+        let launch = Launch {
+            command: "commandcode".into(),
+            argv: vec![program.display().to_string(), "first".into()],
+            env: Vec::new(),
+            manual: false,
+            auto: false,
+        };
+
+        let server = serve();
+        let command = command_for(&launch, dir.path(), None, Some(&server.shell())).unwrap();
+        let hidden = |name: &str| {
+            ["API_KEY", "SECRET", "TOKEN", "PASSWORD", "OAUTH", "CREDENTIAL", "PRIVATE_KEY"]
+                .iter()
+                .any(|part| name.to_uppercase().contains(part))
+        };
+        let environment = HookEnvironment::from_lookup(|name| {
+            let value = command.get_env(name).filter(|_| !hidden(name))?;
+            Some(value.to_string_lossy().into_owned())
+        })
+        .unwrap();
+        assert_ne!(environment.token, server.token);
+
+        let (mut workers, model, scope, [a, _]) = rig();
+        let run = workers.live.get_mut(&a).unwrap();
+        (run.pane, run.pty, run.provider) = (3, 9, "commandcode".into());
+        run.talk = Talk::new(ROOT, Ended::fake(true)).run_by("commandcode", &launch);
+
+        let id = "0b8f6c1e-2f7d-4c55-9a53-1d2e3f405162";
+        let tool = json!({"tool_name":"shell_command","tool_display_name":"Shell",
+            "tool_input":{"command":"ls"},"tool_use_id":"call_1"});
+        let answer = json!({"tool_name":"shell_command","tool_display_name":"Shell",
+            "tool_input":{"command":"ls"},"tool_use_id":"call_1","tool_response":"a"});
+        for (event, more) in [
+            ("SessionStart", json!({"source":"startup"})),
+            ("PreToolUse", tool),
+            ("PostToolUse", answer),
+            ("Stop", json!({"stop_hook_active":false})),
+        ] {
+            let mut payload = json!({"session_id":id,"transcript_path":"/t/x.jsonl","cwd":ROOT,
+                "hook_event_name":event,"permission_mode":"bypass"});
+            payload.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            assert_eq!(invoke(&environment, "commandcode", event, payload), "{}\n", "{event}");
+        }
+        let events: Vec<_> = server.host.events.lock().unwrap().drain(..).collect();
+        let kinds: Vec<_> = events.iter().map(|event| event.facts.kind).collect();
+        assert_eq!(
+            kinds,
+            [HookKind::SessionStart, HookKind::ToolStart, HookKind::ToolEnd, HookKind::Stop]
+        );
+        assert_eq!(events[1].facts.tool.as_ref().unwrap().name, "shell_command");
+        for event in &events {
+            let session = event.facts.session_id.as_deref().unwrap();
+            let agent = event.agent.as_str();
+            workers.session_seen(event.pane_id, event.pty_id, agent, session, event.facts.kind);
+        }
+        assert_eq!(workers.past(&a).unwrap().why_new(&settings, &model, ROOT), None);
+        let at = place(&model, &scope.space_id);
+        let follow = Member { provider: "commandcode".into(), ..next(&a) };
+        let resumes = workers.resumes(&at, std::slice::from_ref(&follow));
+        assert_eq!(resumes, [Some(id.to_owned())]);
+    }
+
     #[test]
     fn a_custom_freebuff_never_gets_a_follow_up_task_from_terax() {
         let dir = tempfile::tempdir().unwrap();

@@ -343,6 +343,25 @@ fn tools_resume_work_from_an_idle_prompt() {
     }
 }
 
+#[test]
+fn a_tool_begins_the_work_only_for_commandcode() {
+    for (name, before, after) in [
+        (AgentName::CommandCode, Hook::SessionStart, State::Working),
+        (AgentName::CommandCode, Hook::Stop, State::Working),
+        (AgentName::Claude, Hook::SessionStart, State::Idle),
+        (AgentName::Claude, Hook::Stop, State::Done),
+    ] {
+        let mut run = working();
+        run.hook(before);
+        let mut event = run.event(Hook::ToolStart, |facts| {
+            facts.tool = Some(ToolInfo { name: "shell".into(), ..ToolInfo::default() });
+        });
+        event.agent = name;
+        reduce_agent(&mut run.entry, ModelEvent::Hook(&event));
+        assert_eq!(run.agent().state, after, "{name:?} {before:?}");
+    }
+}
+
 fn current_tool_id(run: &Run) -> Option<&str> {
     run.agent()
         .current_tool

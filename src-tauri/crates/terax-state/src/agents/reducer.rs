@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use specta::Type;
-use terax_control_protocol::hook::{AgentEvent, HookKind, PermissionInfo, ToolInfo};
+use terax_control_protocol::hook::{AgentEvent, AgentName, HookKind, PermissionInfo, ToolInfo};
 
 const MAX_RUNNING_TOOLS: usize = 64;
 const MAX_PENDING_PERMISSIONS: usize = 8;
@@ -576,7 +576,9 @@ fn apply_hook(current: &mut Option<Agent>, event: &AgentEvent) -> bool {
             agent.set_state(State::Working, None, at);
         }
         HookKind::ToolStart => {
-            if let Some(tool) = facts.tool.as_ref().filter(|_| agent.state.is_active()) {
+            // CommandCode reports no prompt, so its first tool begins the work.
+            let begins = agent.state.is_active() || event.agent == AgentName::CommandCode;
+            if let Some(tool) = facts.tool.as_ref().filter(|_| begins) {
                 agent.start_tool(tool, at);
             }
         }

@@ -151,7 +151,9 @@ const AGENTS: &[AgentSpec] = &[
             timed("SessionEnd", 5),
         ],
     },
-    // It has no event for a sent prompt or a permission question.
+    // It has no event for a sent prompt or a permission question, so only its
+    // tool calls tell that it works. They are not in the background: a late one
+    // would show a finished turn as working.
     AgentSpec {
         agent: "commandcode",
         dir: ".commandcode",
@@ -159,8 +161,8 @@ const AGENTS: &[AgentSpec] = &[
         style: Style::CommandCode,
         events: &[
             event("SessionStart"),
-            event("PreToolUse").off(),
-            event("PostToolUse").off(),
+            event("PreToolUse"),
+            event("PostToolUse"),
             event("Stop"),
         ],
     },
@@ -372,6 +374,9 @@ fn hook_group(spec: &AgentSpec, event: &EventSpec, windows: bool) -> Value {
     let mut group = json!({ "hooks": [hook] });
     if spec.style == Style::Gemini {
         group["matcher"] = json!("*");
+    }
+    if spec.style == Style::CommandCode && event.event.ends_with("ToolUse") {
+        group["matcher"] = json!(".*");
     }
     group
 }

@@ -183,8 +183,9 @@ fn gemini_uses_matchers_names_and_cmd_on_windows() {
     assert!(commands(&windows, "Notification")[0].starts_with("if defined TERAX_CLI"));
 }
 
+/// The others report a sent prompt, so nothing would use a process per tool call.
 #[test]
-fn no_per_tool_call_hook_is_installed_for_any_agent() {
+fn only_commandcode_gets_a_hook_per_tool_call() {
     const TOOL_LEVEL: [&str; 5] = [
         "PreToolUse",
         "PostToolUse",
@@ -192,7 +193,7 @@ fn no_per_tool_call_hook_is_installed_for_any_agent() {
         "BeforeTool",
         "AfterTool",
     ];
-    for agent in AGENTS {
+    for agent in AGENTS.iter().filter(|agent| agent.agent != "commandcode") {
         for event in agent.events {
             if TOOL_LEVEL.contains(&event.event) {
                 assert!(!event.wanted, "{} {}", agent.agent, event.event);
@@ -241,8 +242,10 @@ fn install_reconciles_away_stale_groups_it_no_longer_wants() {
                 }
             }
             for key in ["PreToolUse", "BeforeTool"] {
-                if spec(agent).events.iter().any(|event| event.event == key) {
-                    assert_eq!(commands(&value, key), ["audit"], "{agent} {key}");
+                if let Some(event) = spec(agent).events.iter().find(|event| event.event == key) {
+                    let found = commands(&value, key);
+                    assert_eq!(found[0], "audit", "{agent} {key}");
+                    assert_eq!(found.len(), 1 + usize::from(event.wanted), "{agent} {key}");
                 }
             }
             assert_eq!(install(agent, Some(&reconciled), windows), reconciled);
@@ -556,14 +559,20 @@ fn reconcile_leaves_empty_arrays_the_user_wrote_alone() {
         let out = install(agent, Some(user), false);
         let value = parsed(&out);
         for event in ["PreToolUse", "BeforeTool"] {
-            if spec(agent).events.iter().any(|e| e.event == event) {
+            if spec(agent).events.iter().any(|e| e.event == event && !e.wanted) {
                 assert_eq!(value["hooks"][event], json!([]), "{agent} {event}");
             }
         }
         let removed = json_after(spec(agent), Some(&out), Action::Uninstall, false, &path())
             .unwrap()
             .unwrap();
-        assert_eq!(removed, user, "{agent}");
+        // A list Terax wrote to goes when it ends up empty.
+        let kept = if agent == "commandcode" {
+            user.replace("    \"PreToolUse\": [],\n", "")
+        } else {
+            user.to_owned()
+        };
+        assert_eq!(removed, kept, "{agent}");
     }
 }
 
@@ -730,13 +739,15 @@ fn openclaude_and_commandcode_install_only_the_events_they_have() {
         wanted("openclaude"),
         ["SessionStart", "UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd"]
     );
-    assert_eq!(wanted("commandcode"), ["SessionStart", "Stop"]);
+    let commandcode = ["SessionStart", "PreToolUse", "PostToolUse", "Stop"];
+    assert_eq!(wanted("commandcode"), commandcode);
     for windows in [false, true] {
         let value = parsed(&install("commandcode", None, windows));
-        for event in ["SessionStart", "Stop"] {
+        for event in commandcode {
             let group = &value["hooks"][event][0];
-            // With a matcher these events never fire.
-            assert!(group.get("matcher").is_none());
+            // With a matcher the other two events never fire.
+            let matcher = event.ends_with("ToolUse").then(|| json!(".*"));
+            assert_eq!(group.get("matcher"), matcher.as_ref(), "{event}");
             let hook = group["hooks"][0].as_object().unwrap();
             assert_eq!(hook.len(), 2, "only type and command: {hook:?}");
             assert_eq!(hook["type"], "command");
@@ -775,4 +786,47 @@ fn a_start_by_terax_does_what_the_enable_button_does_for_three_agents() {
     std::fs::write(&path, "{ mine").unwrap();
     assert!(turn_on_hooks_in(home, "openclaude").is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ mine");
+}
+
+/// Orca writes its hooks into the same files, on the same events.
+#[test]
+fn foreign_hooks_and_keys_stay_byte_for_byte_through_install_and_removal() {
+    let entry = |event: &str, extra: &str| {
+        format!(
+            "{{ {extra}\"hooks\" :[ {{\"type\":\"command\",   \"command\": \"if [ -x '/o/orca hook.sh' ]; then '/o/orca hook.sh' {event}; fi\", \"timeout\": 130}} ] }}"
+        )
+    };
+    let events = [
+        ("SessionStart", ""),
+        ("UserPromptSubmit", ""),
+        ("Stop", ""),
+        ("StopFailure", ""),
+        ("PermissionRequest", "\"matcher\": \"*\", "),
+        ("PreToolUse", "\"matcher\": \".*\", "),
+        ("PostToolUse", "\"matcher\": \".*\", "),
+    ];
+    let groups: Vec<String> = events
+        .iter()
+        .map(|(event, extra)| format!("\t\"{event}\": [\n\t  {}\n\t]", entry(event, extra)))
+        .collect();
+    let user = format!(
+        "{{\n  \"model\" : \"m\\u00e9\",\n  \"n\": 1.50,\n  \"hooks\": {{\n{}\n  }},\n  \"permissions\": {{\"allow\":[ ]}}\n}}\n\n",
+        groups.join(",\n")
+    );
+    let apply = |agent: &str, text: &str, action| {
+        json_after(spec(agent), Some(text), action, false, &path()).unwrap().unwrap()
+    };
+    for agent in ["openclaude", "commandcode"] {
+        let installed = apply(agent, &user, Action::Install);
+        for (event, extra) in events {
+            assert!(installed.contains(&entry(event, extra)), "{agent} {event}");
+            let ours = usize::from(wanted(agent).contains(&event));
+            assert_eq!(commands(&parsed(&installed), event).len(), 1 + ours, "{agent} {event}");
+        }
+        for kept in ["\"model\" : \"m\\u00e9\"", "\"n\": 1.50", "\"permissions\": {\"allow\":[ ]}\n}\n\n"] {
+            assert!(installed.contains(kept), "{agent} {kept}");
+        }
+        assert_eq!(apply(agent, &installed, Action::Install), installed, "{agent}");
+        assert_eq!(apply(agent, &installed, Action::Uninstall), user, "{agent}");
+    }
 }
