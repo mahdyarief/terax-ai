@@ -577,6 +577,29 @@ fn reverting_a_hunk_restores_it_in_the_worktree_only() {
 }
 
 #[test]
+fn a_file_removed_from_git_but_still_on_disk_is_never_overwritten() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "committed\n");
+    repo.commit_all("a");
+    repo.git(&["rm", "-q", "--cached", "a.txt"]);
+    repo.write("a.txt", "work that exists nowhere else\n");
+    let result = review::apply_hunks(
+        &repo.registry,
+        &repo.path(),
+        &ApplyHunksRequest {
+            scope: GitDiffScope::Uncommitted,
+            path: "a.txt".into(),
+            old_path: None,
+            mode: ApplyMode::Revert,
+            selection: ApplySelection::File,
+        },
+        &repo.ws,
+    );
+    assert!(result.is_err());
+    assert_eq!(repo.read("a.txt"), "work that exists nowhere else\n");
+}
+
+#[test]
 fn staging_individual_lines_inside_a_hunk() {
     let repo = TestRepo::new();
     repo.write("f.txt", "a\nb\nc\nd\ne\n");
