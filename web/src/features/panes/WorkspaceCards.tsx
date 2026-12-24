@@ -44,6 +44,10 @@ export function WorkspaceCards(props: {
       <For each={model.layout()?.cards ?? []} keyed={(card) => card.tabs[0]}>
         {(card) => {
           const id = () => card().activeTabId;
+          const toggleMax = () => {
+            props.focus(id());
+            model.setMax(model.maximized() ? undefined : id());
+          };
           return (
             <div
               data-card={id()}
@@ -66,7 +70,20 @@ export function WorkspaceCards(props: {
               class="workspace-card"
               style={cardStyle(model.rect(id()) ?? FULL)}
             >
-              <div class="card-header">
+              {/* biome-ignore lint/a11y/noStaticElementInteractions: The maximize button does the same. */}
+              <div
+                class="card-header"
+                onDblClick={(event) => {
+                  const at = event.target as HTMLElement;
+                  // Only the empty part: a tab and a button have their own use.
+                  if (
+                    model.many() &&
+                    event.currentTarget.contains(at) &&
+                    !at.closest("[data-tab-id], button")
+                  )
+                    toggleMax();
+                }}
+              >
                 {props.children(card)}
                 <div
                   class="card-tools"
@@ -99,10 +116,7 @@ export function WorkspaceCards(props: {
                   <Show when={model.many()}>
                     <MaximizeButton
                       maximized={model.maximized()}
-                      onClick={() => {
-                        props.focus(id());
-                        model.setMax(model.maximized() ? undefined : id());
-                      }}
+                      onClick={toggleMax}
                     />
                   </Show>
                 </div>

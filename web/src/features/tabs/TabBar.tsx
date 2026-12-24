@@ -695,7 +695,8 @@ export function TabBar(props: {
   return (
     <div
       ref={scroll}
-      data-tauri-drag-region
+      // A double-click on the row of a card maximizes the card, not the window.
+      data-tauri-drag-region={props.groups ? "" : undefined}
       class={[
         "min-w-0 shrink scroll-pe-8 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] pointer-coarse:scroll-pe-10 [&::-webkit-scrollbar]:hidden",
         // On a phone the strip can be narrower than one name: see the tabs.

@@ -136,6 +136,34 @@ it("keeps the row of a single card, with split buttons and nothing to maximize",
   expect(divide.mock.calls).toEqual([[1, "right"], [1, "down"]]);
 });
 
+it("maximizes and restores with a double-click on the empty part of the row only", () => {
+  const [tree, setTree] = createSignal<WorkspaceLayout>(split(1, "row", [0.5, 0.5], card(1), card(2)));
+  let model!: ReturnType<typeof createCardLayout>;
+  const [active, setActive] = createSignal(1);
+  const { container } = render(() => {
+    model = createCardLayout(tree, active);
+    return (
+      <WorkspaceCards model={model} active={active()} focus={setActive} resize={async () => true}>
+        {() => <div data-tab-id="1"><i>Tab</i></div>}
+      </WorkspaceCards>
+    );
+  });
+  flush();
+  const row = (i: number) => container.querySelectorAll(".card-header")[i];
+  const double = (at: Element) => { fireEvent.dblClick(at); flush(); };
+  double(row(1).querySelector("i")!);
+  double(screen.getAllByRole("button", { name: "Maximize pane" })[1]);
+  expect(model.maximized()).toBe(false);
+  double(row(1));
+  expect([model.maximized(), active()]).toEqual([true, 2]);
+  double(row(1));
+  expect(model.maximized()).toBe(false);
+  setTree(card(1));
+  flush();
+  double(row(0));
+  expect(model.maximized()).toBe(false);
+});
+
 it("splits the card whose button is pressed", () => {
   const { divide } = setup(split(1, "row", [0.5, 0.5], card(1), card(2)));
   fireEvent.click(screen.getAllByRole("button", { name: "Split down" })[1]);
