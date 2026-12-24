@@ -4,14 +4,15 @@
 // 1440 wide and one 390 with touch, on the same Space.
 //
 //   node scripts/app-lab/agents-tasks.mjs --binary PATH [--web DIR] [--cli PATH]
-//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped|reuse|approval|approval-cli]
+//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped|reuse|approval|approval-cli|approval-space]
 //
 // --case freebuff runs only the Freebuff worker: the person copies and pastes.
 // --case monitor watches a Freebuff worker and one typed by hand: running,
 // quiet and ended, without a byte from Terax.
 // --case reuse gives several tasks to the same workers: one tab, one session.
 // --case approval proposes a worker and looks for the question everywhere; approval-cli
-// does it with a coordinator that has only the CLI. Both over plain HTTP.
+// does it with a coordinator that has only the CLI, approval-space with the coordinator
+// in a Space a web page made. All over plain HTTP.
 // --case names starts a custom agent by its short name; nobody sees its id.
 //
 // The host runs as a headless test service on its own free port with a
@@ -289,7 +290,7 @@ exec "$(dirname "$0")/claude" "$@"
     const childEnv = { ...env, TERAX_QA_PAIRING_CODE: this.code, TERAX_QA_SPACE_IDS: "default" };
     const logPath = path.join(this.root, `${label}.log`);
     const log = fs.openSync(logPath, "w");
-    const args = ["--remote-serve", "--bind", "loopback", "--port", String(this.port), "--no-https", ...(["freebuff", "approval", "approval-cli"].includes(this.options.case) ? ["--public-host", PLAIN_HOST] : [])];
+    const args = ["--remote-serve", "--bind", "loopback", "--port", String(this.port), "--no-https", ...(["freebuff", "approval", "approval-cli", "approval-space"].includes(this.options.case) ? ["--public-host", PLAIN_HOST] : [])];
     const app = spawn("/usr/bin/xvfb-run", ["-a", "-s", "-screen 0 1440x900x24", binary, ...args], {
       cwd: env.HOME,
       env: childEnv,
@@ -1299,9 +1300,9 @@ try {
   run.prepare();
   await run.startVite();
   await run.startApp();
-  if (["freebuff", "approval", "approval-cli"].includes(options.case)) run.base = run.base.replace("127.0.0.1", PLAIN_HOST);
+  if (["freebuff", "approval", "approval-cli", "approval-space"].includes(options.case)) run.base = run.base.replace("127.0.0.1", PLAIN_HOST);
   await run.openWindows();
-  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow, reuse: reuseFlow, approval: approvalFlow, "approval-cli": (...all) => approvalFlow(...all, true) }[options.case] ?? flow)(run, check);
+  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow, reuse: reuseFlow, approval: approvalFlow, "approval-cli": (...all) => approvalFlow(...all, { cli: true }), "approval-space": (...all) => approvalFlow(...all, { own: true }) }[options.case] ?? flow)(run, check);
   console.log("ALL PASS");
 } catch (error) {
   console.log(`FAIL case tasks: ${error.message}`);

@@ -1945,10 +1945,14 @@ export function App(props: {
   };
   const [barSlot, setBarSlot] = createSignal<HTMLElement>();
   const [panelBarSlot, setPanelBarSlot] = createSignal<HTMLElement>();
-  const [heldDecision, setHeldDecision] = createSignal<{ key: string }>();
+  const [heldDecisions, setHeldDecisions] = createSignal<
+    Record<string, boolean | undefined>
+  >({});
   function noteApprovalHold(key: string, held: boolean) {
-    setHeldDecision((current) =>
-      held ? { key } : current?.key === key ? undefined : current,
+    setHeldDecisions((previous) =>
+      (previous[key] ?? false) === held
+        ? previous
+        : { ...previous, [key]: held },
     );
   }
   // A page may show any Space, a reloaded one often another than before, so a
@@ -1970,15 +1974,24 @@ export function App(props: {
   const [waitingSpaces, setWaitingSpaces] = createSignal<
     Record<string, number | undefined>
   >({});
-  /** The Space whose decision the bar shows: the one on screen first. */
-  const barContext = createMemo(() => {
-    const held = heldDecision()?.key;
+  /** Every Space that may have something for the bar. The host also counts a
+   * task that only says "Needs you", for which the bar has no question. */
+  const barKeys = createMemo(() => {
+    const held = heldDecisions();
     const waiting = waitingSpaces();
-    const asking = askingSpaces().filter(
-      (space) =>
-        held === space.key || waiting[space.spaceId] === space.activationEpoch,
-    );
-    return asking.find((space) => space.spaceId === meta()?.id) ?? asking[0];
+    return askingSpaces()
+      .filter(
+        (space) =>
+          held[space.key] || waiting[space.spaceId] === space.activationEpoch,
+      )
+      .map((space) => space.key);
+  });
+  /** The one bar on screen: it has a question, of the shown Space first. */
+  const shownBar = createMemo(() => {
+    const held = heldDecisions();
+    const asking = askingSpaces().filter((space) => held[space.key]);
+    return (asking.find((space) => space.spaceId === meta()?.id) ?? asking[0])
+      ?.key;
   });
   const sidebarBoard = () => {
     const board = sidebarWorkers();
@@ -2483,45 +2496,47 @@ export function App(props: {
   // a panel that would cover it there.
   const barPlace = () => (panelCovers() ? panelBarSlot() : undefined) ?? barSlot();
   const approvalBar = () => (
-    <Show when={barContext() && barPlace()}>
+    <Show when={barKeys().length > 0 && barPlace()}>
       <Portal mount={barPlace()}>
-        <Show keyed when={barContext()?.key}>
-          {(_key: string) => {
-            const context = barContext();
+        <For each={barKeys()}>
+          {(key) => {
+            const context = askingSpaces().find((space) => space.key === key);
             if (!context) return null;
             const elsewhere = () =>
               context.spaceId !== panelContext()?.spaceId;
             return (
-              <div class="agents-ui contents">
-                <Loading>
-                  <ApprovalBar
-                    elsewhere={elsewhere()}
-                    spaceId={context.spaceId}
-                    name={context.name}
-                    key={context.key}
-                    enabled={context.enabled}
-                    activationEpoch={context.activationEpoch}
-                    bootId={context.bootId}
-                    send={panelSend}
-                    focus={(tabId) => {
-                      if (panelCovers()) closePanel(); // it would hide the tab
-                      if (!elsewhere()) return focusTab(tabId);
-                      void commands
-                        .workspaceCommand({
-                          kind: "switchSpace",
-                          spaceId: context.spaceId,
-                        })
-                        .then(() => focusTab(tabId))
-                        .catch(reportError);
-                    }}
-                    insert={(tabId, text) => void insert(tabId, text)}
-                    onHold={noteApprovalHold}
-                  />
-                </Loading>
+              <div class={shownBar() === key ? "contents" : "hidden"}>
+                <div class="agents-ui contents">
+                  <Loading>
+                    <ApprovalBar
+                      elsewhere={elsewhere()}
+                      spaceId={context.spaceId}
+                      name={context.name}
+                      key={context.key}
+                      enabled={context.enabled}
+                      activationEpoch={context.activationEpoch}
+                      bootId={context.bootId}
+                      send={panelSend}
+                      focus={(tabId) => {
+                        if (panelCovers()) closePanel(); // it would hide the tab
+                        if (!elsewhere()) return focusTab(tabId);
+                        void commands
+                          .workspaceCommand({
+                            kind: "switchSpace",
+                            spaceId: context.spaceId,
+                          })
+                          .then(() => focusTab(tabId))
+                          .catch(reportError);
+                      }}
+                      insert={(tabId, text) => void insert(tabId, text)}
+                      onHold={noteApprovalHold}
+                    />
+                  </Loading>
+                </div>
               </div>
             );
           }}
-        </Show>
+        </For>
       </Portal>
     </Show>
   );

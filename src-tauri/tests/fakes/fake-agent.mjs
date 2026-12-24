@@ -925,6 +925,12 @@ async function runMcp() {
   if (scenario() === "freebuff" && role === "coordinator") await freebuffCoordinator(session);
   if (scenario() === "monitor" && role === "coordinator") await monitorCoordinator(session);
   if (scenario() === "names" && role === "coordinator") await namesCoordinator(session);
+  if (scenario() === "approval-space" && role === "coordinator" && NAME === "claude") {
+    const task = (await session.callTool("task_create", { title: "Choose a colour", requestId: "own-1" })).json;
+    const update = await session.callTool("task_update", { task: task.task, revision: task.revision, status: "needs_you", note: "Which one?" });
+    event("needs-you", { role, ok: update.ok, reason: safe(update.text).slice(0, 300) });
+    await gate("never", 600_000);
+  }
   if (scenario().startsWith("approval") && role === "coordinator") {
     await approvalCoordinator({
       spawn: async (a) => (await session.callTool("agent_spawn", a, 15_000)).json,

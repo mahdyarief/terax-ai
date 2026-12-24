@@ -1,22 +1,29 @@
 // agents-tasks.mjs --case approval[-cli]: a worker proposal that waits for the
 // person is on the page wherever they are, and the coordinator says so once.
 // The coordinator has the MCP server, or with approval-cli only the CLI.
+// approval-space: the coordinator is in a Space that a web page made for itself,
+// and the person looks at Default, the desktop window's Space, where a task of
+// its own already needs them.
 // The second worker is Kilo Code, which starts as any built-in agent.
 import fs from "node:fs";
 import path from "node:path";
 
-export async function approvalFlow(run, check, cli) {
+export async function approvalFlow(run, check, { cli = false, own = false } = {}) {
   const { wide, narrow } = run;
+  const made = run.workspaceFrames.findLast((frame) => frame.label === "wide").spaces.find((space) => space.id !== "default");
+  if (!made) throw new Error("there is no second Space");
+  const [home, away] = own ? [made, { id: "default", name: "Default" }] : [{ id: "default", name: "Default" }, made];
+  const named = `In Space ${home.name}`;
   const pages = [["wide", wide], ["narrow", narrow]];
   const bar = (page) => page.getByRole("region", { name: "Approval", exact: true });
   const asks = async (when, worker, { space, on = pages } = {}) => {
     for (const [name, page] of on) {
       const text = await run.wait(`${when}: ${name} asks for ${worker}`, 10_000, async () => {
         const seen = (await bar(page).innerText({ timeout: 1000 })).replace(/\s+/g, " ");
-        return seen.includes(`${worker} (${worker === "w2" ? "Kilo Code" : "OpenCode"})`) && (space === undefined || seen.includes("In Space Default") === space) ? seen : null;
+        return seen.includes(`${worker} (${worker === "w2" ? "Kilo Code" : "OpenCode"})`) && (space === undefined || seen.includes(named) === space) ? seen : null;
       });
       check(`${when}: ${name} asks for ${worker}`, /Decline Approve 1/.test(text), text);
-      if (space !== undefined) check(`${when}: ${name} ${space ? "names the Space" : "does not name its own Space"}`, text.includes("In Space Default") === space, text);
+      if (space !== undefined) check(`${when}: ${name} ${space ? "names the Space" : "does not name its own Space"}`, text.includes(named) === space, text);
       const box = await bar(page).getByRole("button", { name: "Approve 1", exact: true }).boundingBox();
       const { width, height } = page.viewportSize();
       check(`${when}: ${name} has Approve on the screen`, box && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= height, JSON.stringify(box));
@@ -44,6 +51,16 @@ export async function approvalFlow(run, check, cli) {
     if (answer.error) throw new Error(`${name}: ${answer.error}`);
   };
 
+  if (own) {
+    // Default has a task that needs the person, which is nothing for the bar.
+    const first = await run.openPanel(wide);
+    await run.choose(wide, "Coordinator agent", "Claude");
+    await first.getByRole("button", { name: "Start", exact: true }).click();
+    const mark = await run.waitEvent("Default's own task", (e) => e.event === "needs-you");
+    check("Default has a task that needs the person", mark.ok, mark.reason);
+    await first.getByText("Choose a colour", { exact: true }).waitFor();
+    for (const [name, page] of pages) await spaceOf(name, name, page, home.id);
+  }
   const panel = await run.openPanel(wide);
   await run.choose(wide, "Coordinator agent", cli ? "OpenCode" : "Codex");
   await panel.getByRole("button", { name: "Start", exact: true }).click();
@@ -58,9 +75,7 @@ export async function approvalFlow(run, check, cli) {
   await panel.getByRole("button", { name: "Close", exact: true }).click();
   await asks("with the panel closed", one);
 
-  const other = run.workspaceFrames.findLast((frame) => frame.label === "wide").spaces.find((space) => space.id !== "default");
-  if (!other) throw new Error("there is no second Space");
-  for (const [name, page] of pages) await spaceOf(name, name, page, other.id);
+  for (const [name, page] of pages) await spaceOf(name, name, page, away.id);
   await asks("in another Space", one, { space: true });
   await run.shot("approval-2-other-space");
   for (const [, page] of pages) await page.reload();
@@ -70,7 +85,7 @@ export async function approvalFlow(run, check, cli) {
   // Saving the coordinator's settings takes nothing off the page.
   const { stamp } = run.workspaceFrames.findLast((frame) => frame.label === "wide");
   const act = (action) => wide.evaluate((request) => globalThis.__TAURI_INTERNALS__.invoke("orchestration_workers", { request }), {
-    spaceId: "default", bootId: stamp.bootId, activationEpoch: 1, action,
+    spaceId: home.id, bootId: stamp.bootId, activationEpoch: 1, action,
   });
   const { team } = await act({ kind: "settings" });
   const saved = await act({ kind: "saveSettings", team });
@@ -86,7 +101,7 @@ export async function approvalFlow(run, check, cli) {
   check("the phone approves it", !approval.error, approval.error);
   await gone("after Approve");
   await run.wait("the worker's tab", 15_000, async () => {
-    await spaceOf("wide", "wide", wide, "default");
+    await spaceOf("wide", "wide", wide, home.id);
     return (await wide.getByRole("tab").allInnerTexts()).some((tab) => tab.includes(two));
   });
   check("the approved worker has its tab", true);

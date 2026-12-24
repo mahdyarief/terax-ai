@@ -730,6 +730,16 @@ it("shows the approval bar in another tab of the Space and in another Space, wit
   publish({ ...store, workspace: at("b") });
   await view.findByText("In Space Project");
   expect(view.getByText("coordinator wants 1 worker")).toBeTruthy();
+  // A task that needs the person is counted as well, but the bar has nothing
+  // to ask for it: it must not hide the question of the other Space.
+  publish({
+    ...store,
+    workspace: at("b"),
+    "workers:b": { activationEpoch: 1, revision: 2, waiting: 1 },
+  });
+  await new Promise((done) => setTimeout(done, 50));
+  flush();
+  expect(view.queryByText("In Space Project")).toBeTruthy();
   fireEvent.click(view.getByRole("button", { name: "Decline" }));
   await vi.waitFor(() =>
     expect(declined).toEqual([{ spaceId: "a", ids: ["p1"] }]),
@@ -737,6 +747,7 @@ it("shows the approval bar in another tab of the Space and in another Space, wit
 
   publish({
     ...store,
+    workspace: at("b"),
     "workers:a": { activationEpoch: 1, revision: 2, waiting: 0 },
   });
   await vi.waitFor(() =>
