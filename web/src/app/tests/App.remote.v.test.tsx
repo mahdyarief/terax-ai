@@ -88,7 +88,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("remote /app/ remove space sends removeSpace once without confirm dialog", async () => {
+it("remote /app/ asks before it deletes a space with open tabs", async () => {
+  vi.mocked(commands.workspaceCommand).mockRejectedValueOnce({
+    code: "confirmation_required",
+    message: "3 open tabs",
+  });
+  render(() => <App />);
+  await vi.dynamicImportSettled();
+  fireEvent.keyDown(window, { key: "s", shiftKey: true, ctrlKey: true });
+  const dialog = await screen.findByRole("dialog", { name: "Spaces" });
+  fireEvent.click(within(dialog).getAllByLabelText("Delete space")[0]);
+  const ask = await screen.findByRole("alertdialog", { name: "Delete Space?" });
+  expect(ask.textContent).toMatch(/"[^"]+" has 3 open tabs\. Deleting it closes them/);
+  expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+  fireEvent.click(within(ask).getByRole("button", { name: "Delete" }));
+  await vi.waitFor(() =>
+    expect(vi.mocked(commands.workspaceCommand)).toHaveBeenLastCalledWith({
+      kind: "removeSpace",
+      spaceId: "a",
+      confirmed: true,
+    }),
+  );
+});
+
+it("remote /app/ removes an empty space at once", async () => {
   render(() => <App />);
   await vi.dynamicImportSettled();
   fireEvent.keyDown(window, { key: "s", shiftKey: true, ctrlKey: true });
@@ -101,6 +124,7 @@ it("remote /app/ remove space sends removeSpace once without confirm dialog", as
   expect(vi.mocked(commands.workspaceCommand)).toHaveBeenCalledWith({
     kind: "removeSpace",
     spaceId: "a",
+    confirmed: false,
   });
   // no confirm dialog
   expect(screen.queryByRole("dialog", { name: /confirm/i })).toBeNull();

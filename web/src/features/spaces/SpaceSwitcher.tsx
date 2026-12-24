@@ -1,10 +1,13 @@
-import type {
-  CloseTarget,
-  SpaceMeta_Serialize,
-  SpaceView_Serialize,
+import {
+  type CloseTarget,
+  commands,
+  type SpaceMeta_Serialize,
+  type SpaceView_Serialize,
 } from "@/core/commands";
+import { errorMessage } from "@/core/errorMessage";
 import type { TabAgents } from "@/features/tabs";
 import { Icon } from "@/ui/Icon";
+import { toast } from "@/ui/toast";
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import {
   createEffect,
@@ -26,6 +29,7 @@ export type SpaceSwitcherProps = {
   spaces: readonly SpaceMeta_Serialize[];
   windowLabel?: string;
   moveRequest?: string;
+  takenSpace?: string;
   clearMoveRequest?(): void;
   activeId: string | null;
   activeView?: SpaceView_Serialize;
@@ -53,6 +57,17 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         );
     },
   );
+
+  function createSpace(like: SpaceMeta_Serialize) {
+    void commands
+      .workspaceCommand({
+        kind: "createSpace",
+        name: `Space ${props.spaces.length + 1}`,
+        root: like.root ?? props.root ?? null,
+        env: like.env,
+      })
+      .catch((error) => toast.error(errorMessage(error)));
+  }
 
   return (
     <div class="relative shrink-0">
@@ -103,6 +118,11 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
             <MoveSpaceDialog
               space={space()}
               label={props.windowLabel ?? "main"}
+              create={
+                space().id === props.takenSpace
+                  ? () => createSpace(space())
+                  : undefined
+              }
               dismiss={() => {
                 setRequested(undefined);
                 props.clearMoveRequest?.();

@@ -741,6 +741,13 @@ export function App(props: {
     () => !!streamToken?.() && !!entities?.value && !!summary?.value && !zen(),
   );
   const [moveRequest, setMoveRequest] = createSignal<string>();
+  // This page slept and another tab of the device has its Space now.
+  const takenSpace = createMemo(
+    () => (workspace() as { taken?: string } | undefined)?.taken,
+  );
+  createEffect(takenSpace, (id) => {
+    setMoveRequest(id);
+  });
   const [overview, setOverview] = createSignal(false);
   const [tool,setTool]=createSignal<{space:string;kind:"graph"|"resume"}>();
   const [palette, setPalette] = createSignal<
@@ -761,6 +768,10 @@ export function App(props: {
   const [deletedCloseResolver, setDeletedCloseResolver] =
     createSignal<((value: boolean) => void) | null>(null);
   const [deletedCloseIds, setDeletedCloseIds] = createSignal<number[]>([]);
+  const [pendingSpace, setPendingSpace] = createSignal<{
+    id: string;
+    tabs: number;
+  } | null>(null);
   const [pendingTabClose, setPendingTabClose] = createSignal<number | null>(null);
   const pendingTabCloseTab = () =>
     panels().find((t) => t.id === pendingTabClose()) ??
@@ -1113,20 +1124,22 @@ export function App(props: {
         activateAgent(notification.tabId, notification.leafId);
     },
   });
+  async function removeSpace(spaceId: string, confirmed: boolean) {
+    try {
+      await commands.workspaceCommand(
+        { kind: "removeSpace", spaceId, confirmed } as never,
+      );
+    } catch (error) {
+      const { code, message } = error as { code?: string; message?: string };
+      if (code !== "confirmation_required") return reportError(error);
+      setPendingSpace({ id: spaceId, tabs: Number.parseInt(message ?? "", 10) });
+    }
+  }
   // Remote mode never calls the native close planner: tab closes go through
   // POST /api/tabs; space removal goes through the scoped workspace_command.
   async function requestClose(target: CloseTarget) {
     if (!remote) return void close.request(target);
-    if (target.kind === "space") {
-      try {
-        await commands.workspaceCommand(
-          { kind: "removeSpace", spaceId: target.spaceId } as never,
-        );
-      } catch (error) {
-        reportError(error);
-      }
-      return;
-    }
+    if (target.kind === "space") return removeSpace(target.spaceId, false);
     const tab =
       target.kind === "tab"
         ? target.tabId
@@ -2660,6 +2673,7 @@ export function App(props: {
             <SpaceSwitcher
               open={overview()}
               moveRequest={moveRequest()}
+              takenSpace={takenSpace()}
               clearMoveRequest={() => setMoveRequest(undefined)}
               onOpenChange={setOverview}
               spaces={workspace()?.spaces ?? []}
@@ -3125,6 +3139,7 @@ export function App(props: {
       <CloseDialog
         plan={close.pending()}
         tabs={panels()}
+        spaces={workspace()?.spaces}
         onCancel={() => {
           close.cancel();
         }}
@@ -3132,6 +3147,28 @@ export function App(props: {
           await close.confirm(optOut);
         }}
       />
+      <Show when={pendingSpace()} keyed>
+        {(pending) => (
+          <Prompt
+            plan={{
+              target: { kind: "space", spaceId: pending.id },
+              closeTabIds: Array.from({ length: pending.tabs }, (_, i) => i),
+              leafIds: [],
+              dirtyTabIds: [],
+              busyLeafIds: [],
+              affectedSpaceIds: [],
+              closeWindow: false,
+            }}
+            tabs={[]}
+            spaces={workspace()?.spaces}
+            onCancel={() => setPendingSpace(null)}
+            onConfirm={async () => {
+              setPendingSpace(null);
+              await removeSpace(pending.id, true);
+            }}
+          />
+        )}
+      </Show>
       <Show when={pendingTabClose() !== null}>
         {(() => {
           const id = pendingTabClose()!;

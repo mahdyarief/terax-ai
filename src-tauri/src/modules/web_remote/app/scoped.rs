@@ -54,6 +54,9 @@ pub struct RemoteDocument {
     pub focused_tab: Option<u32>,
     /// This page already got a space of its own; it never gets a second one.
     pub own_space: bool,
+    /// The space this page showed before it slept, now in another tab of the
+    /// device: the person chooses, so this page gets no other one.
+    pub taken: Option<String>,
     /// This page is leaving for the monitor: main keeps its spaces.
     pub leaving: bool,
     pub rev: u64,
@@ -80,6 +83,7 @@ impl RemoteDocument {
             shown_space: None,
             focused_tab: None,
             own_space: false,
+            taken: None,
             leaving: false,
             rev: 1,
             explorer_roots: HashMap::new(),

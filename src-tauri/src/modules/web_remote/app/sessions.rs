@@ -72,7 +72,6 @@ pub fn relay_tab_label(device_id: &str, tab: &str) -> String {
 /// Whether `label` is a relay of this device: its tab labels, or the
 /// tab-less label older pages used. Device ids are fixed-length hex, so no
 /// other device's label starts with this one's prefix and a dash.
-#[cfg(test)]
 pub fn label_is_of_device(label: &str, device_id: &str) -> bool {
     let prefix = relay_label(device_id);
     label
@@ -636,6 +635,18 @@ impl SessionManager {
         let sessions = self.sessions.lock().unwrap();
         let entry = sessions.get(&session_id)?;
         Some((session_id, entry.device_id.clone()))
+    }
+
+    /// The device's tabs that were closed or sleep, inside their grace, the
+    /// last one first.
+    pub fn closed_tabs(&self, device_id: &str, now: Instant) -> Vec<String> {
+        let sessions = self.sessions.lock().unwrap();
+        let mut closed: Vec<_> = sessions
+            .values()
+            .filter(|e| e.device_id == device_id && e.evictable(now))
+            .collect();
+        closed.sort_by_key(|e| std::cmp::Reverse(e.last_disconnected));
+        closed.into_iter().map(|e| e.label.clone()).collect()
     }
 
     /// The document holding a relay label, and whether its page is connected.
@@ -1267,6 +1278,24 @@ mod tests {
         assert!(mgr.lookup(&a.id, "dev-a").is_some());
         assert!(mgr.lookup(&b.id, "dev-a").is_some());
         assert!(host.released.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn closed_tabs_are_the_device_s_own_without_connected_or_reloading_ones() {
+        let mgr = SessionManager::new(Arc::new(FakeHost::default()));
+        let a = open(&mgr, "dev-a", T).await;
+        let b = open(&mgr, "dev-a", T2).await;
+        let c = open(&mgr, "dev-b", T).await;
+        closed_ago(&mgr, &a.id, Duration::from_secs(3));
+        let _ = mgr.subscribe(&c.id, "dev-b", None).unwrap();
+        mgr.unsubscribe(&c.id);
+        let closed = || mgr.closed_tabs("dev-a", Instant::now());
+        assert!(mgr.closed_tabs("dev-b", Instant::now() + Duration::from_secs(3)).contains(&c.label));
+        assert_eq!(closed(), std::slice::from_ref(&a.label), "b has no stream yet");
+        closed_ago(&mgr, &b.id, Duration::from_millis(100));
+        assert_eq!(closed(), std::slice::from_ref(&a.label), "b may be reloading");
+        let _back = mgr.subscribe(&a.id, "dev-a", None).unwrap();
+        assert!(closed().is_empty());
     }
 
     #[tokio::test]

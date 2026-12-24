@@ -2,16 +2,17 @@
 //! `renameSpace` / `reorderSpaces` / `createSpace`). Modelled on
 //! `remote_open_tab`: validate under the grant, apply, publish, autosave.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use tauri::{AppHandle, Manager as _};
 use terax_state::workspace::close::{ClosePolicy, CloseTarget};
 use terax_state::workspace::pane::PaneAction;
-use terax_state::workspace::{Stamp, WorkspaceCommand, WorkspaceEnv, WorkspaceError};
+use terax_state::workspace::{Stamp, Workspace, WorkspaceCommand, WorkspaceEnv, WorkspaceError};
 
 use super::{now, view_bytes, Session, WorkspaceService};
 use crate::modules::state_stream::StateStream;
 use crate::modules::web_remote::access::{AccessError, AccessScope};
+use crate::modules::web_remote::app::sessions::label_is_of_device;
 use crate::modules::web_remote::WebRemoteState;
 
 /// The gap among all of a space's tabs for a gap among the ones `/app/`
@@ -142,6 +143,69 @@ pub(crate) fn path_open_answer(
         }
     }
     Ok(answer)
+}
+
+/// A page that asks which spaces it shows.
+pub(crate) struct PageLooks<'a> {
+    pub label: &'a str,
+    pub device_id: &'a str,
+    pub headless: bool,
+    /// The device's closed or sleeping tabs, the last one first.
+    pub closed: &'a [String],
+    /// The space the page shows now.
+    pub shown: Option<&'a str>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum PageSpaces {
+    Shown,
+    Took(Vec<String>),
+    /// Another tab of the device has the space this page showed.
+    Taken(String),
+    None,
+}
+
+/// A page that shows no space takes main's on a headless host, where nobody
+/// sees them, else those of a closed tab of the same device. A page that finds
+/// its own space in another tab of the device takes nothing: `seen` holds what
+/// each page showed last.
+fn page_spaces(
+    model: &mut Workspace,
+    page: &PageLooks<'_>,
+    seen: &mut HashMap<String, String>,
+    allowed: impl Fn(&str) -> bool,
+) -> PageSpaces {
+    let mut hosted =
+        model.spaces().iter().filter(|s| s.meta.window() == page.label && allowed(&s.meta.id));
+    if let Some(first) = hosted.next() {
+        let id = std::iter::once(first)
+            .chain(hosted)
+            .find(|s| Some(s.meta.id.as_str()) == page.shown)
+            .unwrap_or(first)
+            .meta
+            .id
+            .clone();
+        seen.retain(|_, id| model.spaces().iter().any(|s| &s.meta.id == id));
+        seen.insert(page.label.to_owned(), id);
+        return PageSpaces::Shown;
+    }
+    let elsewhere = seen.get(page.label).filter(|id| {
+        allowed(id)
+            && model.spaces().iter().any(|s| {
+                &s.meta.id == *id && label_is_of_device(s.meta.window(), page.device_id)
+            })
+    });
+    if let Some(id) = elsewhere {
+        return PageSpaces::Taken(id.clone());
+    }
+    let from = page.headless.then_some("main").into_iter().chain(page.closed.iter().map(String::as_str));
+    for from in from.filter(|from| *from != page.label) {
+        let ids = model.host_spaces_of(from, page.label, &allowed);
+        if !ids.is_empty() {
+            return PageSpaces::Took(ids);
+        }
+    }
+    PageSpaces::None
 }
 
 impl WorkspaceService {
@@ -366,36 +430,36 @@ impl WorkspaceService {
         })
     }
 
-    /// Whether the page `label` shows a space. On a headless host a page that
-    /// shows none takes main's, which nobody sees there.
+    pub(crate) fn is_deleted(&self, space_id: &str) -> bool {
+        self.with_session(|s| Ok(!s.model.spaces().iter().any(|space| space.meta.id == space_id)))
+            .unwrap_or(false)
+    }
+
+    /// Finds the spaces for the page `label`, see [`page_spaces`].
     pub(crate) fn remote_host_spaces(
         &self,
         app: &AppHandle,
         scope: &AccessScope,
-        label: &str,
-        headless: bool,
-    ) -> Result<bool, AccessError> {
+        page: &PageLooks<'_>,
+        seen: &std::sync::Mutex<HashMap<String, String>>,
+    ) -> Result<PageSpaces, AccessError> {
         self.with_session_access(|session| {
-            let hosted = session
-                .model
-                .spaces()
-                .iter()
-                .any(|s| s.meta.window() == label && scope.space_ids.contains(&s.meta.id));
-            if hosted || !headless {
-                return Ok(hosted);
-            }
             let before = view_bytes(&session.model);
-            let ids = session.model.host_main_spaces(label, |id| scope.space_ids.contains(id));
-            if ids.is_empty() {
-                return Ok(false);
+            let found = page_spaces(
+                &mut session.model,
+                page,
+                &mut seen.lock().unwrap(),
+                |id| scope.space_ids.contains(id),
+            );
+            if let PageSpaces::Took(ids) = &found {
+                if session
+                    .commit_publish(&app.state::<StateStream>(), ids, &before)
+                    .map_err(|e| AccessError::new("workspace_unavailable", &e))?
+                {
+                    self.changed(session);
+                }
             }
-            if session
-                .commit_publish(&app.state::<StateStream>(), &ids, &before)
-                .map_err(|e| AccessError::new("workspace_unavailable", &e))?
-            {
-                self.changed(session);
-            }
-            Ok(true)
+            Ok(found)
         })
     }
 
@@ -498,6 +562,7 @@ impl WorkspaceService {
         app: &tauri::AppHandle<R>,
         scope: &AccessScope,
         space_id: &str,
+        confirmed: bool,
         expected_stamp: &Stamp,
     ) -> Result<serde_json::Value, AccessError> {
         if !scope.space_ids.contains(space_id) {
@@ -540,6 +605,11 @@ impl WorkspaceService {
                     }
                     other => AccessError::new("workspace_unavailable", &format!("{other:?}")),
                 })?;
+            let open = plan.close_tab_ids.len();
+            if open > 0 && !confirmed {
+                // The page reads the number from the front.
+                return Err(AccessError::confirmation_required(&format!("{open} open tabs")));
+            }
             plan.base = Some(session.stamp.clone());
             let before = view_bytes(&session.model);
             let outcome = session
@@ -1180,6 +1250,39 @@ mod tests {
     }
 
     #[test]
+    fn a_page_takes_the_spaces_of_a_closed_tab_of_its_device_only() {
+        let (old, new, other) = ("remote-aa-1", "remote-aa-2", "remote-bb-1");
+        let mut model = Workspace::new();
+        for name in ["one", "two", "three"] {
+            let (name, root, env) = (name.into(), None, WorkspaceEnv::Local);
+            model.apply(WorkspaceCommand::CreateSpace { name, root, env }, 1.0).unwrap();
+        }
+        let id: Vec<String> = model.spaces().iter().map(|s| s.meta.id.clone()).collect();
+        let mut views = [None, Some(old), Some(other)].into_iter();
+        for space in model.spaces_mut() {
+            space.meta.view = views.next().flatten().map(String::from);
+        }
+        let mut seen = HashMap::new();
+        let mut look = |model: &mut Workspace, label: &str, closed: &[&str]| {
+            let closed = ids(closed);
+            let page = PageLooks { label, device_id: "aa", headless: false, closed: &closed, shown: None };
+            page_spaces(model, &page, &mut seen, |_| true)
+        };
+        assert_eq!(look(&mut model, old, &[]), PageSpaces::Shown);
+        // The first tab is still connected: nothing of it, main or the other device.
+        assert_eq!(look(&mut model, new, &[]), PageSpaces::None);
+        assert_eq!(look(&mut model, new, &[old]), PageSpaces::Took(vec![id[1].clone()]));
+        assert_eq!(look(&mut model, new, &[]), PageSpaces::Shown);
+        // The first tab wakes: it is told, also when the new one sleeps by now.
+        assert_eq!(look(&mut model, old, &[new]), PageSpaces::Taken(id[1].clone()));
+        // Back on main it is nobody's in particular: no question any more.
+        model.reset_space_views_of(new);
+        assert_eq!(look(&mut model, old, &[]), PageSpaces::None);
+        let windows: Vec<&str> = model.spaces().iter().map(|s| s.meta.window()).collect();
+        assert_eq!(windows, ["main", "main", other]);
+    }
+
+    #[test]
     fn remote_remove_space_stale_epoch_deletes_nothing() {
         use crate::modules::web_remote::WebRemoteState;
         use crate::modules::pty::PtyState;
@@ -1234,7 +1337,7 @@ mod tests {
             space_ids: std::collections::BTreeSet::from([space_id.clone()]),
         };
         let err = service
-            .remote_remove_space(app.handle(), &scope, &space_id, &stamp)
+            .remote_remove_space(app.handle(), &scope, &space_id, true, &stamp)
             .unwrap_err();
         assert_eq!(err.code, "grant_changed");
         // space still present
@@ -1251,8 +1354,12 @@ mod tests {
             grant_epoch: 1,
             space_ids: std::collections::BTreeSet::from([space_id.clone()]),
         };
+        let err = service
+            .remote_remove_space(app.handle(), &scope_ok, &space_id, false, &stamp)
+            .unwrap_err();
+        assert_eq!((err.code.as_str(), err.message.as_str()), ("confirmation_required", "1 open tabs"));
         let result = service
-            .remote_remove_space(app.handle(), &scope_ok, &space_id, &stamp)
+            .remote_remove_space(app.handle(), &scope_ok, &space_id, true, &stamp)
             .unwrap();
         assert_eq!(result, serde_json::Value::Null);
         let present = service

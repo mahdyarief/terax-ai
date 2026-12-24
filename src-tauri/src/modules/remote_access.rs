@@ -23,6 +23,7 @@ use super::web_remote::app::scoped;
 use super::workspace::WorkspaceEnv;
 use super::web_remote::tabs::TabSnapshot;
 use super::web_remote::WebRemoteState;
+use super::workspace_state::remote_spaces::{PageLooks, PageSpaces};
 use super::workspace_state::WorkspaceService;
 
 fn authorize_space_view(scope: &AccessScope, app_grant: bool, caller: &str, id: &str, label: &str) -> Result<(), AccessError> {
@@ -167,6 +168,8 @@ pub struct SolidAccess {
     changes: watch::Sender<u64>,
     _changes_keepalive: watch::Receiver<u64>,
     documents: crate::modules::web_remote::app::scoped::DocumentMap,
+    /// The space each page showed last, by relay label.
+    seen_spaces: Mutex<HashMap<String, String>>,
     /// Relay labels already created, so cloning sessions reuse them.
     labels: Mutex<HashMap<String, String>>,
     /// Scoped resource snapshot throttle (per device sample, per space walk).
@@ -204,6 +207,7 @@ impl SolidAccess {
             changes,
             _changes_keepalive: keepalive,
             documents: Mutex::new(HashMap::new()),
+            seen_spaces: Mutex::new(HashMap::new()),
             labels: Mutex::new(HashMap::new()),
             resources: Arc::new(Mutex::new(ResourceCache::default())),
         }
@@ -439,7 +443,13 @@ impl SolidAccess {
                     &self.app.state::<WebRemoteState>().devices(),
                     doc.selected_space.as_deref(),
                     scoped::relay_label(&self.app, scope).ok().as_deref(),
-                ),
+                )
+                .map(|mut view| {
+                    if let Some(id) = &doc.taken {
+                        view["taken"] = id.as_str().into();
+                    }
+                    view
+                }),
             _ if scoped::GLOBAL_APP_TOPICS.contains(&topic) => Ok(self
                 .app
                 .state::<StateStream>()
@@ -502,8 +512,8 @@ impl SolidAccess {
     }
 
     /// A page that shows no space would put new tabs where nothing shows them.
-    /// It takes main's spaces on a headless host, else gets one of its own,
-    /// once. Returns the grants to build its frames with.
+    /// It takes main's spaces on a headless host or those of a closed tab of
+    /// its device, else gets one of its own, once. Returns the grants to build its frames with.
     fn host_page_spaces(&self, token: &str, scope: &AccessScope) -> Result<AccessScope, AccessError> {
         let mut scope = scope.clone();
         let state = self.app.state::<WebRemoteState>();
@@ -512,17 +522,30 @@ impl SolidAccess {
             scope.space_ids = spaces;
         }
         let Ok(label) = self.relay_label_of(&scope) else { return Ok(scope) };
-        if self.documents.lock().unwrap().get(token).is_none_or(|doc| doc.leaving) {
+        let shown = match self.documents.lock().unwrap().get(token) {
+            Some(doc) if !doc.leaving => doc.shown_space.clone(),
+            _ => return Ok(scope),
+        };
+        if !state.devices().has_app(&scope.device_id) {
             return Ok(scope);
         }
-        if !state.devices().has_app(&scope.device_id)
-            || self.workspace_service().remote_host_spaces(
-                &self.app,
-                &scope,
-                &label,
-                super::web_remote::is_headless(),
-            )?
-        {
+        let closed = state
+            .relay_sessions()
+            .map(|relay| relay.closed_tabs(&scope.device_id, std::time::Instant::now()))
+            .unwrap_or_default();
+        let page = PageLooks {
+            label: &label,
+            device_id: &scope.device_id,
+            headless: super::web_remote::is_headless(),
+            closed: &closed,
+            shown: shown.as_deref(),
+        };
+        let found = self.workspace_service().remote_host_spaces(&self.app, &scope, &page, &self.seen_spaces)?;
+        let taken = if let PageSpaces::Taken(id) = &found { Some(id.clone()) } else { None };
+        if let Some(doc) = self.documents.lock().unwrap().get_mut(token) {
+            doc.taken = taken;
+        }
+        if found != PageSpaces::None {
             return Ok(scope);
         }
         let Some(home) = dirs::home_dir() else { return Ok(scope) };
@@ -541,6 +564,11 @@ impl SolidAccess {
         }
         scope.space_ids.insert(id);
         Ok(scope)
+    }
+
+    /// The page goes on with the space its workspace frame names instead.
+    fn space_deleted(&self, topic: &str) -> bool {
+        topic.strip_prefix("space:").is_some_and(|id| self.workspace_service().is_deleted(id))
     }
 
     fn relay_label_of(&self, scope: &AccessScope) -> Result<String, AccessError> {
@@ -702,6 +730,8 @@ impl SolidAccess {
                     .map_err(|_| AccessError::invalid_request("invalid base"))?;
                 let tokens = self.scoped_doc_tokens(scope)?;
                 self.workspace_service().remote_transfer(&self.app, scope, id, label, &base)?;
+                // The person moved it, so the page that had it needs no question.
+                self.seen_spaces.lock().unwrap().retain(|_, seen| seen != id);
                 let mut docs = self.documents.lock().unwrap();
                 for token in tokens {
                     if let Some(doc) = docs.get_mut(&token) {
@@ -884,7 +914,10 @@ impl SolidAccess {
                     {
                         serde_json::Value::Null
                     }
-                    Err(err) if err.code == "not_found" && names_other_space(topic, doc) => {
+                    Err(err)
+                        if err.code == "not_found"
+                            && (names_other_space(topic, doc) || access.space_deleted(topic)) =>
+                    {
                         serde_json::Value::Null
                     }
                     Err(err) => return Err(err),
@@ -1511,7 +1544,7 @@ impl SolidAccess {
                 }
                 let result = self
                     .workspace_service()
-                    .remote_remove_space(&self.app, scope, space_id, &stamp)?;
+                    .remote_remove_space(&self.app, scope, space_id, command["confirmed"] == true, &stamp)?;
                 return Ok(result);
             }
             "reorderTabByGap" => {
@@ -3158,7 +3191,8 @@ pub(crate) fn null_on_topic_error(topic: &str) -> bool {
     topic.starts_with("explorer:") || topic.starts_with("git:")
 }
 
-/// A listed space may go away without ending the page; the one it shows may not.
+/// A listed space may go away without ending the page; the one it shows only
+/// when it was deleted.
 fn names_other_space(topic: &str, doc: &scoped::RemoteDocument) -> bool {
     topic.strip_prefix("space:").is_some_and(|id| {
         doc.shown_space.as_deref().is_some_and(|shown| shown != id)

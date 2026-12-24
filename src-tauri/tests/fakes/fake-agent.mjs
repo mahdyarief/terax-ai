@@ -931,6 +931,19 @@ async function runMcp() {
     event("needs-you", { role, ok: update.ok, reason: safe(update.text).slice(0, 300) });
     await gate("never", 600_000);
   }
+  if (scenario() === "small" && role === "coordinator") {
+    const ask = async (title, n, before) => {
+      const task = (await session.callTool("task_create", { title, requestId: `task-${n}` })).json;
+      const status = await before?.(task.task);
+      const update = await session.callTool("task_update", { task: task.task, revision: task.revision, status: "needs_you", note: `Needs an answer ${n}` });
+      return { ok: update.ok, status };
+    };
+    const one = await ask("Add a worker", 1, async (task) =>
+      (await session.callTool("agent_spawn", { name: "w1", provider: "opencode", brief: "Stand by.", requestId: "small-1", task }, 15_000)).json.status);
+    const two = await ask("Choose a colour", 2);
+    event("small-ready", { role, ok: one.ok && two.ok, status: one.status });
+    await gate("never", 600_000);
+  }
   if (scenario().startsWith("approval") && role === "coordinator") {
     await approvalCoordinator({
       spawn: async (a) => (await session.callTool("agent_spawn", a, 15_000)).json,
