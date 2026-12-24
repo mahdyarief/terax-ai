@@ -148,6 +148,14 @@ export function submitRemoteCommand(leafId: number, text: string): void {
   const model = pty.model ?? models.get(leafId);
   const bracketedPaste = model?.mode(2004) ?? false;
   const data = encodeTerminalSubmission(text, bracketedPaste);
+  // Before the command is sent, like submitToGhosttySession: later it would
+  // name the next block.
+  const blocks = ghosttyBlocks(leafId);
+  if (blocks) {
+    blocks.everSubmitted = true;
+    blocks.controller?.submitted(text);
+    blocks.changed();
+  }
   void sendInput(
     pty.ptyId,
     new TextEncoder().encode(data),
@@ -156,17 +164,6 @@ export function submitRemoteCommand(leafId: number, text: string): void {
   ).catch((error: unknown) => {
     toast.error(String(error));
   });
-  // Keep the block overlay in sync, like submitToGhosttySession.
-  void import("@/features/terminal/ghostty/blockSessionRegistry").then(
-    ({ ghosttyBlocks }) => {
-      const blocks = ghosttyBlocks(leafId);
-      if (blocks) {
-        blocks.everSubmitted = true;
-        blocks.controller?.submitted(text);
-        blocks.changed();
-      }
-    },
-  );
 }
 
 export function interruptRemoteCommand(leafId: number): void {

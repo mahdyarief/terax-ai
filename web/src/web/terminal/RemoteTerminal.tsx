@@ -234,9 +234,10 @@ export function RemoteTerminal(props: {
   const [hasSelection, setHasSelection] = createSignal(false);
   const [blockSurface, setBlockSurface] = createSignal<{
     controller: GhosttyBlocks;
-    model: AdaptedGhosttyTerminalModel;
     cellHeight: number;
   } | null>(null);
+  /** Counts the pictures of a Blocks tab. */
+  const [blockFrame, setBlockFrame] = createSignal(0);
 
   let viewport: HTMLDivElement | undefined;
   let input: HTMLTextAreaElement | undefined;
@@ -639,6 +640,12 @@ export function RemoteTerminal(props: {
         undrawn = false;
         props.onStream?.("drawn");
       }
+      // Here and not per damage: the model reports only the first after a
+      // picture, which can come before the shell's mark.
+      if (props.blocks) {
+        if (props.leafId != null) ensureGhosttyBlocks(props.leafId).changed();
+        setBlockFrame((n) => n + 1);
+      }
       if (!m) return;
       const back = model.scrollPosition().offset > 0;
       setScrolledBack((prev) => (prev === back ? prev : back));
@@ -690,7 +697,7 @@ export function RemoteTerminal(props: {
         setMetrics(m);
         syncGrid();
         if (controller) {
-          setBlockSurface({ controller, model, cellHeight: m.cellHeight });
+          setBlockSurface({ controller, cellHeight: m.cellHeight });
         }
         const initial = profile();
         if (!initial) return;
@@ -1245,7 +1252,7 @@ export function RemoteTerminal(props: {
                 {(surface) => (
                   <RemoteBlockOverlay
                     controller={surface().controller}
-                    model={surface().model}
+                    frame={blockFrame()}
                     cellHeight={surface().cellHeight}
                   />
                 )}
