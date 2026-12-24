@@ -19,15 +19,16 @@ use crate::modules::git::diff::{
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::patch::{build_patch, Anchor, HunkPick, PatchError};
 use crate::modules::git::plumbing::{
-    empty_tree, git_dir, head_commit_opt, lock_for_repo, open_worktree, os_args, relative_spec,
-    resolve_commit, resolve_commit_opt, run, run_ok, stdout_text, verify_tree,
+    empty_tree, forward_slashes, git_dir, head_commit_opt, lock_for_repo, open_worktree, os_args,
+    relative_spec, resolve_commit, resolve_commit_opt, run, run_ok, stdout_text, verify_tree,
 };
 use crate::modules::git::process::{
     decode_text, ensure_success, run_git_capped, run_git_with, RunOptions,
 };
 use crate::modules::git::types::{GitOutput, TextSource, DEFAULT_TIMEOUT_SECS, MAX_OUTPUT_BYTES};
 use crate::modules::git::utils::ResolvedGitDirectory;
-use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
+use crate::modules::workspace::{backend_for, resolve_path, WorkspaceEnv, WorkspaceRegistry};
+use terax_workspace_core::workspace::{EntryKind, Meta, ReadRequest};
 
 const SUMMARY_CAP_BYTES: usize = 4 * 1024 * 1024;
 const PATCH_CAP_BYTES: usize = MAX_OUTPUT_BYTES;
@@ -318,6 +319,37 @@ struct FileStamp {
     inode: u64,
 }
 
+/// The server's file, for an SSH project: this machine cannot open it.
+fn server_meta(repo: &ResolvedGitDirectory, path: &Path) -> Result<Option<Meta>> {
+    let path = forward_slashes(&path.to_string_lossy());
+    match backend_for(&repo.workspace).symlink_metadata(&path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Stamp {
+    Host(Option<FileStamp>),
+    Server(Option<String>),
+}
+
+fn stamp_in(repo: &ResolvedGitDirectory, path: &Path) -> Result<Stamp> {
+    Ok(if repo.workspace.is_ssh() {
+        Stamp::Server(server_meta(repo, path)?.map(|meta| meta.token))
+    } else {
+        Stamp::Host(file_stamp(path)?)
+    })
+}
+
 fn file_stamp(path: &Path) -> Result<Option<FileStamp>> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -345,7 +377,7 @@ fn stamp(meta: &std::fs::Metadata) -> std::io::Result<FileStamp> {
 
 fn index_path(repo: &ResolvedGitDirectory) -> Result<PathBuf> {
     let dot_git = repo.local_path.join(".git");
-    let dir = if dot_git.is_dir() {
+    let dir = if !repo.workspace.is_ssh() && dot_git.is_dir() {
         dot_git
     } else if repo.workspace.is_wsl() {
         // A linked worktree's git directory is printed in the distro's namespace.
@@ -365,7 +397,7 @@ fn index_path(repo: &ResolvedGitDirectory) -> Result<PathBuf> {
 struct ReviewRead<'a> {
     repo: &'a ResolvedGitDirectory,
     head: Option<String>,
-    files: Vec<(PathBuf, Option<FileStamp>)>,
+    files: Vec<(PathBuf, Stamp)>,
 }
 
 impl<'a> ReviewRead<'a> {
@@ -376,7 +408,7 @@ impl<'a> ReviewRead<'a> {
     ) -> Result<Self> {
         let mut files = Vec::new();
         let mut watch = |file: PathBuf| -> Result<()> {
-            let before = file_stamp(&file)?;
+            let before = stamp_in(repo, &file)?;
             files.push((file, before));
             Ok(())
         };
@@ -409,7 +441,7 @@ impl<'a> ReviewRead<'a> {
             }
         }
         for (path, before) in self.files {
-            if file_stamp(&path)? != before {
+            if stamp_in(self.repo, &path)? != before {
                 return Err(incomplete_diff());
             }
         }
@@ -665,9 +697,40 @@ fn read_untracked(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
     }
 }
 
-fn read_review_file(local_root: &Path, rel: &str, max: u64) -> UntrackedRead {
+fn read_server_file(repo: &ResolvedGitDirectory, path: &Path, max: u64) -> Result<UntrackedRead> {
+    let Some(meta) = server_meta(repo, path)? else {
+        return Ok(UntrackedRead::Missing);
+    };
+    let backend = backend_for(&repo.workspace);
+    let path = forward_slashes(&path.to_string_lossy());
+    Ok(match meta.kind {
+        EntryKind::Symlink => UntrackedRead::Symlink(backend.read_link(&path)?),
+        EntryKind::Dir => UntrackedRead::Directory,
+        EntryKind::Other => UntrackedRead::Missing,
+        EntryKind::File => {
+            let limit = if meta.len > max {
+                diff::BINARY_SNIFF_BYTES as u64
+            } else {
+                max
+            };
+            let bytes = backend.read(&path, ReadRequest { offset: 0, limit })?.bytes;
+            if looks_binary(&bytes) {
+                UntrackedRead::Binary
+            } else if meta.len > max || bytes.len() as u64 > max {
+                UntrackedRead::Large
+            } else {
+                UntrackedRead::Text(bytes)
+            }
+        }
+    })
+}
+
+fn read_review_file(repo: &ResolvedGitDirectory, rel: &str, max: u64) -> UntrackedRead {
     let mut remaining = max + 1;
-    let path = local_root.join(rel.trim_end_matches('/'));
+    let path = repo.local_path.join(rel.trim_end_matches('/'));
+    if repo.workspace.is_ssh() {
+        return read_server_file(repo, &path, max).unwrap_or(UntrackedRead::Missing);
+    }
     match std::fs::symlink_metadata(&path) {
         Ok(meta) => read_with_budget(&path, &meta, max, &mut remaining),
         Err(_) => UntrackedRead::Missing,
@@ -751,7 +814,8 @@ fn summarize_untracked(read: &mut ReviewRead<'_>, paths: &[String]) -> Vec<DiffF
         .enumerate()
         .map(|(index, path)| {
             let mut entry = untracked_entry(path);
-            if index >= UNTRACKED_COUNT_FILES || budget == 0 {
+            // One round trip per file is too slow on a server.
+            if index >= UNTRACKED_COUNT_FILES || budget == 0 || read.repo.workspace.is_ssh() {
                 entry.approximate = true;
                 return entry;
             }
@@ -765,7 +829,7 @@ fn summarize_untracked(read: &mut ReviewRead<'_>, paths: &[String]) -> Vec<DiffF
                 return entry;
             };
             let content = read_with_budget(&file, &meta, UNTRACKED_COUNT_FILE_MAX, &mut budget);
-            read.files.push((file, Some(before)));
+            read.files.push((file, Stamp::Host(Some(before))));
             match content {
                 UntrackedRead::Text(bytes) => entry.added = count_lines(&bytes),
                 UntrackedRead::Binary => entry.binary = true,
@@ -878,8 +942,8 @@ fn read_side(repo: &ResolvedGitDirectory, side: &DiffSide, path: &str) -> Result
         DiffSide::Rev { id } => read_rev_side(repo, &format!("{id}:{path}")),
         DiffSide::Index => read_rev_side(repo, &format!(":{path}")),
         DiffSide::Worktree { tree: Some(id) } => read_rev_side(repo, &format!("{id}:{path}")),
-        DiffSide::Worktree { tree: None } => Ok(
-            match read_review_file(&repo.local_path, path, CONTENT_CAP_BYTES) {
+        DiffSide::Worktree { tree: None } => {
+            Ok(match read_review_file(repo, path, CONTENT_CAP_BYTES) {
                 UntrackedRead::Text(bytes) => match decode_text(bytes) {
                     TextSource::Text(text) => SideContent::Text(text),
                     TextSource::Binary => SideContent::Binary,
@@ -889,8 +953,8 @@ fn read_side(repo: &ResolvedGitDirectory, side: &DiffSide, path: &str) -> Result
                 UntrackedRead::Large => SideContent::TooLarge,
                 UntrackedRead::Binary => SideContent::Binary,
                 UntrackedRead::Missing | UntrackedRead::Directory => return Err(incomplete_diff()),
-            },
-        ),
+            })
+        }
     }
 }
 
@@ -1061,7 +1125,7 @@ fn untracked_facts(
     let mut summary = untracked_entry(path);
     let mut untracked_text = None;
     let content = if review {
-        read_review_file(&repo.local_path, path, CONTENT_CAP_BYTES)
+        read_review_file(repo, path, CONTENT_CAP_BYTES)
     } else {
         read_untracked(&repo.local_path, path, UNTRACKED_COUNT_FILE_MAX)
     };

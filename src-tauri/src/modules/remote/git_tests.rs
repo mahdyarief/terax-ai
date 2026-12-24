@@ -292,6 +292,20 @@ fn reviews_and_remotes_run_on_the_server() {
     )
     .unwrap();
     assert!(!file.unchanged);
+    assert_eq!(file.contents.unwrap().modified, "# demo\nreviewed\n");
+    r.write("new.md", "one\ntwo\n");
+    let new = review::diff_file(
+        &r.registry,
+        &r.root,
+        &GitDiffScope::Uncommitted,
+        "new.md",
+        None,
+        true,
+        &r.env,
+    )
+    .unwrap();
+    assert_eq!(new.contents.unwrap().modified, "one\ntwo\n");
+    std::fs::remove_file(format!("{}/new.md", r.root)).unwrap();
     // Staging the whole file from the review: the patch goes to git on the
     // server through stdin.
     let outcome = review::apply_hunks(
