@@ -113,7 +113,13 @@ mod with_gh {
                 "#!/bin/sh\ncd '{}' || exit 9\nprintf '%s\\n' \"$*\" >> asked\n{script}\n",
                 dir.path().display()
             );
-            std::fs::write(&program, text).unwrap();
+            // Another process writes the program: a fork in another test could hold our handle, and running it would be "Text file busy".
+            let source = dir.path().join("gh.sh");
+            std::fs::write(&source, text).unwrap();
+            let copied = std::process::Command::new("cp")
+                .args([&source, &program])
+                .status();
+            assert!(copied.unwrap().success());
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
             let github = Github {
                 program: Some(program),
