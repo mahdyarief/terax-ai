@@ -1262,7 +1262,25 @@ impl Workers {
                 counted.insert(task.id);
             }
         }
-        counted.len()
+        // A finished worker keeps its terminal while its task is closed, and the
+        // coordinator can still ask to stop it.
+        let finished: std::collections::HashSet<_> = c
+            .filter(|_| may_stop)
+            .into_iter()
+            .flat_map(|c| c.stops.values().map(move |stop| (c, stop)))
+            .filter(|(c, stop)| {
+                stop.until > now
+                    && self.live.get(&stop.run).is_some_and(|run| {
+                        run.space == space
+                            && stop.matches(run, session.unwrap_or(&run.owner_session), c.pty)
+                    })
+                    && !self.tasklists.tasks(space).iter().any(|task| {
+                        !task.status.is_closed() && task.runs.contains(&stop.run)
+                    })
+            })
+            .map(|(_, stop)| &stop.run)
+            .collect();
+        counted.len() + finished.len()
     }
 
     /// Only an explicit takeover can be returned, and only to the coordinator
@@ -4330,6 +4348,15 @@ pub(super) mod tests {
         assert_eq!(count(&workers, "sess", none.allow(Permission::Stop)), 1);
         assert_eq!(count(&workers, "elsewhere", none.allow(Permission::Stop)), 0);
         assert_eq!(count(&workers, "sess", none), 0);
+        // The task is done, its worker still open: the bar must ask all the same.
+        let task = workers.tasklists.tasks("space").iter().find(|t| t.id == with_task.id).unwrap();
+        let (id, revision) = (task.id, task.revision);
+        let done = Change { status: Some(Status::Done), ..Default::default() };
+        workers.tasklists.update_person("space", id, revision, done, now).unwrap();
+        assert_eq!(workers.waiting("space", None), 2);
+        assert_eq!(count(&workers, "sess", none.allow(Permission::Stop)), 1);
+        assert_eq!(count(&workers, "elsewhere", none.allow(Permission::Stop)), 0);
+        assert_eq!(count(&workers, "sess", decide), 1, "the stop needs Stop");
         workers.coordinators.get_mut("space").unwrap().live = false;
         assert_eq!(workers.waiting("space", None), 1, "a stored Needs you still counts");
     }
