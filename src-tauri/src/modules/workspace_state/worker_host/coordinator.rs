@@ -6,6 +6,7 @@ use super::super::worker_roles::{Team, MAX_PROMPT_BYTES};
 use super::delegation::Coordinator;
 use super::*;
 use crate::modules::agent_adapters::reach::{self, Reach};
+use crate::modules::agent_adapters::trust::asks_for_home;
 use crate::modules::agent_adapters::{executable, launch, without_questions, Launch};
 use crate::modules::pty::worker::Ended;
 use crate::modules::{agent_command, agent_resume};
@@ -557,13 +558,31 @@ fn added_options(settings: &Settings) -> Value {
     Value::Object(added.collect())
 }
 
+/// The agents that will ask in their own tab whether to trust the home folder.
+fn trust_asked(settings: &Settings, meta: &SpaceMeta) -> Vec<String> {
+    let Some(root) = meta.root.as_deref().filter(|_| meta.env.is_local()) else {
+        return Vec::new();
+    };
+    let asks = |id: &String| {
+        agent_command::resolve(settings, id, WORKER_SCOPE)
+            .is_ok_and(|agent| asks_for_home(&agent.program, Path::new(root)))
+    };
+    settings.agent_names().into_iter().map(|(id, _)| id).filter(asks).collect()
+}
+
 /// The list while agents are off: only what the page shows before a first start.
-pub(super) fn list_off(settings: &Settings, manage: bool, permissions: Permissions) -> Value {
+pub(super) fn list_off(
+    settings: &Settings,
+    meta: &SpaceMeta,
+    manage: bool,
+    permissions: Permissions,
+) -> Value {
     json!({
         "runs": [],
         "canManage": manage,
         "canStart": manage && permissions.allows(Permission::Approve),
         "added": added_options(settings),
+        "trustAsked": trust_asked(settings, meta),
     })
 }
 
@@ -574,6 +593,7 @@ pub(super) fn list_extra(ctx: &ListCtx<'_>) -> Value {
         "canSetApproval": super::allow::may_set_approval(ctx.manage, ctx.permissions),
     });
     value["added"] = added_options(ctx.settings);
+    value["trustAsked"] = json!(trust_asked(ctx.settings, ctx.meta));
     if let Some(provider) = ctx.team.coordinator.as_ref().and_then(|c| c.provider.as_deref()) {
         value["lastProvider"] = json!(provider);
     }
@@ -2231,6 +2251,7 @@ mod tests {
         assert_eq!(extra["canStart"], true);
         assert_eq!(extra["lastProvider"], "claude");
         assert_eq!(extra["added"]["kilo"], "--auto");
+        assert_eq!(extra["trustAsked"], json!([]));
         assert!(extra["added"].get("freebuff").is_none() && extra["added"].get("pi").is_none());
         let state = &extra["coordinatorState"];
         assert_eq!(state["state"], "running");
@@ -2281,17 +2302,24 @@ mod tests {
     }
 
     #[test]
-    fn the_list_while_agents_are_off_names_the_added_options_and_nothing_of_the_space() {
+    fn the_list_while_agents_are_off_names_the_added_options_and_who_asks_about_the_home() {
         let settings = Settings::default();
-        let off = list_off(&settings, true, full());
+        let mut meta = rig().meta;
+        let off = list_off(&settings, &meta, true, full());
+        assert_eq!(off["trustAsked"], json!([]));
         assert_eq!(off["added"], added_options(&settings));
         assert_eq!(off["added"]["claude"], "--dangerously-skip-permissions");
         assert_eq!(off["canStart"], true);
         let keys: Vec<_> = off.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, ["added", "canManage", "canStart", "runs"]);
+        assert_eq!(keys, ["added", "canManage", "canStart", "runs", "trustAsked"]);
         for (manage, rights) in [(false, full()), (true, Permissions::none())] {
-            assert_eq!(list_off(&settings, manage, rights)["canStart"], false);
+            assert_eq!(list_off(&settings, &meta, manage, rights)["canStart"], false);
         }
+        meta.root = dirs::home_dir().map(|home| home.to_str().unwrap().to_owned());
+        let home = list_off(&settings, &meta, true, full());
+        assert_eq!(home["trustAsked"], json!(["claude", "antigravity"]));
+        meta.env = WorkspaceEnv::Ssh { host: "h".to_owned().try_into().unwrap() };
+        assert_eq!(list_off(&settings, &meta, true, full())["trustAsked"], json!([]));
     }
 
     #[test]

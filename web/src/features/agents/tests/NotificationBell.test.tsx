@@ -238,7 +238,7 @@ it("mutes an agent whose hooks are installed, and turns it on again", async () =
   expect(screen.getByRole("button", { name: "Enable Gemini alerts" })).toBeDefined();
 });
 
-it("leaves a muted agent out of the count and the live rows, but not its permission", async () => {
+it("leaves a muted agent out of the live rows, but counts and shows its permission", async () => {
   const [entities, setEntities] = createSignal([agent("needs-input")]);
   render(() => (
     <NotificationBell
@@ -257,7 +257,7 @@ it("leaves a muted agent out of the count and the live rows, but not its permiss
     />
   ));
   const bell = screen.getByRole("button", { name: "Agent notifications" });
-  expect(bell.textContent).toBe("1");
+  expect(bell.textContent).toBe("2");
   bell.click();
   await screen.findByRole("dialog");
   expect(await screen.findAllByRole("button", { name: "Allow once" })).toHaveLength(2);

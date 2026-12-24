@@ -1,7 +1,7 @@
 import { Button } from "@/ui/button";
 import { Textarea } from "@/ui/textarea";
 import { onSettled, Show } from "solid-js";
-import { agentName } from "./AgentSelect";
+import { agentName, TrustHint } from "./AgentSelect";
 import type { WorkerSession } from "./WorkerPanel";
 
 /** One follow-up text in the row of its task. Start is the approval. */
@@ -74,6 +74,10 @@ export default function ContinueBox(props: {
           </p>
         )}
       </Show>
+      <TrustHint
+        agents={[held()?.member.provider ?? ""]}
+        asked={session.catalog()?.trustAsked}
+      />
       <Show when={held()?.error}>
         {(error) => (
           <p role="alert" class="select-text break-words text-destructive">

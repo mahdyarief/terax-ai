@@ -500,7 +500,12 @@ fn tabs_stream_doc(
         let mut last_version: Option<u64> = None;
         let send_snapshot = |tx: &mpsc::Sender<sse::Item>, last: &mut Option<u64>| {
             // Recompute per subscriber; never a shared/global snapshot.
-            let snap = match access.snapshot(&scope_owned) {
+            let mut scope = scope_owned.clone();
+            // A space the page made is granted only after this stream opened.
+            if let Some(spaces) = devices.granted_spaces(&device_id, scope.grant_epoch) {
+                scope.space_ids = spaces;
+            }
+            let snap = match access.snapshot(&scope) {
                 Ok(snap) => snap,
                 Err(error) => {
                     let data = serde_json::json!({"code": error.code})
@@ -553,6 +558,9 @@ fn tabs_stream_doc(
                         if !devices.contains(&device_id) || !access.current(&scope_owned) {
                             let data = serde_json::json!({"code":"grant_changed"}).to_string();
                             sse::send(&tx, sse::event(None, "access", &data));
+                            break;
+                        }
+                        if !send_snapshot(&tx, &mut last_version) {
                             break;
                         }
                     }
@@ -2671,6 +2679,72 @@ Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
         access.bump_changes();
         let second = read_until(&mut stream, "\"title\":\"shell\"");
         assert!(second.contains("\"title\":\"shell\""), "{second}");
+        let _ = stop.send(true);
+    }
+
+    /// One terminal tab for each space of the scope, as the real list filters.
+    struct ScopedTabs(watch::Sender<u64>);
+    impl crate::modules::web_remote::access::AccessProvider for ScopedTabs {
+        fn current(&self, _scope: &crate::modules::web_remote::access::AccessScope) -> bool { true }
+        fn snapshot(&self, scope: &crate::modules::web_remote::access::AccessScope)
+            -> Result<crate::modules::web_remote::tabs::TabSnapshot, crate::modules::web_remote::access::AccessError> {
+            let registry = super::super::tabs::TabRegistry::new();
+            let mut snapshot = (*registry.publish("main", scope.space_ids.iter().map(|space| {
+                crate::modules::web_remote::tabs::RemoteTab {
+                    id: 1,
+                    title: format!("tab of {space}"),
+                    kind: "terminal".into(),
+                    space_id: Some(space.clone()),
+                    workspace: None,
+                    space_name: None,
+                    space_color: None,
+                    cwd: None,
+                    mode: Some("terminal".into()),
+                    panes: Vec::new(),
+                    agent: None,
+                }
+            }).collect())).clone();
+            snapshot.version = scope.space_ids.len() as u64;
+            Ok(snapshot)
+        }
+        fn authorize_pty(&self, _scope: &crate::modules::web_remote::access::AccessScope, _pty_id: u32)
+            -> Result<(), crate::modules::web_remote::access::AccessError> {
+            Err(crate::modules::web_remote::access::AccessError::not_found("no such terminal"))
+        }
+        fn subscribe_changes(&self) -> watch::Receiver<u64> { self.0.subscribe() }
+    }
+
+    #[test]
+    fn a_space_granted_while_the_page_is_open_reaches_its_tab_list() {
+        let listener =
+            tauri::async_runtime::block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (stop, stopped) = watch::channel(false);
+        let mut deps = deps(port);
+        deps.access = Arc::new(ScopedTabs(watch::channel(0).0));
+        tauri::async_runtime::spawn(accept_loop(listener, deps.clone(), stopped));
+        let (info, token) = deps.devices.add("phone");
+        let epoch = deps.devices.authenticate(&token).unwrap().grant_epoch;
+        deps.devices.add_space(&info.id, "sp-old", epoch).unwrap();
+
+        let doc = crate::modules::web_remote::access::mint_document_nonce();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        {
+            use std::io::Write;
+            write!(
+                stream,
+                "GET /api/tabs?document={doc} HTTP/1.1\r\nHost: localhost:{port}\r\nCookie: terax_remote={token}\r\nAccept: text/event-stream\r\n\r\n"
+            )
+            .unwrap();
+        }
+        let first = read_until(&mut stream, "tab of sp-old");
+        assert!(first.contains("tab of sp-old"), "{first}");
+
+        // The page made a space: the grant comes after the tab was published.
+        deps.devices.add_space(&info.id, "sp-new", epoch).unwrap();
+        let second = read_until(&mut stream, "tab of sp-new");
+        assert!(second.contains("tab of sp-new"), "the new space never came: {second}");
         let _ = stop.send(true);
     }
 

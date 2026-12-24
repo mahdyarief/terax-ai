@@ -6,6 +6,7 @@ import { MenuItem } from "@/ui/menu-items";
 import { DropdownMenu } from "@/ui/menu-popup";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { createEffect, createSignal, onSettled, Show } from "solid-js";
+import { TrustHint } from "./AgentSelect";
 import { errorText } from "./approveGroup";
 import { PasteText, pasteHint } from "./PasteText";
 import { moveToRules, rulesBlocked } from "./rules";
@@ -214,6 +215,10 @@ export function CoordinatorRow(props: {
           <p class="break-words">
             Replace {name()}? Running workers keep running and you control them.
           </p>
+          <TrustHint
+            agents={[targetProvider()]}
+            asked={session.catalog()?.trustAsked}
+          />
           <div class="flex flex-wrap gap-2">
             <Button
               variant="destructive"
@@ -446,6 +451,7 @@ export default function CoordinatorPage(props: {
             session.config()?.coordinator?.provider
           }
           added={session.catalog()?.added}
+          trustAsked={session.catalog()?.trustAsked}
           busy={session.busy()}
           start={props.start}
           adopt={props.adopt}

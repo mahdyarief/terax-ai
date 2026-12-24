@@ -689,3 +689,17 @@ it("says that permission is missing only once the host has said so", async () =>
   answer({ runs: [], canStart: false });
   expect(await view.findByText(refusal)).toBeTruthy();
 });
+
+it("says before the start that the chosen agent asks about the home folder", async () => {
+  const hint = /includes your home folder/;
+  const off = { runs: [], canManage: true, canStart: true };
+  const home = await mount({ initial: { ...off, trustAsked: ["claude"] } });
+  expect(home.view.getByText(hint).textContent).toBe(
+    "This Space includes your home folder, so Claude will ask in its tab whether to trust it.",
+  );
+  home.view.unmount();
+  const other = await mount({
+    initial: { ...off, lastProvider: "codex", trustAsked: ["claude"] },
+  });
+  expect(other.view.queryByText(hint)).toBeNull();
+});

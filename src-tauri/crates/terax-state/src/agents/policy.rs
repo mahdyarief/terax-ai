@@ -70,6 +70,8 @@ pub struct NotificationIntent {
     pub target: NotificationTarget,
     pub title: String,
     pub body: Option<String>,
+    /// The agent waits for a permission, which also a muted agent may ask for.
+    pub permission: bool,
 }
 
 impl NotificationIntent {
@@ -97,6 +99,7 @@ impl NotificationIntent {
             },
             title,
             body: tab_title.map(str::to_owned),
+            permission: false,
         }
     }
 }
@@ -263,8 +266,9 @@ impl NotificationState {
         settings: NotificationSettings,
         now: u64,
     ) -> Option<NotificationEffect> {
+        let muted_agent = self.muted_agents.contains(&intent.target.agent);
         if !settings.enabled
-            || self.muted_agents.contains(&intent.target.agent)
+            || (muted_agent && !intent.permission)
             || !self.admit(&intent.target, now)
         {
             return None;
@@ -300,8 +304,11 @@ impl NotificationState {
                     .insert(notification.target.leaf_id, now);
             }
         }
-        self.history.push_front(notification.clone());
-        self.history.truncate(MAX_HISTORY);
+        // The live request is the row of a muted agent; a line would stay after it.
+        if !muted_agent {
+            self.history.push_front(notification.clone());
+            self.history.truncate(MAX_HISTORY);
+        }
         Some(NotificationEffect {
             notification,
             delivery,

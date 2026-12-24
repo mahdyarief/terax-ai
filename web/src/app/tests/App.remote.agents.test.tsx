@@ -1279,3 +1279,31 @@ it("names no command when the host may not tell its options", async () => {
   await view.findByRole("button", { name: "Start" });
   expect(view.queryByText(/Runs:/)).toBeNull();
 });
+
+it("keeps the open panel when the host sends the same Space again", async () => {
+  const again = () =>
+    publish({
+      workspace: {
+        activeId: "a",
+        stamp: { ...stamp },
+        spaces: [space("a", "Project")],
+      },
+      "space:a": { activeTabId: null, tabMru: [], tabs: [] },
+    });
+  again();
+  let lists = 0;
+  helpers.worker = (request) => {
+    if (request.action.kind === "list") lists += 1;
+    return { runs: [], canStart: true, canManage: true };
+  };
+  const view = await mount();
+  fireEvent.click(headerAgents(view));
+  await view.findByRole("button", { name: "Start" });
+  const panel = view.getByRole("complementary", { name: "Agents" });
+  // Every topic a panel subscribes to makes the host send all topics again.
+  for (let n = 0; n < 3; n += 1) again();
+  await vi.dynamicImportSettled();
+  flush();
+  expect(view.getByRole("complementary", { name: "Agents" })).toBe(panel);
+  expect(lists).toBe(1);
+});

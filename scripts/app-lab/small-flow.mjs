@@ -46,6 +46,9 @@ export async function smallFlow(run, check) {
     await list.getByRole("button", { name: "New space", exact: true }).click();
     const made = await run.wait(`${name}: a new Space`, 10_000, async () => latest(name).spaces.find((space) => !before.includes(space.name)));
     await run.wait(`${name}: its first tab`, 15_000, async () => (await page.getByRole("tab").count()) > 0);
+    // Its terminal takes the focus, which closes the list.
+    await page.locator("canvas:visible").first().waitFor();
+    await page.waitForTimeout(1000);
     const remove = async () => {
       await open();
       const row = list.locator("[data-space-id], div").filter({ hasText: made.name }).filter({ has: page.getByLabel("Delete space") }).last();

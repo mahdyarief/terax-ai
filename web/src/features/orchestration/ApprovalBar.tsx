@@ -8,13 +8,12 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { agentName } from "./AgentSelect";
+import { agentName, agentNames, TrustHint } from "./AgentSelect";
 import { ALLOW_AT_ONCE, ALLOW_TOTAL, errorText, MAX_WORKERS } from "./approveGroup";
 import StopRequests from "./StopRequests";
 import { TOOLS_NOTICE } from "./TaskRow";
 import {
   createSession,
-  type Member,
   sessionKey,
   setBars,
   type WorkerSessionProps,
@@ -28,14 +27,6 @@ export type ApprovalBarProps = WorkerSessionProps & {
   /** The page shows another Space, so the bar names its own. */
   elsewhere?: boolean;
 };
-
-function allowNames(members: Member[]) {
-  const names = [
-    ...new Set(members.map((member) => agentName(member.provider))),
-  ];
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
 
 export default function ApprovalBar(props: ApprovalBarProps) {
   return (
@@ -216,7 +207,7 @@ function Bar(props: ApprovalBarProps) {
                   onChange={(e) => setAllow(e.currentTarget.checked)}
                 />
                 <span class="min-w-0 break-words">
-                  Allow for this session: {allowNames(shown())} with these
+                  Allow for this session: {agentNames(shown().map((member) => member.provider))} with these
                   commands, {ALLOW_AT_ONCE} at once, {ALLOW_TOTAL} in total,{" "}
                   {spaceLabel()}. Ends with this coordinator.
                   <span class="block text-amber-600 dark:text-amber-400">
@@ -236,6 +227,10 @@ function Bar(props: ApprovalBarProps) {
               <span class="truncate text-koma-dim" title={agentsLine()}>
                 {agentsLine()}
               </span>
+              <TrustHint
+                agents={shown().map((member) => member.provider)}
+                asked={catalog()?.trustAsked}
+              />
             </div>
             <div class="flex min-w-0 flex-wrap items-center gap-2">
               <Button

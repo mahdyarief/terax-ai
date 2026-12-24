@@ -482,6 +482,13 @@ exec "$(dirname "$0")/claude" "$@"
     return this.invokeWithStamp(page, label, "workspace_command", { command: { kind: "switchSpace", spaceId } });
   }
 
+  /** The page also reloads by itself once a restarted host answers; that ends this reload. */
+  async reload(page) {
+    await page.reload().catch((error) => {
+      if (!/ERR_ABORTED/.test(error.message)) throw error;
+    });
+  }
+
   async newPage(context, label) {
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
@@ -865,7 +872,7 @@ async function flow(run) {
   await run.stopApp();
   await run.startApp({ label: "app-restart" });
   for (const [name, page] of [["wide", wide], ["narrow", narrow]]) {
-    await page.reload();
+    await run.reload(page);
     await run.waitAppReady(page, name);
   }
   await run.alignWindows(wide, narrow);
