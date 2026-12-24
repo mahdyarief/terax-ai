@@ -15,6 +15,7 @@ use terax_control_protocol::{
 };
 
 pub mod askpass;
+mod help;
 pub mod hook;
 pub mod serve;
 mod public;
@@ -173,7 +174,7 @@ fn cli_call_in(args: &[OsString], base: &Path) -> bool {
         return true;
     }
     if first == "mcp" {
-        return args.len() == 1;
+        return args.len() == 1 || args[1].to_str().is_some_and(agent_cli::is_help);
     }
     if !CLI_GROUPS.contains(&first) {
         return false;
@@ -187,7 +188,7 @@ fn cli_call_in(args: &[OsString], base: &Path) -> bool {
 /// Answers a command-line verb in this process and returns its exit code as a
 /// number. Call it only when [`cli_call`] is true.
 pub fn cli_code(args: Vec<OsString>) -> u8 {
-    if args.first().is_some_and(|arg| arg == "hook") {
+    if args.first().is_some_and(|arg| arg == "hook") && help_wanted(&args).is_none() {
         let _ = hook::main(&args[1..]);
         return 0;
     }
@@ -209,14 +210,45 @@ pub fn main_entry() -> ExitCode {
     ExitCode::from(cli_code(args))
 }
 
+/// The command `help ...` or a `--help` asks about. Agent and task commands
+/// look for `--help` themselves, as it may also be a value there.
+fn help_wanted(args: &[OsString]) -> Option<String> {
+    let words: Vec<_> = args.iter().map_while(|arg| arg.to_str()).take_while(|arg| *arg != "--").collect();
+    let (first, rest) = words.split_first()?;
+    if *first == "help" {
+        return (!rest.is_empty() && !rest.contains(&"--json")).then(|| rest.join(" "));
+    }
+    let asks = rest.iter().any(|arg| agent_cli::is_help(arg));
+    (asks && !CLI_GROUPS.contains(first)).then(|| {
+        let two = format!("{first} {}", rest[0]);
+        if help::forms(&two).next().is_some() { two } else { (*first).to_owned() }
+    })
+}
+
 fn run(args: Vec<OsString>) -> Result<(), CliError> {
+    if let Some(command) = help_wanted(&args) {
+        print!("{}", help::text(&command));
+        return Ok(());
+    }
     if is_agent_command(&args) {
         let words = args.into_iter().map(|arg| arg.into_string().map_err(|_| usage_error("Expected UTF-8"))).collect::<Result<Vec<_>,_>>()?;
-        let (op, params) = agent_cli::parse(&words).map_err(usage_error)?;
+        let (op, params) = match agent_cli::parse(&words).map_err(usage_error)? {
+            agent_cli::Parsed::Call(op, params) => (op, params),
+            agent_cli::Parsed::Help(command) => {
+                print!("{}", help::text(&command));
+                return Ok(());
+            }
+        };
         if op == "agent_wait" {
             return wait_command(params);
         }
-        return public::run(&op,params,true);
+        return public::run(&op,params,true).map_err(|mut error| {
+            // Terax names the field, the caller typed the option.
+            if op == "agent_spawn" && error.message.starts_with("provider is required") {
+                error.message.insert_str(0, "--");
+            }
+            error
+        });
     }
     if args.first().is_some_and(|arg| arg=="mcp") {
         if args.len()!=1 { return Err(usage_error("Usage: terax mcp")); }
@@ -232,7 +264,7 @@ fn run(args: Vec<OsString>) -> Result<(), CliError> {
     let config = parse_args(args)?;
     match config.action {
         Action::Help => {
-            print_help();
+            print!("{}", help::text(""));
             Ok(())
         }
         Action::Version => {
@@ -1174,14 +1206,6 @@ fn print_result(method: &str, result: Value, as_json: bool) {
         }
         _ => println!("{result}"),
     }
-}
-
-fn print_help() {
-    println!(
-        "Terax command line interface\n\n\
-Usage:\n  terax <file> [--line <n>] [--no-focus] [--json]\n  terax open <file> [--line <n>] [--no-focus] [--json]\n  terax mcp  (stdio)\n  terax agent list|status|spawn|assign|stop [--tab NAME] [--provider AGENT_ID] [--model MODEL] [--task N] [--brief TEXT] [--request-id ID]\n      spawn answers worker_free while a worker of that agent is free; --new-worker starts another one\n  terax task create (--title T [--note N] | --tab NAME [--brief TEXT]) --request-id ID\n  terax task update --task N --revision N [--status STATUS] [--note TEXT] [--title T]\n  terax task list | task report|complete [--tab NAME] [--message TEXT] [--artifact FILE_IN_WORKSPACE_FOLDER] [--revision N]\n  terax context [--json]\n  terax terminals | selection | notify TEXT\n  terax layout split TAB | focus TAB | resize PERCENT | restore\n  terax task inbox | send --id RUN --message TEXT --request-id ID | artifact --id RUN --message TEXT --request-id ID --artifact FILE\n  terax open-file <file> [--line N] [--focus] [--json]\n  terax diff <file> [--staged] [--focus] [--json]\n  terax preview <file> [--mode preview|split] [--beside] [--focus] [--json]\n  terax diagnostics <file> [--offset N --revision N] [--json]\n  terax ping [--json]\n  terax capabilities [--json]\n  terax identify [--json]\n  terax remote inventory [--json]\n  terax remote assign --device ID --epoch N (--space ID ... | --clear) [--json]\n  terax hook <agent> <event>   (agent hook entry point; reads JSON on stdin)\n  terax --version\n\n\
-The app must be running. Commands launched in a Terax pane target that pane's space."
-    );
 }
 
 #[cfg(test)]

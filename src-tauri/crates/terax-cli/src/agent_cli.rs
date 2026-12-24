@@ -21,49 +21,106 @@ const FLAGS: &[(&str, &str)] = &[
 /// The only flag without a value.
 const NEW_WORKER: &str = "--new-worker";
 
-pub(super) fn parse(args: &[String]) -> Result<(String, Value), String> {
-    let (op, rest) = match args {
-        [group, sub, rest @ ..] => (op(group, sub)?, rest),
-        _ => return Err("usage: missing agent command".to_string()),
+pub(super) enum Parsed {
+    Call(String, Value),
+    /// The command to explain.
+    Help(String),
+}
+
+/// What an agent typed. A refusal names every wrong option as it was typed and
+/// ends with the exact form of the command, so one more try is enough.
+pub(super) fn parse(args: &[String]) -> Result<Parsed, String> {
+    let [group, sub, rest @ ..] = args else {
+        return Err("usage: missing agent command".to_string());
     };
-    if op == "agent_wait" {
-        return wait_args(rest).map(|params| (op.to_string(), params));
+    if is_help(sub) {
+        return Ok(Parsed::Help(group.clone()));
     }
+    let op = op(group, sub).map_err(|error| format!("{error}. {}", usage(group)))?;
+    let command = format!("{group} {sub}");
+    let parsed = if op == "agent_wait" { wait_args(rest) } else { call_args(op, rest) };
+    match parsed {
+        Ok(Some(params)) => Ok(Parsed::Call(op.to_string(), params)),
+        Ok(None) => Ok(Parsed::Help(command)),
+        Err(problems) => Err(format!("invalid_params: {}. {}", problems.join("; "), usage(&command))),
+    }
+}
+
+pub(super) fn is_help(arg: &str) -> bool {
+    matches!(arg, "--help" | "-h")
+}
+
+fn usage(command: &str) -> String {
+    let forms: Vec<_> = super::help::forms(command).map(|form| format!("`terax {form}`")).collect();
+    format!("Use: {}", forms.join(" or "))
+}
+
+/// A field as its option.
+fn flag(key: &str) -> String {
+    FLAGS
+        .iter()
+        .find(|(_, field)| *field == key)
+        .map_or_else(|| key.to_owned(), |(flag, _)| (*flag).to_owned())
+}
+
+/// `None` when help was asked for.
+fn call_args(op: &str, rest: &[String]) -> Result<Option<Value>, Vec<String>> {
     let mut params = Map::new();
-    let mut index = 0;
-    while index < rest.len() {
-        let flag = rest[index].as_str();
-        let Some(&(_, key)) = FLAGS.iter().find(|(known, _)| *known == flag) else {
-            return Err(format!("unknown option: {flag}"));
-        };
-        if params.contains_key(key) {
-            return Err(format!("duplicate option: {flag}"));
+    let mut problems = Vec::new();
+    let mut wrong = Vec::new();
+    let mut rest = rest.iter().peekable();
+    while let Some(typed) = rest.next() {
+        if is_help(typed) {
+            return Ok(None);
         }
-        if flag == NEW_WORKER {
-            params.insert(key.to_string(), Value::Bool(true));
-            index += 1;
+        let Some(&(_, key)) = FLAGS.iter().find(|(known, _)| known == typed) else {
+            problems.push(format!("unknown option: {typed}"));
+            // Its value is not another mistake.
+            if typed.starts_with("--") {
+                rest.next_if(|next| !next.starts_with("--"));
+            }
             continue;
-        }
-        let Some(value) = rest.get(index + 1) else {
-            return Err(format!("option requires a value: {flag}"));
         };
-        index += 2;
-        if key == "revision" {
-            let revision = value
-                .parse::<u32>()
-                .map_err(|_| "invalid_params: revision must be a u32".to_string())?;
-            params.insert(key.to_string(), Value::from(revision));
-        } else if key == "task" {
-            let task = value
-                .parse::<u32>()
-                .map_err(|_| "invalid_params: task must be a u32".to_string())?;
-            params.insert(key.to_string(), Value::from(task));
+        let value = if typed == NEW_WORKER {
+            Value::Bool(true)
         } else {
-            params.insert(key.to_string(), Value::String(value.clone()));
+            let Some(value) = rest.next() else {
+                problems.push(format!("option requires a value: {typed}"));
+                wrong.push(key);
+                continue;
+            };
+            if matches!(key, "revision" | "task") {
+                let Ok(number) = value.parse::<u32>() else {
+                    problems.push(format!("{typed} must be a u32"));
+                    wrong.push(key);
+                    continue;
+                };
+                Value::from(number)
+            } else {
+                Value::String(value.clone())
+            }
+        };
+        if params.insert(key.to_string(), value).is_some() {
+            problems.push(format!("duplicate option: {typed}"));
         }
     }
-    let validated = agents::validate(op, Value::Object(params))?;
-    Ok((op.to_string(), validated))
+    let no_provider = op == "agent_spawn" && !params.contains_key("provider") && !wrong.contains(&"provider");
+    let checked = agents::check(op, Value::Object(params), &flag);
+    if let Err(more) = &checked {
+        // An option typed with a bad value is there, only wrong.
+        let told = |problem: &String| wrong.iter().any(|key| *problem == format!("{} is required", flag(key)));
+        problems.extend(more.iter().filter(|problem| !told(problem)).cloned());
+    }
+    match checked {
+        Ok(params) if problems.is_empty() => Ok(Some(params)),
+        _ => {
+            // Missing alone, Terax answers it with the agents that are turned on.
+            if no_provider {
+                problems.push("--provider is required".to_owned());
+            }
+            Err(problems)
+        }
+    }
 }
 
 pub(crate) fn known(group: &str, sub: &str) -> bool {
@@ -90,43 +147,47 @@ fn op(group: &str, sub: &str) -> Result<&'static str, String> {
     }
 }
 
-fn wait_args(rest: &[String]) -> Result<Value, String> {
+fn wait_args(rest: &[String]) -> Result<Option<Value>, Vec<String>> {
     let mut params = Map::new();
-    let mut index = 0;
-    while index < rest.len() {
-        let flag = rest[index].as_str();
-        if !matches!(flag, "--since" | "--seconds") {
-            return Err(format!("unknown option: {flag}"));
+    let mut problems = Vec::new();
+    let mut rest = rest.iter().peekable();
+    while let Some(typed) = rest.next() {
+        if is_help(typed) {
+            return Ok(None);
         }
-        let value = rest
-            .get(index + 1)
-            .ok_or_else(|| format!("option requires a value: {flag}"))?;
-        index += 2;
-        match flag {
-            "--since" => {
-                if params.contains_key("since") {
-                    return Err("duplicate option: --since".into());
+        let key = match typed.as_str() {
+            "--since" => "since",
+            "--seconds" => "seconds",
+            _ => {
+                problems.push(format!("unknown option: {typed}"));
+                if typed.starts_with("--") {
+                    rest.next_if(|next| !next.starts_with("--"));
                 }
-                params.insert("since".into(), Value::String(value.clone()));
+                continue;
             }
-            "--seconds" => {
-                if params.contains_key("seconds") {
-                    return Err("duplicate option: --seconds".into());
-                }
-                let seconds = value
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|n| (1..=600).contains(n))
-                    .ok_or_else(|| "invalid_params: seconds must be from 1 to 600".to_string())?;
-                params.insert("seconds".into(), Value::from(seconds));
-            }
-            _ => return Err(format!("unknown option: {flag}")),
+        };
+        let Some(value) = rest.next() else {
+            problems.push(format!("option requires a value: {typed}"));
+            continue;
+        };
+        let value = if key == "since" {
+            Value::String(value.clone())
+        } else {
+            let Some(seconds) = value.parse::<u64>().ok().filter(|n| (1..=600).contains(n)) else {
+                problems.push("--seconds must be from 1 to 600".to_owned());
+                continue;
+            };
+            Value::from(seconds)
+        };
+        if params.insert(key.to_string(), value).is_some() {
+            problems.push(format!("duplicate option: {typed}"));
         }
     }
-    if !params.contains_key("seconds") {
-        params.insert("seconds".into(), Value::from(50));
+    if !problems.is_empty() {
+        return Err(problems);
     }
-    Ok(Value::Object(params))
+    params.entry("seconds").or_insert_with(|| Value::from(50));
+    Ok(Some(Value::Object(params)))
 }
 
 #[cfg(test)]
@@ -135,7 +196,10 @@ mod tests {
     use serde_json::json;
 
     fn run(args: &[&str]) -> Result<(String, Value), String> {
-        parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        match parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())? {
+            Parsed::Call(op, params) => Ok((op, params)),
+            Parsed::Help(command) => Err(format!("help {command}")),
+        }
     }
 
     #[test]
@@ -390,6 +454,74 @@ mod tests {
         ];
         for args in invalid {
             assert!(run(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_every_option_as_typed_and_ends_with_the_form() {
+        const SPAWN: &str = "Use: `terax agent spawn --tab <name> --provider <agent> \
+            --brief \"<text>\" --request-id <id> [--title \"<title>\"] [--task <n>] \
+            [--model <model>] [--new-worker]`";
+        for (args, problems) in [
+            (&["agent", "spawn", "--provider", "opencode"][..],
+                "--tab is required; --brief is required; --request-id is required"),
+            (&["agent", "spawn", "--name", "w", "--brief", "b", "--task", "x"],
+                "unknown option: --name; --task must be a u32; --tab is required; --request-id is required; --provider is required"),
+        ] {
+            assert_eq!(run(args).unwrap_err(), format!("invalid_params: {problems}. {SPAWN}"));
+        }
+        assert_eq!(
+            run(&["task", "complete", "--tab", "w", "--revision"]).unwrap_err(),
+            "invalid_params: option requires a value: --revision. Use: `terax task complete --tab <name> --revision <n>`"
+        );
+        assert_eq!(
+            run(&["agent", "status", "--tab", "w", "--brief", "b"]).unwrap_err(),
+            "invalid_params: unexpected field: --brief. Use: `terax agent status --tab <name>`"
+        );
+        let wait = run(&["agent", "wait", "--seconds", "0", "--bogus", "1"]).unwrap_err();
+        assert_eq!(
+            wait,
+            "invalid_params: --seconds must be from 1 to 600; unknown option: --bogus. \
+             Use: `terax agent wait [--since <cursor>] [--seconds <1-600>]`"
+        );
+        assert!(run(&["agent", "start"]).unwrap_err().contains("`terax agent spawn --tab"));
+    }
+
+    #[test]
+    fn a_missing_provider_alone_is_left_to_terax() {
+        assert!(run(&["agent", "spawn", "--tab", "w", "--brief", "b", "--request-id", "q"]).is_ok());
+    }
+
+    #[test]
+    fn help_is_an_answer_on_every_command() {
+        for args in [&["agent", "--help"][..], &["agent", "spawn", "-h"], &["task", "report", "--message", "m", "--help"],
+            &["agent", "wait", "--help"]] {
+            assert!(run(args).unwrap_err().starts_with("help "), "{args:?}");
+        }
+        // As a value it is only text.
+        assert!(run(&["task", "report", "--message", "--help"]).is_ok());
+    }
+
+    #[test]
+    fn every_form_in_the_help_is_accepted() {
+        let mut seen = std::collections::BTreeSet::new();
+        for form in super::super::help::forms("agent").chain(super::super::help::forms("task")) {
+            let words: Vec<String> = form
+                .replace("\"<text>\"", "text")
+                .replace("\"<title>\"", "title")
+                .replace("\"<note>\"", "note")
+                .replace(['[', ']'], "")
+                .split_whitespace()
+                .map(|word| match word {
+                    "<n>" | "<1-600>" => "3".to_owned(),
+                    word => word.split('|').next().unwrap().trim_matches(['<', '>']).to_owned(),
+                })
+                .collect();
+            let Ok(Parsed::Call(op, _)) = parse(&words) else { panic!("{form}") };
+            seen.insert(op);
+        }
+        for op in agents::AGENT_OPS.iter().chain(&["agent_wait"]) {
+            assert!(seen.contains(*op), "{op} has no form in the help");
         }
     }
 }

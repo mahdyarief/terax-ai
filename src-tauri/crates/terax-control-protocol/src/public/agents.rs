@@ -25,9 +25,19 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
     if !AGENT_OPS.contains(&op) {
         return Err(format!("unsupported: {op}"));
     }
+    check(op, args, &str::to_owned).map_err(|problems| invalid(problems.join("; ")))
+}
+
+/// Everything wrong with `args`, or the clean arguments of an operation in
+/// `AGENT_OPS`. `name` turns a field into what the caller typed for it.
+pub fn check(
+    op: &str,
+    args: Value,
+    name: &dyn Fn(&str) -> String,
+) -> Result<Value, Vec<String>> {
     let obj = args
         .as_object()
-        .ok_or_else(|| invalid("args must be an object"))?;
+        .ok_or_else(|| vec!["args must be an object".to_owned()])?;
     let fields: &[(&str, usize, bool)] = match op {
         "agent_list" | "task_list" => &[],
         "agent_status" => &[("name", 64, false)],
@@ -81,18 +91,22 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             ("state", 16, false),
         ],
         "task_complete" => &[("name", 64, false), ("revision", 0, false)],
-        _ => unreachable!("AGENT_OPS covers every handled operation"),
+        _ => return Err(vec![format!("unsupported: {op}")]),
     };
-    if let Some(extra) = obj
+    let mut problems: Vec<String> = obj
         .keys()
-        .find(|k| !fields.iter().any(|(f, _, _)| *f == k.as_str()))
-    {
-        return Err(invalid(format!("unexpected field: {extra}")));
-    }
+        .filter(|k| !fields.iter().any(|(f, _, _)| *f == k.as_str()))
+        .map(|extra| format!("unexpected field: {}", name(extra)))
+        .collect();
     let old_task_form =
         op == "task_create" && (obj.contains_key("name") || obj.contains_key("brief"));
     if old_task_form && obj.contains_key("note") {
-        return Err(invalid("note is not allowed with name or brief"));
+        problems.push(format!(
+            "{} is not allowed with {} or {}",
+            name("note"),
+            name("name"),
+            name("brief")
+        ));
     }
     let mut out = Map::new();
     for &(key, max, multiline) in fields {
@@ -111,49 +125,14 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             if optional {
                 continue;
             }
-            return Err(invalid(format!("{key} is required")));
+            problems.push(format!("{} is required", name(key)));
+            continue;
         };
-        if key == "title" {
-            out.insert(key.to_string(), Value::String(title(value)?));
-        } else if key == "note" {
-            out.insert(key.to_string(), Value::String(note(value)?));
-        } else if key == "state" {
-            let state = value
-                .as_str()
-                .filter(|s| matches!(*s, "progress" | "question" | "done" | "failed"))
-                .ok_or_else(|| invalid("state must be progress, question, done or failed"))?;
-            out.insert(key.to_string(), Value::String(state.to_string()));
-        } else if key == "status" {
-            let status = value
-                .as_str()
-                .filter(|s| TASK_STATUSES.contains(s))
-                .ok_or_else(|| {
-                    invalid("status must be planned, in_progress, waiting, needs_you, done or canceled")
-                })?;
-            out.insert(key.to_string(), Value::String(status.to_string()));
-        } else if key == "newWorker" {
-            let new = value
-                .as_bool()
-                .ok_or_else(|| invalid("newWorker must be true or false"))?;
-            out.insert(key.to_string(), Value::Bool(new));
-        } else if key == "revision" {
-            let revision = value
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(|| invalid("revision must be a u32"))?;
-            out.insert(key.to_string(), Value::from(revision));
-        } else if key == "task" {
-            let task = value
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|n| *n > 0)
-                .ok_or_else(|| invalid("task must be a positive u32"))?;
-            out.insert(key.to_string(), Value::from(task));
-        } else {
-            out.insert(
-                key.to_string(),
-                Value::String(text(value, key, max, multiline)?),
-            );
+        match clean(key, value, max, multiline, &name(key)) {
+            Ok(value) => {
+                out.insert(key.to_string(), value);
+            }
+            Err(problem) => problems.push(problem),
         }
     }
     if op == "task_update"
@@ -161,12 +140,51 @@ pub fn validate(op: &str, args: Value) -> Result<Value, String> {
             .iter()
             .any(|key| obj.contains_key(*key))
     {
-        return Err(invalid("at least one of status, note or title is required"));
+        problems.push(format!(
+            "at least one of {}, {} or {} is required",
+            name("status"),
+            name("note"),
+            name("title")
+        ));
     }
     if op == "agent_spawn" {
-        check_spawn(&out)?;
+        check_spawn(&out, name, &mut problems);
     }
-    Ok(Value::Object(out))
+    if problems.is_empty() {
+        Ok(Value::Object(out))
+    } else {
+        Err(problems)
+    }
+}
+
+/// One value, or what is wrong with it under the name `called`.
+fn clean(key: &str, value: &Value, max: usize, multiline: bool, called: &str) -> Result<Value, String> {
+    let positive = |least: u32| {
+        value.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n >= least)
+    };
+    Ok(match key {
+        "title" => Value::String(title(value, called)?),
+        "note" => Value::String(note(value, called)?),
+        "state" => value
+            .as_str()
+            .filter(|s| matches!(*s, "progress" | "question" | "done" | "failed"))
+            .ok_or_else(|| format!("{called} must be progress, question, done or failed"))?
+            .into(),
+        "status" => value
+            .as_str()
+            .filter(|s| TASK_STATUSES.contains(s))
+            .ok_or_else(|| {
+                format!("{called} must be planned, in_progress, waiting, needs_you, done or canceled")
+            })?
+            .into(),
+        "newWorker" => value
+            .as_bool()
+            .ok_or_else(|| format!("{called} must be true or false"))?
+            .into(),
+        "revision" => positive(0).ok_or_else(|| format!("{called} must be a u32"))?.into(),
+        "task" => positive(1).ok_or_else(|| format!("{called} must be a positive u32"))?.into(),
+        _ => Value::String(text(value, called, max, multiline)?),
+    })
 }
 
 const TASK_STATUSES: [&str; 6] = [
@@ -178,21 +196,20 @@ const TASK_STATUSES: [&str; 6] = [
     "canceled",
 ];
 
-fn check_spawn(args: &Map<String, Value>) -> Result<(), String> {
+fn check_spawn(args: &Map<String, Value>, name: &dyn Fn(&str) -> String, problems: &mut Vec<String>) {
     let field = |key: &str| args.get(key).and_then(Value::as_str);
     // Only the shape: the host owns the agent list and answers unknown_agent.
     let id = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     if field("provider")
         .is_some_and(|p| !p.starts_with(|c: char| c.is_ascii_lowercase()) || !p.chars().all(id))
     {
-        return Err(invalid("provider must be an agent id"));
+        problems.push(format!("{} must be an agent id", name("provider")));
     }
     // A leading dash would reach the agent CLI as an option.
     let allowed = |c: char| c.is_ascii_alphanumeric() || "._:/[]-".contains(c);
     if field("model").is_some_and(|m| m.starts_with('-') || !m.chars().all(allowed)) {
-        return Err(invalid("model has unsupported characters"));
+        problems.push(format!("{} has unsupported characters", name("model")));
     }
-    Ok(())
 }
 
 fn forbidden(c: char) -> bool {
@@ -203,31 +220,31 @@ fn forbidden(c: char) -> bool {
         )
 }
 
-fn title(value: &Value) -> Result<String, String> {
+fn title(value: &Value, key: &str) -> Result<String, String> {
     let s = value
         .as_str()
-        .ok_or_else(|| invalid("title must be a string"))?;
+        .ok_or_else(|| format!("{key} must be a string"))?;
     if s.trim().is_empty() {
-        return Err(invalid("title must not be blank"));
+        return Err(format!("{key} must not be blank"));
     }
     if s.chars().count() > 80 {
-        return Err(invalid("title exceeds 80 characters"));
+        return Err(format!("{key} exceeds 80 characters"));
     }
     if s.chars().any(forbidden) {
-        return Err(invalid("title contains forbidden characters"));
+        return Err(format!("{key} contains forbidden characters"));
     }
     Ok(s.to_string())
 }
 
-fn note(value: &Value) -> Result<String, String> {
+fn note(value: &Value, key: &str) -> Result<String, String> {
     let s = value
         .as_str()
-        .ok_or_else(|| invalid("note must be a string"))?;
+        .ok_or_else(|| format!("{key} must be a string"))?;
     if s.chars().count() > 240 {
-        return Err(invalid("note exceeds 240 characters"));
+        return Err(format!("{key} exceeds 240 characters"));
     }
     if s.chars().any(forbidden) {
-        return Err(invalid("note contains forbidden characters"));
+        return Err(format!("{key} contains forbidden characters"));
     }
     Ok(s.to_string())
 }
@@ -235,16 +252,16 @@ fn note(value: &Value) -> Result<String, String> {
 fn text(value: &Value, key: &str, max: usize, multiline: bool) -> Result<String, String> {
     let s = value
         .as_str()
-        .ok_or_else(|| invalid(format!("{key} must be a string")))?;
+        .ok_or_else(|| format!("{key} must be a string"))?;
     if s.trim().is_empty() {
-        return Err(invalid(format!("{key} must not be blank")));
+        return Err(format!("{key} must not be blank"));
     }
     if s.len() > max {
-        return Err(invalid(format!("{key} exceeds {max} bytes")));
+        return Err(format!("{key} exceeds {max} bytes"));
     }
     let bad = |c: char| c.is_control() && !(multiline && (c == '\n' || c == '\t'));
     if s.chars().any(bad) {
-        return Err(invalid(format!("{key} contains control characters")));
+        return Err(format!("{key} contains control characters"));
     }
     Ok(s.to_string())
 }
@@ -537,5 +554,20 @@ mod tests {
         for (op, args) in ok {
             assert_eq!(validate(op, args.clone()).unwrap(), args, "{op}");
         }
+    }
+
+    #[test]
+    fn one_answer_names_every_problem_as_the_caller_calls_it() {
+        let args = json!({"model": "-x", "extra": 1, "requestId": "q"});
+        assert_eq!(
+            validate("agent_spawn", args.clone()).unwrap_err(),
+            "invalid_params: unexpected field: extra; name is required; brief is required; \
+             model has unsupported characters"
+        );
+        let shout = |key: &str| key.to_uppercase();
+        assert_eq!(
+            check("agent_spawn", args, &shout).unwrap_err()[1..3],
+            ["NAME is required", "BRIEF is required"]
+        );
     }
 }

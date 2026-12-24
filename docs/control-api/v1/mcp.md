@@ -346,6 +346,9 @@ the same operations; the same capabilities and human approvals apply. Agent
 and task commands print one JSON line, `{"ok":true,"result":{...}}`;
 the others do with `--json`. A refusal is one JSON line on standard error,
 `{"ok":false,"error":{"code":"...","message":"..."}}`, with a non-zero exit status.
+A usage refusal of an agent or task command names every wrong or missing option at
+once and ends with the exact form of the command. `terax help <command>`, or
+`--help` on any command, prints its form.
 
 ```sh
 terax context

@@ -352,6 +352,13 @@ mod tests {
         }
     }
 
+    fn cli_params(words: &[String]) -> Result<Value, String> {
+        match crate::agent_cli::parse(words)? {
+            crate::agent_cli::Parsed::Call(_, params) => Ok(params),
+            crate::agent_cli::Parsed::Help(command) => Err(command),
+        }
+    }
+
     #[test]
     fn spawn_arguments_match_between_mcp_and_cli() {
         let properties = tool("agent_spawn").unwrap()["inputSchema"]["properties"].clone();
@@ -384,8 +391,10 @@ mod tests {
                 args.insert(key.to_string(), json);
             }
             let mcp = validate("agent_spawn", Value::Object(args));
-            let cli = crate::agent_cli::parse(&words).map(|(_, params)| params);
-            assert_eq!(cli, mcp, "{words:?}");
+            let cli = cli_params(&words);
+            // The CLI says the same in the words of its options.
+            assert_eq!(cli.is_err(), mcp.is_err(), "{words:?}");
+            assert_eq!(cli.ok(), mcp.ok(), "{words:?}");
         }
     }
 
@@ -399,7 +408,7 @@ mod tests {
                 .map(|s| s.to_string())
                 .collect();
             let mcp = validate("task_report", json!({"message": "m", "state": state}));
-            let cli = crate::agent_cli::parse(&words).map(|(_, params)| params);
+            let cli = cli_params(&words);
             assert_eq!(cli.is_ok(), mcp.is_ok(), "{state}");
             assert_eq!(cli, mcp, "{state}");
         }

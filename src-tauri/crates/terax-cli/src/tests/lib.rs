@@ -77,6 +77,32 @@ fn parses_file_shorthand_with_line_and_focus_policy() {
 }
 
 #[test]
+fn help_is_understood_on_every_command() {
+    for (typed, command) in [
+        (&["help", "agent", "spawn"][..], Some("agent spawn")),
+        (&["layout", "--help"], Some("layout")),
+        (&["remote", "assign", "-h"], Some("remote assign")),
+        (&["open", "a.txt", "--help"], Some("open")),
+        (&["mcp", "--help"], Some("mcp")),
+        (&["hook", "--help"], Some("hook")),
+        // The default help, and commands that look for it themselves.
+        (&["help"], None),
+        (&["--help"], None),
+        (&["task", "report", "--message", "--help"], None),
+        (&["open", "--", "--help"], None),
+        (&["hook", "codex", "Stop"], None),
+    ] {
+        assert_eq!(help_wanted(&args(typed)).as_deref(), command, "{typed:?}");
+        if command.is_some() {
+            assert_eq!(cli_code(args(typed)), 0, "{typed:?}");
+        }
+    }
+    for typed in [&["agent", "--help"][..], &["agent", "spawn", "--help"], &["task", "-h"]] {
+        assert_eq!(cli_code(args(typed)), 0, "{typed:?}");
+    }
+}
+
+#[test]
 fn help_is_the_default() {
     assert_eq!(
         parse_args(Vec::new()).expect("parse default").action,
