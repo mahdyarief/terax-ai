@@ -44,6 +44,8 @@ const HOST_ONLY: &[(&str, usize, &str)] = &[
     ("git/utils.rs", 2, "host repo canonicalisation stays for local workspaces; servers canonicalise remotely"),
     ("git/watch.rs", 7, "the host git state watcher is local-only; server watches go through the agent"),
     ("git/worktree.rs", 33, "creating and removing worktrees is local-only"),
+    ("github/gh.rs", 1, "starts the user's own gh on this machine; GitHub is refused for SSH and WSL projects"),
+    ("github/repository.rs", 2, "resolves local folders to check them against a device's Spaces, after SSH and WSL are refused"),
     ("remote/ssh_config.rs", 1, "the user's ~/.ssh/config and its includes are on this machine, as is ssh"),
     ];
 
