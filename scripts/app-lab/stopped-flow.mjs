@@ -15,7 +15,8 @@ export async function stoppedFlow(run, check) {
   const look = async (name) => {
     for (const [, page] of pages) {
       await closePanel(page);
-      await run.showWorker(page, name);
+      // A page just loaded may not have its main tabs yet: look again, as the other flows do.
+      await run.wait(`${name}: its tab is in a main tab`, 15_000, () => run.showWorker(page, name));
       await tab(page, name).first().click();
     }
   };
