@@ -5,10 +5,8 @@ import { flush } from "solid-js";
 const { sendInputMock } = vi.hoisted(() => ({ sendInputMock: vi.fn() }));
 vi.mock("../api", () => ({ sendInput: sendInputMock }));
 vi.mock("@/ui/toast", () => ({ toast: { error: vi.fn() } }));
-vi.mock("@/features/terminal/ghostty/blockSessionRegistry", () => ({
-  ghosttyBlocks: () => null,
-}));
 
+import { ensureGhosttyBlocks } from "@/features/terminal/ghostty/ghosttyBlockSessions";
 import {
   createRemoteTerminalFileDrop,
   focusRemoteTerminal,
@@ -100,6 +98,17 @@ describe("remote terminal submit and focus", () => {
     const text = new TextDecoder().decode(bytes);
     expect(text).not.toContain("\x1b[200~");
     expect(text.endsWith("\r")).toBe(true);
+  });
+
+  it("submitRemoteCommand names the block before the shell gets the command", () => {
+    registerRemotePty(7, { ptyId: 9, documentNonce: "n", session: "s" });
+    const submitted = vi.fn();
+    ensureGhosttyBlocks(7).controller = { mode: "prompt", submitted } as never;
+    submitRemoteCommand(7, "ls");
+    expect(submitted).toHaveBeenCalledExactlyOnceWith("ls");
+    expect(submitted.mock.invocationCallOrder[0]).toBeLessThan(
+      sendInputMock.mock.invocationCallOrder[0]!,
+    );
   });
 
   it("pasteRemoteCommand sends nothing when bracketed paste is off", () => {
