@@ -914,7 +914,11 @@ export function TabBar(props: {
                               type="button"
                               tabindex={-1}
                               aria-label="Close tab"
-                              class="mr-1 rounded-md p-0.5 opacity-0 transition-opacity hover:bg-koma-hover hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60 pointer-coarse:p-1.5 pointer-coarse:opacity-60"
+                              class={[
+                                "mr-1 rounded-md p-0.5 opacity-0 transition-opacity hover:bg-koma-hover hover:opacity-100 group-hover:opacity-60 group-focus-within:opacity-60 pointer-coarse:p-1.5 pointer-coarse:opacity-60",
+                                // The name needs the room; its sub tab below has the same button.
+                                !!main() && "max-md:hidden",
+                              ]}
                               onClick={() => closeTab(tab().id)}
                             >
                               <Icon
