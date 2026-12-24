@@ -61,6 +61,90 @@ pub(super) fn stage(
     title: &str,
 ) -> Result<StagedTab, String> {
     let cwd = worker_root(original, space_id)?;
+    stage_local(original, space_id, title, cwd, false)
+}
+
+pub(super) struct ContinueDeps<'a> {
+    pub check_grant: &'a dyn Fn() -> Result<(), String>,
+    pub authorized: &'a dyn Fn(&Path) -> bool,
+    pub spawn: &'a dyn Fn(&str, TabId, u32) -> Result<u32, String>,
+    pub record_target: &'a dyn Fn(&Target) -> Result<(), String>,
+    pub rollback: &'a dyn Fn(u32, Option<&Target>),
+}
+
+/// Stage, start, bind and publish as one step: the page never sees a tab
+/// without its terminal, and a failure keeps the old model.
+pub(super) fn admit_continued(
+    session: &mut Session,
+    stream: &StateStream,
+    request: &ContinuedTerminal<'_>,
+    deps: ContinueDeps<'_>,
+) -> Result<(TabId, u32), String> {
+    let ContinuedTerminal { space_id, cwd, granted_root, identity } = *request;
+    let meta = session
+        .model
+        .spaces()
+        .iter()
+        .map(|space| &space.meta)
+        .find(|meta| meta.id == space_id)
+        .ok_or("Space no longer exists.")?;
+    if !meta.env.is_local() || session.model.is_remote_preserved(space_id) {
+        return Err("Continuing a session requires a local Space.".into());
+    }
+    (deps.check_grant)()?;
+    if cwd.canonicalize().ok().as_deref() != Some(cwd) {
+        return Err("The session folder has changed.".into());
+    }
+    if let Some(root) = granted_root {
+        if meta.root.as_deref() != Some(fs::to_canon(root).as_str())
+            || root.canonicalize().ok().as_deref() != Some(root)
+            || !cwd.starts_with(root)
+            || !(deps.authorized)(cwd)
+        {
+            return Err("Session access has changed.".into());
+        }
+    }
+    let title = match identity.agent.as_str() {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        _ => return Err("Unsupported agent.".into()),
+    };
+    let window = meta.terminal_window().to_owned();
+    let private = granted_root.is_none();
+    let mut staged = stage_local(&session.model, space_id, title, &fs::to_canon(cwd), private)?;
+    // A revision that cannot grow must fail before a process starts.
+    session.stamp.bumped().map_err(|e| e.to_string())?;
+    let pty = (deps.spawn)(&window, staged.tab, staged.leaf)?;
+    let bound = (deps.check_grant)().and_then(|()| {
+        let target = bind(&mut staged, space_id, pty)?;
+        (deps.record_target)(&target)?;
+        Ok(target)
+    });
+    let target = match bound {
+        Ok(target) => target,
+        Err(error) => {
+            (deps.rollback)(pty, None);
+            return Err(error);
+        }
+    };
+    let before = view_bytes(&session.model);
+    let tab = staged.tab;
+    let original = std::mem::replace(&mut session.model, staged.model);
+    if let Err(error) = session.commit_publish(stream, &[space_id.to_owned()], &before) {
+        session.model = original;
+        (deps.rollback)(pty, Some(&target));
+        return Err(error);
+    }
+    Ok((tab, pty))
+}
+
+fn stage_local(
+    original: &Workspace,
+    space_id: &str,
+    title: &str,
+    cwd: &str,
+    private: bool,
+) -> Result<StagedTab, String> {
     if title.trim().is_empty() || title.len() > 128 || title.chars().any(char::is_control) {
         return Err("invalid worker name".into());
     }
@@ -73,7 +157,7 @@ pub(super) fn stage(
                 tab: OpenTab::Terminal {
                     cwd: Some(cwd.to_owned()),
                     blocks: false,
-                    private: false,
+                    private,
                     shell: None,
                 },
             },
@@ -263,5 +347,141 @@ mod tests {
         staged.leaf = leaf;
         staged.tab = staged.tab.wrapping_add(9999);
         assert!(bind(&mut staged, &space, 7).is_err());
+    }
+
+    const ID: &str = "made-up-session-id";
+
+    fn continuing(root: Option<&str>) -> Session {
+        let mut model = Workspace::new();
+        let command = WorkspaceCommand::CreateSpace {
+            name: "A".into(),
+            root: root.map(str::to_owned),
+            env: WorkspaceEnv::default(),
+        };
+        model.apply(command, 1.).unwrap();
+        Session {
+            model,
+            path: "unused".into(),
+            pending_plans: Default::default(),
+            generation: 1,
+            saved: 0,
+            deadline: Instant::now(),
+            scheduled: false,
+            stamp: Stamp::new(BootId("test-boot".into())),
+            pty_base: None,
+        }
+    }
+
+    /// What a run did: its result, and the terminals it took back.
+    fn run(
+        session: &mut Session,
+        stream: &StateStream,
+        cwd: &Path,
+        granted_root: Option<&Path>,
+        grants: &[bool],
+        spawn: Result<u32, String>,
+        record: Result<(), String>,
+    ) -> (Result<(TabId, u32), String>, Vec<u32>) {
+        let identity = terax_state::workspace::AgentSessionRef {
+            agent: "claude".into(),
+            session_id: ID.into(),
+        };
+        let space = session.model.active_id().unwrap().to_owned();
+        let request =
+            ContinuedTerminal { space_id: &space, cwd, granted_root, identity: &identity };
+        let checks = std::cell::Cell::new(0);
+        let taken_back = std::cell::RefCell::new(Vec::new());
+        let result = admit_continued(
+            session,
+            stream,
+            &request,
+            ContinueDeps {
+                check_grant: &|| {
+                    let at = checks.replace(checks.get() + 1);
+                    if grants[at] { Ok(()) } else { Err("revoked".into()) }
+                },
+                authorized: &|_| true,
+                spawn: &|_, _, _| spawn.clone(),
+                record_target: &|_| record.clone(),
+                rollback: &|pty, _| taken_back.borrow_mut().push(pty),
+            },
+        );
+        (result, taken_back.into_inner())
+    }
+
+    #[test]
+    fn a_continued_session_is_published_with_its_terminal_and_without_its_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for granted in [Some(root.as_path()), None] {
+            let mut session = continuing(Some(&fs::to_canon(&root)));
+            let stream = StateStream::default();
+            let (result, taken_back) =
+                run(&mut session, &stream, &root, granted, &[true, true], Ok(42), Ok(()));
+            let (tab, pty) = result.unwrap();
+            assert_eq!((pty, taken_back), (42, vec![]));
+            let shown = session.model.spaces()[0].tabs.iter().find(|t| t.id == tab).unwrap();
+            assert_eq!(shown.title, "Claude Code");
+            let TabKind::Terminal(terminal) = &shown.kind else { panic!("terminal") };
+            assert_eq!(terminal.private, granted.is_none());
+            assert!(leaf_ref_in(&session.model, pty).is_none());
+
+            let space = session.model.active_id().unwrap();
+            let page = format!(
+                "{}{}",
+                stream.topic_value("workspace").unwrap(),
+                stream.topic_value(&format!("space:{space}")).unwrap()
+            );
+            assert!(page.contains("local-42"), "the page gets the tab with its terminal");
+            let saved = persistence::save_workspace(&session.model).unwrap();
+            let saved = String::from_utf8(saved).unwrap();
+            assert!(saved.contains("Claude Code"));
+            assert!(!page.contains(ID) && !saved.contains(ID));
+        }
+    }
+
+    #[test]
+    fn a_failed_continue_leaves_no_tab_and_no_terminal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let ok = || Ok(());
+        let no = |why: &str| why.to_owned();
+        let cases = [
+            ("spawn", vec![true, true], Err(no("spawn")), ok(), vec![]),
+            ("record", vec![true, true], Ok(42), Err(no("record")), vec![42]),
+            ("revoked", vec![false], Ok(42), ok(), vec![]),
+            ("revoked", vec![true, false], Ok(42), ok(), vec![42]),
+        ];
+        for (why, grants, spawn, record, expected) in cases {
+            let mut session = continuing(Some(&fs::to_canon(&root)));
+            let (before, stamp) = (view_bytes(&session.model), session.stamp.clone());
+            let stream = StateStream::default();
+            let (result, taken_back) =
+                run(&mut session, &stream, &root, Some(&root), &grants, spawn, record);
+            assert_eq!(result.unwrap_err(), why);
+            assert_eq!(taken_back, expected);
+            assert_eq!(view_bytes(&session.model), before);
+            assert_eq!(session.stamp, stamp);
+            assert!(stream.topic_value("workspace").is_none(), "nothing was published");
+        }
+    }
+
+    #[test]
+    fn a_continue_outside_the_granted_root_starts_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let (root, other) = (base.join("project"), base.join("project-other"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let mut session = continuing(Some(&fs::to_canon(&root)));
+        let stream = StateStream::default();
+        let mut refused = |cwd: &Path, granted: &Path| {
+            let spawn = Err("started".into());
+            let run = run(&mut session, &stream, cwd, Some(granted), &[true, true], spawn, Ok(()));
+            assert_eq!(run.0.unwrap_err(), "Session access has changed.");
+        };
+        refused(&other, &root);
+        // The Space was given another folder since the list was made.
+        refused(&other, &other);
     }
 }

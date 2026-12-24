@@ -15,6 +15,7 @@ import type { RulesPlace } from "./rules";
 import type { StopRequest } from "./StopRequests";
 import type { WorkerEnd } from "@/features/terminal/EndedTerminal";
 import TasksPage from "./TasksPage";
+import SessionsPage from "./SessionsPage";
 
 export type { StopRequest };
 
@@ -357,6 +358,10 @@ export default function WorkerPanel(props: WorkerPanelProps) {
 
 function Panel(props: WorkerPanelProps) {
   const session = createSession(props);
+  const [showSessions, setShowSessions] = createSignal(false);
+  createEffect(() => props.openRun, (run) => {
+    if (run) setShowSessions(false);
+  });
   const start = (provider: string, command: string) => {
     if (props.start) return props.start(provider, command);
     return session.startCoordinator(provider, command);
@@ -381,12 +386,43 @@ function Panel(props: WorkerPanelProps) {
           Close
         </Button>
       </header>
-      <CoordinatorPage session={session} start={start} adopt={adopt} />
+      <nav aria-label="Agents pages" class="flex gap-1">
+        <Button
+          size="sm"
+          variant={showSessions() ? "ghost" : "secondary"}
+          aria-pressed={showSessions() ? "false" : "true"}
+          onClick={() => setShowSessions(false)}
+        >
+          Agents &amp; tasks
+        </Button>
+        <Button
+          size="sm"
+          variant={showSessions() ? "secondary" : "ghost"}
+          aria-pressed={showSessions() ? "true" : "false"}
+          onClick={() => setShowSessions(true)}
+        >
+          Sessions
+        </Button>
+      </nav>
+      <div class={showSessions() ? "hidden" : "contents"}>
+        <CoordinatorPage session={session} start={start} adopt={adopt} />
+      </div>
       {/* Claimed workers wait only in this window, and the app may drop its bar. */}
       <Show when={session.group()?.claimed && !bars().includes(session.key)}>
         <ApprovalBar {...props} standIn />
       </Show>
-      <TasksPage session={session} />
+      <div class={showSessions() ? "hidden" : "contents"}>
+        <TasksPage session={session} />
+      </div>
+      <Show when={showSessions()}>
+        <SessionsPage
+          spaceId={props.spaceId}
+          focus={(tabId) => {
+            props.close();
+            props.focus(tabId);
+          }}
+        />
+      </Show>
       <Show when={session.error()}>
         <p role="alert" class="select-text break-words text-destructive">
           {errorText(session.error())}

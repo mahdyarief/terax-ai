@@ -835,3 +835,22 @@ fn an_enter_is_told_apart_from_a_paste_and_from_keys_that_submit_nothing() {
         assert_eq!(entered(&InputPayload::Native(Input::Submit { text: text() })), (5, true));
     }
 }
+
+#[test]
+fn a_continued_agent_never_streams_its_session_id() {
+    let hub = Hub::new();
+    let mut frontend = Frontend::open(&hub, "main");
+    let (host, reaped) = host(1, &hub);
+    // In one piece, over two reads, in a title, and cut off by the exit.
+    let script = "printf 'a made-up-id b made-'; sleep 0.05; printf 'up-id c'; \
+        printf '\\033]0;made-up-id\\007 made-up'; exit 3";
+    let session =
+        spawn_with_redaction(host, PtySize::default(), || Ok(sh(script)), b"made-up-id").unwrap();
+    frontend.run_until_exit(1, &session);
+    assert_eq!(frontend.exit, Some(3));
+    assert_eq!(
+        String::from_utf8_lossy(&frontend.received),
+        "a [redacted] b [redacted] c\x1b]0;[redacted]\x07 made-up"
+    );
+    reaped.recv_timeout(Duration::from_secs(5)).unwrap();
+}
