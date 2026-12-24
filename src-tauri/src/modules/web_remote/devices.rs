@@ -225,6 +225,14 @@ fn refuse_self(caller_id: &str, target_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Full access comes with Spaces: with none the device could open nothing. A
+/// choice of Spaces somebody made stays as it is.
+fn fill_spaces(device: &mut Device, spaces: &std::collections::BTreeSet<String>) {
+    if device.grant == Grant::ALL && device.space_ids.is_empty() {
+        device.space_ids = spaces.clone();
+    }
+}
+
 /// The target may never end a change with more orchestration permission in a
 /// Space than it had before plus what the caller has. An automatic
 /// full-access grant above that ceiling is stored as an explicit capped
@@ -537,6 +545,7 @@ impl DeviceStore {
         let mut candidate = devices.clone();
         candidate[index].grant = grant;
         candidate[index].grant_epoch = next_epoch;
+        fill_spaces(&mut candidate[index], &caller.space_ids);
         if !grant.app {
             for choice in candidate[index].orchestration.values_mut() {
                 *choice = OrchestrationGrant::default();
@@ -948,7 +957,7 @@ impl DeviceStore {
 
     #[cfg(test)]
     pub fn update(&self, id: &str, grant: Grant) -> bool {
-        match self.update_checked(id, grant) {
+        match self.update_checked(id, grant, &Default::default()) {
             Ok(changed) => changed,
             Err(error) => {
                 log::warn!("could not update remote device: {error}");
@@ -959,7 +968,13 @@ impl DeviceStore {
 
     /// Checked grant update: persists the candidate before publishing it and
     /// reports a write failure so callers never claim success.
-    pub fn update_checked(&self, id: &str, grant: Grant) -> Result<bool, String> {
+    /// A device raised to full access that has no Space gets `all_spaces`.
+    pub fn update_checked(
+        &self,
+        id: &str,
+        grant: Grant,
+        all_spaces: &std::collections::BTreeSet<String>,
+    ) -> Result<bool, String> {
         let mut devices = self
             .devices
             .lock()
@@ -975,6 +990,7 @@ impl DeviceStore {
         let next_epoch = candidate[index].grant_epoch.saturating_add(1).max(1);
         candidate[index].grant = grant;
         candidate[index].grant_epoch = next_epoch;
+        fill_spaces(&mut candidate[index], all_spaces);
         if !grant.app {
             for choice in candidate[index].orchestration.values_mut() {
                 *choice = OrchestrationGrant::default();
@@ -2466,13 +2482,13 @@ mod owner_tests {
             tabs: true,
             app: false,
         };
-        assert!(store.update_checked(&id, disabled).unwrap());
+        assert!(store.update_checked(&id, disabled, &Default::default()).unwrap());
         let entry = store.inventory().into_iter().next().unwrap();
         let epoch = entry.grant_epoch;
         assert!(entry.orchestration.is_empty());
         assert_eq!(store.orchestration_grant(&id, epoch, "sp-a"), None);
 
-        assert!(store.update_checked(&id, Grant::ALL).unwrap());
+        assert!(store.update_checked(&id, Grant::ALL, &Default::default()).unwrap());
         let entry = store.inventory().into_iter().next().unwrap();
         let epoch = entry.grant_epoch;
         assert!(entry.orchestration.is_empty());
@@ -2957,6 +2973,29 @@ mod owner_tests {
             )
             .unwrap_err();
         assert!(err.contains("space"), "{err}");
+    }
+
+    #[test]
+    fn full_access_brings_the_spaces_only_to_a_device_that_has_none() {
+        let set = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<std::collections::BTreeSet<_>>();
+        let store = DeviceStore::memory();
+        let (phone, _) = device_with_spaces(&store, "phone", Grant::default(), &[]);
+        let (tablet, _) = device_with_spaces(&store, "tablet", Grant::default(), &["s1"]);
+        let all = set(&["s1", "s2"]);
+        let part = Grant { input: true, tabs: true, app: false };
+        store.update_checked(&phone, part, &all).unwrap();
+        assert!(snapshot(&store, &phone).space_ids.is_empty(), "not before full access");
+        store.update_checked(&phone, Grant::ALL, &all).unwrap();
+        store.update_checked(&tablet, Grant::ALL, &all).unwrap();
+        assert_eq!(snapshot(&store, &phone).space_ids, all);
+        assert_eq!(snapshot(&store, &tablet).space_ids, set(&["s1"]));
+
+        // From a browser: the Spaces of the device that gives the access, no more.
+        let store = DeviceStore::memory();
+        let (caller, epoch) = full_caller(&store, &["s1"]);
+        let (phone, phone_epoch) = device_with_spaces(&store, "phone", Grant::default(), &[]);
+        store.browser_update_checked(&caller, epoch, &phone, phone_epoch, Grant::ALL).unwrap();
+        assert_eq!(snapshot(&store, &phone).space_ids, set(&["s1"]));
     }
 
     #[test]
