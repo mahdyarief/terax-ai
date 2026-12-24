@@ -98,6 +98,8 @@ const diff: GitFileDiff_Serialize = {
 };
 
 beforeEach(() => {
+  vi.spyOn(commands, "gitLog").mockResolvedValue([]);
+  vi.spyOn(commands, "gitWorktreeList").mockResolvedValue([]);
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   vi.stubGlobal(
     "ResizeObserver",
@@ -336,9 +338,7 @@ it("reports remote progress and failures and checks out a selected branch", asyn
 
   fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
   await settle();
-  fireEvent.click(
-    await screen.findByRole("menuitemradio", { name: "feature" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "feature" }));
   await settle();
   expect(checkout).toHaveBeenCalledWith("/repo", "feature", null);
   expect(ui.getByText("Checked out feature")).toBeTruthy();
