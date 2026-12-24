@@ -858,6 +858,8 @@ function RepositoryPanel(props: {
               summary()?.ahead,
               summary()?.behind,
               summary()?.upstream,
+              summary()?.changedCount,
+              summary()?.stagedCount,
             ].join()}
             ahead={summary()?.ahead ?? 0}
             upstream={summary()?.upstream}

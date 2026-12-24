@@ -188,6 +188,20 @@ it("uses topic changes to update rows and opens the matching staged or unstaged 
   expect(ui.getByRole("alert").textContent).toBe("index locked");
 });
 
+it("reads the commits again after a commit elsewhere on an unpublished branch", async () => {
+  const log = vi.spyOn(commands, "gitLog").mockResolvedValue([]);
+  const ui = panel({ upstream: null });
+  await settle();
+  log.mockClear();
+
+  ui.setModel((draft) => {
+    draft.summary.value.changedCount = 0;
+  });
+  flush();
+
+  expect(log).toHaveBeenCalledTimes(1);
+});
+
 it("keeps commit entry manual without AI generation controls", async () => {
   const ui = panel();
   expect(
