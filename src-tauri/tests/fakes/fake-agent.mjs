@@ -1012,7 +1012,8 @@ async function runMcp() {
 async function approvalCoordinator(call) {
   for (let n = 1; n < 20; n++) {
     await gate(`ask-${n}`, 240_000);
-    event("asked", { role, n, answer: await call.spawn({ name: `w${n}`, provider: "opencode", brief: `Stand by ${n}.`, requestId: `ap-${n}` }) });
+    const ask = n === 1 && call.first ? call.first : call.spawn;
+    event("asked", { role, n, answer: await ask({ name: `w${n}`, provider: "opencode", brief: `Stand by ${n}.`, requestId: `ap-${n}` }) });
     event("waited", { role, n, answer: await call.wait(1) });
   }
 }
@@ -1021,6 +1022,14 @@ async function runCliAgent() {
   if (scenario().startsWith("approval") && role === "coordinator") {
     const program = programFrom(brief);
     await approvalCoordinator({
+      // The first worker by nothing but the refusal of a next task for it.
+      first: (a) => {
+        const refused = shellRun(`${program} agent assign --tab ${a.provider} --brief ${shq(a.brief)} --request-id ${a.requestId}`);
+        const message = parseCli(refused.out, refused.err)?.error?.message ?? "";
+        const command = /`(.+?)`/.exec(message)?.[1] ?? "";
+        event("refused", { role, code: refused.code, message, command });
+        return runCli(command.replace('"<text>"', shq(a.brief)), "the command of the refusal").result;
+      },
       spawn: (a) => runCli(`${program} agent spawn --tab ${a.name} --provider ${a.provider} --brief ${shq(a.brief)} --request-id ${a.requestId}`, a.name).result,
       wait: (seconds) => runCli(`${program} agent wait --seconds ${seconds}`, "agent wait").result,
     });

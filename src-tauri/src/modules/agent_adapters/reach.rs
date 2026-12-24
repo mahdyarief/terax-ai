@@ -156,16 +156,17 @@ pub fn fixed_start(reach: Reach<'_>) -> String {
         Reach::Cli(cli) => {
             let named = cli.map_or(String::new(), |_| format!(" Below, `terax` means {program}."));
             format!(
-                "You coordinate CLI workers in this Terax Space.{named} Options in [ ] may be left \
-                 out, the others not; <id> is a new id you choose.\n{START_RULES}\n\
+                "You coordinate CLI workers in this Terax Space.{named} Options in [ ] are \
+                 optional; <id> is a new id you choose.\n{START_RULES}\n\
                  1. Plan first: `terax task create --title \"<title>\" --request-id <id>`, one per \
                  part; a small job is one task. Its number is <n> below.\n\
-                 2. Give new work first to a free worker of the wanted agent: `terax agent assign \
-                 --tab <name> --brief \"<text>\" --request-id <id> [--task <n>]`.\n\
-                 3. Propose a new worker only if none is free, parts must run at the same time, it \
-                 needs a clean start, or the person asks for one: `terax agent spawn --tab <name> \
+                 2. No worker yet: propose one: `terax agent spawn --tab <name> \
                  --provider <agent> --brief \"<text>\" --request-id <id> [--title \"<title>\"] \
                  [--task <n>]`, one call each; a person approves.\n\
+                 3. Later work goes first to a free worker of the wanted agent: `terax agent \
+                 assign --tab <name> --brief \"<text>\" --request-id <id> [--task <n>]`. Propose \
+                 another only if none is free, parts must run at the same time, it needs a clean \
+                 start, or the person asks for one.\n\
                  4. Run `terax agent wait` with the last cursor; do not end your turn before every \
                  worker has reported.\n\
                  5. Read results with `terax agent list`, tasks with `terax task list`, other tabs \
@@ -433,12 +434,14 @@ mod tests {
         assert!(!cli_text.contains("task_list"), "{cli_text}");
         for (text, assign, spawn) in [
             (&tools_text, "with agent_assign", "agent_spawn only if none is free"),
-            (&cli_text, "agent assign --tab", "a new worker only if none is free"),
+            (&cli_text, "agent assign --tab", "another only if none is free"),
         ] {
             let first = text.find("first to a free worker of the wanted agent").unwrap();
             assert!(text[first..].contains(assign) && text[first..].contains(spawn), "{text}");
             assert!(text.chars().count() <= 1240, "{}: {text}", text.chars().count());
         }
+        // The first step after the plan must work while there is no worker yet.
+        assert!(cli_text.find("agent spawn --tab") < cli_text.find("agent assign --tab"), "{cli_text}");
     }
 
     #[test]

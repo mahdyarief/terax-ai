@@ -1098,6 +1098,53 @@ fn worker_free(run: &Live, cli: Option<&str>) -> Value {
     })
 }
 
+/// The refusal of a next task for a name that no worker has. It holds the whole
+/// next command: a model that read only "not found" never proposed a worker.
+fn no_worker(
+    args: &Value,
+    c: &Coordinator,
+    team: &Team,
+    settings: &Settings,
+    cli: Option<&str>,
+) -> String {
+    let word = |text: &str| {
+        let plain = |ch: char| ch.is_ascii_alphanumeric() || "/._-".contains(ch);
+        if !text.is_empty() && text.chars().all(plain) {
+            text.to_owned()
+        } else {
+            crate::modules::agent_adapters::reach::program(Some(text))
+        }
+    };
+    let name = args["name"].as_str().unwrap_or_default();
+    if c.waiting(clock(), "").any(|m| m.tab_name == name) {
+        return format!(
+            "not_found:{name} is proposed but not started. Do not propose it again: a person must \
+             approve it. Call agent_wait."
+        );
+    }
+    let known = settings
+        .agent_id(name)
+        .filter(|id| settings.agent_launch(id, WORKER_SCOPE).is_some())
+        .map(|id| settings.agent_name(&id));
+    let agents = match known {
+        Some(_) => String::new(),
+        None => format!(" Agents turned on: {}.", coordinator::agents_line(settings)),
+    };
+    let task = args["task"].as_u64().map_or(String::new(), |n| format!(" --task {n}"));
+    let approves = match team.approval_mode() {
+        Approval::Ask => " A person approves it.",
+        Approval::Always => "",
+    };
+    format!(
+        "not_found:You have no worker named {name}. Start it now with agent_spawn, or run `{} agent \
+         spawn --tab {} --provider {} --brief \"<text>\" --request-id {}{task}`.{approves}{agents}",
+        word(cli.unwrap_or("terax")),
+        word(name),
+        known.as_deref().unwrap_or("<agent>"),
+        word(args["requestId"].as_str().unwrap_or("<id>")),
+    )
+}
+
 fn public_run(id: &str, run: &Live, settings: &Settings) -> Value {
     let mut value = json!({"runId":id,"name":run.name,"title":run.title,
         "provider":settings.agent_name(&run.provider),"revision":run.task_revision,"report":run.report,
@@ -1594,7 +1641,7 @@ fn dispatch_scoped(
             if found.is_empty() {
                 found.extend(exited.iter().filter(|p| named(p)).cloned());
             }
-            let past = found.pop().ok_or("not_found")?;
+            let past = found.pop().ok_or_else(|| no_worker(args, c, &team, &settings, cli))?;
             if !found.is_empty() {
                 return Err("ambiguous_name".into());
             }
@@ -3177,6 +3224,28 @@ pub(super) mod tests {
         for part in ["agent_assign", "(`terax` means \"/opt/terax cli\") `terax agent assign --tab \"alpha\"", "newWorker", "--new-worker"] {
             assert!(advice.contains(part), "{part}: {advice}");
         }
+    }
+
+    #[test]
+    fn a_next_task_for_no_worker_is_answered_with_the_command_that_starts_one() {
+        let (mut c, mut team, settings) = (bound(&model_on()), role_less_team(), Settings::default());
+        let ask = |name: &str| json!({"name":name,"brief":"b","requestId":"r-1","task":3});
+        assert_eq!(
+            no_worker(&ask("opencode"), &c, &team, &settings, Some("/opt/terax-cli")),
+            "not_found:You have no worker named opencode. Start it now with agent_spawn, or run \
+             `/opt/terax-cli agent spawn --tab opencode --provider opencode --brief \"<text>\" \
+             --request-id r-1 --task 3`. A person approves it."
+        );
+        let other = no_worker(&ask("my helper"), &c, &team, &settings, Some("/opt/terax cli"));
+        for part in ["`\"/opt/terax cli\" agent spawn --tab \"my helper\" --provider <agent> ", "Agents turned on: claude, codex, "] {
+            assert!(other.contains(part), "{part}: {other}");
+        }
+        team.approval = Some(Approval::Always);
+        assert!(!no_worker(&ask("pi"), &c, &team, &settings, None).contains("approves"));
+        let waiting = json!({"name":"pi","provider":"pi","brief":"b","requestId":"q"});
+        c.propose(&waiting, &role_less_team(), &settings).unwrap();
+        let text = no_worker(&ask("pi"), &c, &team, &settings, None);
+        assert!(text.contains("Do not propose it again") && !text.contains("agent spawn"), "{text}");
     }
 
     #[test]

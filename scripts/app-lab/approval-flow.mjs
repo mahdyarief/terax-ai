@@ -10,7 +10,7 @@ export async function approvalFlow(run, check, cli) {
     for (const [name, page] of on) {
       const text = await run.wait(`${when}: ${name} asks for ${worker}`, 10_000, async () => {
         const seen = (await bar(page).innerText({ timeout: 1000 })).replace(/\s+/g, " ");
-        return seen.includes(`${worker} (OpenCode)`) ? seen : null;
+        return seen.includes(`${worker} (OpenCode)`) && (space === undefined || seen.includes("In Space Default") === space) ? seen : null;
       });
       check(`${when}: ${name} asks for ${worker}`, /Decline Approve 1/.test(text), text);
       if (space !== undefined) check(`${when}: ${name} ${space ? "names the Space" : "does not name its own Space"}`, text.includes("In Space Default") === space, text);
@@ -33,7 +33,7 @@ export async function approvalFlow(run, check, cli) {
     check(`proposal ${n} waits for the person`, asked.answer.status === "pending_review" && /tell them once to press Approve/.test(asked.answer.next), asked.answer.next);
     const waited = await run.waitEvent(`wait ${n}`, mine("waited"));
     check(`waiting says that a person must approve proposal ${n}, and where`, /^A person must approve a worker: tell them once to press Approve in the bar at the bottom/.test(waited.answer.next), waited.answer.next);
-    return `w${n}`;
+    return cli && n === 1 ? "opencode" : `w${n}`;
   };
   /** The Space that a page of its own opens, which is not the coordinator's. */
   const spaceOf = async (tag, name, page, id) => {
@@ -46,6 +46,10 @@ export async function approvalFlow(run, check, cli) {
   await panel.getByRole("button", { name: "Start", exact: true }).click();
 
   const one = await propose();
+  if (cli) {
+    const refused = await run.waitEvent("the refusal", (e) => e.event === "refused");
+    check("a next task without a worker is answered with the command that proposes one", refused.code !== 0 && /agent spawn --tab opencode --provider opencode .*--request-id ap-1$/.test(refused.command) && /A person approves it/.test(refused.message), refused.message);
+  }
   await asks("beside the open panel", one, { space: false });
   await run.shot("approval-1-same-space");
   await panel.getByRole("button", { name: "Close", exact: true }).click();
