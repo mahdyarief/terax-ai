@@ -244,6 +244,20 @@ it("moves a tab within its card or drops it on another one", () => {
   expect(commands.workspaceCommand).not.toHaveBeenCalled();
 });
 
+it("closes the only tab of a card on middle press and keeps its release from pasting", () => {
+  const onClose = vi.fn();
+  const cards = { many: true, total: 2, canSplit: true, use: vi.fn() };
+  const ui = render(() => (
+    <TabBar tabs={[terminal(1, "One")]} activeId={1} spaces={[]} spaceId="a" cards={cards as never} onClose={onClose} />
+  ));
+  expect(fireEvent.mouseDown(ui.getByRole("tab"), { button: 1 })).toBe(false);
+  expect(onClose).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: 1 });
+  expect(cards.use).not.toHaveBeenCalled();
+  // The card is gone by now: the release lands on whatever took its place.
+  expect(fireEvent.mouseUp(document.body, { button: 1 })).toBe(false);
+  expect(fireEvent.mouseUp(document.body, { button: 1 })).toBe(true);
+});
+
 it("uses the card before a new tab opens in it", async () => {
   const steps: string[] = [];
   const cards = { many: true, total: 2, canSplit: true, use: async () => void steps.push("use") } as never;

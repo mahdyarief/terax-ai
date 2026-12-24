@@ -54,6 +54,7 @@ const ipc = vi.hoisted(() => ({
   paletteRecordUse: vi.fn(async () => null),
   scmOpen: vi.fn(async () => ({ summaryTopic: "git:1", repoRoot: "/work" })),
   ptyShellName: vi.fn(async () => "sh"),
+  wslHome: vi.fn(),
   ptyListShells: vi.fn(async () => []),
   explorerOpen: vi.fn(async () => "root-id"),
   explorerSetExpanded: vi.fn(async () => null),
@@ -235,6 +236,36 @@ it("keeps the content of a tab mounted while the cards change", async () => {
   flush();
   await waitFor(() => expect(divider()).not.toBeNull());
   expect(view.getAllByTestId("body")).toEqual(before);
+});
+
+it("opens a terminal beside a card in the home of its own environment only", async () => {
+  let arrive!: (path: string) => void;
+  ipc.wslHome.mockReturnValue(new Promise((resolve) => { arrive = resolve; }));
+  const [env, setEnv] = createSignal<any>({ kind: "local" });
+  const topics = vi.mocked(useTopic as any).getMockImplementation() as any;
+  vi.mocked(useTopic as any).mockImplementation((name: string) =>
+    name === "workspace"
+      ? { get value() { return { activeId: "a", spaces: [{ id: "a", name: "Project", root: null, env: env() }] }; } }
+      : topics(name),
+  );
+  render(() => <App registry={{ editor: () => null }} />);
+  const opened = async (count: number) => {
+    fireEvent.contextMenu(await screen.findByRole("tab", { name: "File 1" }));
+    fireEvent.click(await screen.findByText("Split down"));
+    const opens = () => sent().filter((c: any) => c.kind === "openTab");
+    await waitFor(() => expect(opens()).toHaveLength(count));
+    cardsSignal[1](undefined);
+    flush();
+    return opens().at(-1).tab.cwd;
+  };
+  await waitFor(() => expect(screen.getByTestId("mock-open-to-side").dataset.root).toBe("/home"));
+  expect(await opened(1)).toBe("/home");
+  setEnv({ kind: "wsl", distro: "Debian" });
+  flush();
+  expect(await opened(2)).toBeNull();
+  arrive("/home/debian");
+  await waitFor(() => expect(screen.getByTestId("mock-open-to-side").dataset.root).toBe("/home/debian"));
+  expect(await opened(3)).toBe("/home/debian");
 });
 
 it("has one row of tabs in the top bar until the cards are two", async () => {

@@ -731,9 +731,16 @@ export function TabBar(props: {
                             }
                             onMouseDown={(event) => {
                               if (event.button <= 1) event.preventDefault();
+                              if (event.button !== 1) return;
+                              // On Linux the release pastes the selection into
+                              // the focused terminal, wherever the pointer is.
+                              window.addEventListener(
+                                "mouseup",
+                                (release) => release.preventDefault(),
+                                { capture: true, once: true },
+                              );
                               // Some webviews never send auxclick for a middle press.
-                              if (event.button === 1 && canClose())
-                                closeTab(tab().id);
+                              if (canClose()) closeTab(tab().id);
                             }}
                             onClick={(event) => {
                               if (event.detail === 0) activate(tab().id);

@@ -156,3 +156,22 @@ fn a_page_sees_only_its_tabs_and_its_own_choice_in_front() {
     assert_eq!(children[0], WorkspaceLayout::Card(Card { tabs: vec![t[0], t[3]], active_tab_id: t[3] }));
     assert!(space.card_layout(&[t[0], t[3]], None).is_none());
 }
+
+#[test]
+fn a_file_open_in_another_card_is_shown_there_under_either_spelling() {
+    let (mut ws, ids) = workspace(2);
+    let open = |ws: &mut Workspace, path: &str| {
+        let tab = OpenTab::Editor { path: path.into(), pin: true };
+        ws.apply(WorkspaceCommand::OpenTab { space_id: "a".into(), tab, activate: true }, 0.0).unwrap().unwrap()
+    };
+    let file = open(&mut ws, r"D:\project\Other.ts");
+    split(&mut ws, file, ids[0], PaneDirection::Right).unwrap();
+    ws.apply(WorkspaceCommand::FocusTab { tab_id: ids[1] }, 0.0).unwrap();
+    let before = shape(&ws);
+    assert_eq!(open(&mut ws, "d:/project/Other.ts"), file);
+    assert_eq!(ws.spaces[0].active_tab_id, Some(file));
+    assert_eq!(shape(&ws), before);
+    // Another file joins the card in use, which is now the one of the first.
+    let other = open(&mut ws, "d:/project/other.ts");
+    assert_eq!(shape(&ws).last().unwrap(), &(other, vec![file, other]));
+}
