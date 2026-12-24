@@ -68,6 +68,13 @@ export async function walkFlow(run, check, { phone = false } = {}) {
     if (await panel.isVisible().catch(() => false)) await press(panel.getByRole("button", { name: "Close", exact: true }));
   };
 
+  if (phone) {
+    // One device: the Space is this page's own, so a reload finds it again.
+    const taken = await run.invokeWithStamp(page, "narrow", "workspace_set_space_view", { spaceId: "default" });
+    check("the phone takes the Space", !taken.error, taken.error);
+    const shown = await run.selectSpace(page, "narrow", "default");
+    check("and shows it", !shown.error, shown.error);
+  }
   // 1. The Space with old tabs: each is a main tab of its own.
   await until("the old tabs", (now) => same(names(now.main), OLD));
   await settled();
