@@ -795,6 +795,8 @@ pub fn run() {
         .manage(fs::assets::AssetGrants::default())
         .manage(fs::preview::HtmlPreviews::default())
         .manage(git::watch::GitWatchState::default())
+        .manage(modules::remote::watch::RemoteWatches::default())
+        .manage(modules::remote::git_watch::RemoteGitWatches::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
         .manage(fs::supersede::Supersede::default())

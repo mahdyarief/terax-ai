@@ -929,13 +929,23 @@ impl GitWatchState {
         let repo = open_worktree(registry, repo_root, workspace)?;
         let key = repo.git_path.clone();
         if let WorkspaceEnv::Ssh { host } = workspace {
-            return Ok(remote_subscribe_in(
-                &app.state::<RemoteGitWatches>(),
-                app.state::<crate::modules::remote::watch::RemoteWatches>()
-                    .inner(),
-                host,
-                &repo,
-            ));
+            let (Some(git), Some(watches)) = (
+                app.try_state::<RemoteGitWatches>(),
+                app.try_state::<crate::modules::remote::watch::RemoteWatches>(),
+            ) else {
+                return Ok(GitWatchInfo {
+                    watching: false,
+                    repo: key,
+                    watched_dirs: 0,
+                    truncated: false,
+                    reason: Some("remote-watch-unavailable".into()),
+                });
+            };
+            let mut info = remote_subscribe_in(&git, &watches, host, &repo);
+            // shortcut: no push from a server reaches the app yet, so views also
+            // refresh on focus; drop this when `remote::watch::resume` is wired.
+            info.truncated = true;
+            return Ok(info);
         }
         if workspace.is_wsl() {
             return Ok(GitWatchInfo {

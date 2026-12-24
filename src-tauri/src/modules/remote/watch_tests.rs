@@ -90,3 +90,14 @@ fn a_watched_server_folder_reports_changes_and_is_watched_again_after_a_reconnec
     std::fs::write(format!("{src}/c.rs"), "").unwrap();
     assert!(rx.recv_timeout(Duration::from_millis(1500)).is_err());
 }
+
+/// The commands look these up in the app; a missing one leaves SSH Spaces
+/// without a watch.
+#[test]
+fn the_app_registers_both_remote_watch_states() {
+    let lib = include_str!("../../lib.rs");
+    for state in ["watch::RemoteWatches", "git_watch::RemoteGitWatches"] {
+        let line = format!("\n        .manage(modules::remote::{state}::default())\n");
+        assert_eq!(lib.matches(&line).count(), 1, "{state}");
+    }
+}
