@@ -45,6 +45,7 @@ import { installControlBridge } from "@/features/control";
 import { editorRegistry } from "@/features/editor";
 import type { FileExplorerHandle } from "@/features/explorer";
 import { explorerViewRoot } from "@/features/explorer/lib/cwdFollow";
+import { folderSpaceName } from "@/features/spaces/lib/folderSpaceName";
 import { keepExplorerSpaces } from "@/features/explorer/lib/places";
 import { Header } from "@/features/header";
 import {
@@ -1185,7 +1186,7 @@ export function App(props: {
           if (!picked) return;
           act({
             kind: "createSpace",
-            name: pathBasename(picked, IS_WINDOWS) || "Space",
+            name: folderSpaceName(picked, workspace()?.spaces ?? []),
             root: picked,
             env: { kind: "local" },
           });
@@ -1199,7 +1200,7 @@ export function App(props: {
         if (!picked) return;
         act({
           kind: "createSpace",
-          name: pathBasename(picked, IS_WINDOWS) || "Space",
+          name: folderSpaceName(picked, workspace()?.spaces ?? []),
           root: picked,
           env: { kind: "local" },
         });
