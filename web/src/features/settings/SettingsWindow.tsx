@@ -151,8 +151,9 @@ export function SettingsWindow(
         previous.focus();
     };
   });
-  function navigate(event: KeyboardEvent) {
-    const index = tabs.indexOf(active());
+  // From the focused tab: `active` keeps its old value while a section loads.
+  function navigate(event: KeyboardEvent, from: SettingsTab) {
+    const index = tabs.indexOf(from);
     let next: number;
     switch (event.key) {
       case "Home":
@@ -215,7 +216,7 @@ export function SettingsWindow(
                     aria-controls="settings-panel"
                     aria-selected={active() === tab ? "true" : "false"}
                     tabindex={active() === tab ? 0 : -1}
-                    onKeyDown={navigate}
+                    onKeyDown={(event) => navigate(event, tab)}
                     onClick={() => setActive(tab)}
                     class="hit-area relative inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset aria-selected:bg-muted aria-selected:text-foreground"
                   >

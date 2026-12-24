@@ -1,7 +1,7 @@
 import { SettingsWindow } from "@/features/settings/SettingsWindow";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { narrowPage } from "./narrow";
 
 const bridge = vi.hoisted(() => ({
@@ -26,10 +26,23 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 vi.mock("@/app/WindowControls", () => ({ WindowControls: () => null }));
 vi.mock("../AboutSection", () => ({ AboutSection: () => <h1>About</h1> }));
+const themes = vi.hoisted(() => {
+  let load = () => {};
+  const loaded = new Promise<void>((resolve) => {
+    load = resolve;
+  });
+  return { load, loaded };
+});
+vi.mock("../ThemesSection", async () => {
+  await themes.loaded;
+  return { ThemesSection: () => <h1>Themes</h1> };
+});
+vi.mock("../EditorSection", () => ({ EditorSection: () => <h1>Editor</h1> }));
 vi.mock("../GeneralSection", () => ({
   GeneralSection: () => <h1>General</h1>,
 }));
 
+afterAll(themes.load);
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -83,6 +96,41 @@ it("takes the focus from the page as an overlay and gives it back", () => {
   expect(document.activeElement).toBe(terminal);
   terminal.remove();
 });
+
+it.each([
+  ["on the desktop", undefined],
+  ["in /app", () => {}],
+])(
+  "counts keys from the focused tab while a section loads, %s",
+  async (_place, onClose) => {
+    const view = render(() => (
+      <SettingsWindow initialTab="general" onClose={onClose} />
+    ));
+    expect(await view.findByRole("heading", { name: "General" })).toBeTruthy();
+    const tab = (name: string) => view.getByRole("tab", { name });
+    // Each key is an event of its own, as from a keyboard.
+    const press = async (key: string) => {
+      fireEvent.keyDown(document.activeElement as Element, { key });
+      await new Promise((resolve) => setTimeout(resolve));
+    };
+    tab("General").focus();
+    // Editor, then Themes, whose code has not arrived.
+    await press("ArrowRight");
+    await press("ArrowRight");
+    expect(document.activeElement).toBe(tab("Themes"));
+    await press("ArrowLeft");
+    expect(document.activeElement).toBe(tab("Editor"));
+    await press("End");
+    await press("ArrowRight");
+    expect(document.activeElement).toBe(tab("General"));
+    await press("End");
+    await press("Home");
+    await press("ArrowRight");
+    expect(document.activeElement).toBe(tab("Editor"));
+    expect(await view.findByRole("heading", { name: "Editor" })).toBeTruthy();
+    expect(tab("Editor").getAttribute("aria-selected")).toBe("true");
+  },
+);
 
 it("shows the section as one menu button at phone width", async () => {
   narrowPage();
