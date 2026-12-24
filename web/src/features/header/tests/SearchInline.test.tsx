@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { SearchInline } from "../SearchInline";
 
@@ -12,8 +13,10 @@ it("leaves Enter and Escape to the input method during composition", () => {
     findNext: vi.fn(),
     focus: vi.fn(),
   };
-  const view = render(() => <SearchInline compact={false} target={target} />);
-  const input = view.getByLabelText("Search");
+  const view = render(() => <SearchInline target={target} />);
+  fireEvent.click(view.getByRole("button", { name: "Search" }));
+  flush();
+  const input = view.getByRole("textbox", { name: "Search" });
   fireEvent.input(input, { target: { value: "query" } });
   for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
     for (const key of ["Enter", "Escape"]) {
