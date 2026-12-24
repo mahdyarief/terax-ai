@@ -320,6 +320,9 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         modules::workspace_state::workspace_flush,
         modules::agent_state::agent_focus,
         modules::agent_state::agent_acknowledge,
+        modules::agent_sessions::commands::agent_sessions_list,
+        modules::agent_sessions::commands::agent_sessions_search,
+        modules::agent_sessions::commands::agent_session_continue,
         modules::explorer::explorer_open,
         modules::explorer::explorer_set_expanded,
         modules::explorer::explorer_refresh,
@@ -481,6 +484,12 @@ fn command_bindings() -> tauri_specta::Builder<tauri::Wry> {
         git::commands_review::git_upstream_info,
         git::commands_review::git_watch,
         git::commands_review::git_unwatch,
+        modules::github::commands::github_repository,
+        modules::github::commands::github_item,
+        modules::github::commands::github_files,
+        modules::github::commands::github_mine,
+        modules::github::commands::github_search,
+        modules::github::commands::github_merge,
         shell::shell_run_command,
         shell::shell_session_open,
         shell::shell_session_run,
@@ -786,6 +795,8 @@ pub fn run() {
         .manage(fs::assets::AssetGrants::default())
         .manage(fs::preview::HtmlPreviews::default())
         .manage(git::watch::GitWatchState::default())
+        .manage(modules::remote::watch::RemoteWatches::default())
+        .manage(modules::remote::git_watch::RemoteGitWatches::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
         .manage(fs::supersede::Supersede::default())

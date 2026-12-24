@@ -30,8 +30,7 @@ const remoteLinks = {
 export function CommitDetail(props: {
   commit: GitLogEntry;
   trigger: HTMLButtonElement;
-  x: number;
-  y: number;
+  point?: { x: number; y: number };
   files: CommitFilesState | undefined;
   remote: RemoteWebInfo | null;
   onClose: () => void;
@@ -72,7 +71,8 @@ export function CommitDetail(props: {
       label="Commit details"
       anchor={props.trigger}
       padding={16}
-      point={{ x: props.x, y: props.y }}
+      point={props.point}
+      placement={props.point ? "bottom-start" : "top-start"}
       onClose={props.onClose}
       class="max-h-[min(60vh,var(--kb-popper-content-available-height))] w-[420px] max-w-[calc(100vw-2rem)] gap-0 overflow-hidden rounded-lg p-0 shadow-xl"
     >

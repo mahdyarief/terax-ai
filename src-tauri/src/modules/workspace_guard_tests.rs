@@ -119,7 +119,7 @@ fn count(lines: &[&str]) -> usize {
 fn host_calls() -> Vec<(String, usize)> {
     let root = modules_dir();
     let mut files = Vec::new();
-    for dir in ["fs", "git", "remote"] {
+    for dir in ["fs", "git", "github", "remote"] {
         sources(&root.join(dir), &mut files);
     }
     let mut found: Vec<(String, usize)> = files
@@ -197,4 +197,27 @@ mod tests {
             && test_only(Path::new("fs/tests/file.rs"))
     );
     assert!(!test_only(Path::new("utils.rs")));
+}
+
+#[test]
+fn github_repository_context_requires_a_local_workspace() {
+    use super::github::{commands::only_local, types::GithubProblem};
+    use super::workspace::WorkspaceEnv;
+
+    assert_eq!(only_local(None), Ok(()));
+    assert_eq!(only_local(Some(WorkspaceEnv::Local)), Ok(()));
+    assert_eq!(
+        only_local(Some(WorkspaceEnv::Wsl {
+            distro: "test".into(),
+        })),
+        Err(GithubProblem::Wsl)
+    );
+    assert_eq!(
+        only_local(Some(WorkspaceEnv::Ssh {
+            host: "test".try_into().unwrap(),
+        })),
+        Err(GithubProblem::failed(
+            "GitHub is only supported in local workspaces"
+        ))
+    );
 }

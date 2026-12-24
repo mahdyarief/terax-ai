@@ -427,8 +427,7 @@ export function GitHistoryPane(props: {
           <CommitDetail
             commit={selected.commit}
             trigger={selected.trigger}
-            x={selected.x}
-            y={selected.y}
+            point={{ x: selected.x, y: selected.y }}
             files={fileStates().get(selected.commit.sha)}
             remote={remote()}
             onClose={() => setSelection(undefined)}

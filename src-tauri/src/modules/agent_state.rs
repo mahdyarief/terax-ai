@@ -690,6 +690,20 @@ pub enum AgentAcknowledgement {
     },
     ReadHistory,
     ClearHistory,
+    Dismiss {
+        id: String,
+    },
+    Mute {
+        #[serde(rename = "tabId")]
+        tab_id: u32,
+        #[serde(rename = "leafId")]
+        leaf_id: u32,
+        muted: bool,
+    },
+    Skip,
+    Undo {
+        token: String,
+    },
 }
 
 #[tauri::command]
@@ -714,8 +728,13 @@ pub async fn agent_acknowledge(
                 summary_changed: model.notifications.clear(),
                 ..Default::default()
             },
+            AgentAcknowledgement::Dismiss { .. }
+            | AgentAcknowledgement::Mute { .. }
+            | AgentAcknowledgement::Skip
+            | AgentAcknowledgement::Undo { .. } => {
+                return (Update::default(), Err("not ready".into()));
+            }
         };
-        (update, ())
-    });
-    Ok(())
+        (update, Ok(()))
+    })
 }

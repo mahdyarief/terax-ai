@@ -40,6 +40,9 @@ export const commands = {
 	workspaceFlush: (options?: InvokeOptions) => __TAURI_INVOKE<null>("workspace_flush", undefined, options),
 	agentFocus: (focus: AgentFocus_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_focus", { focus }, options),
 	agentAcknowledge: (acknowledgement: AgentAcknowledgement, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_acknowledge", { acknowledgement }, options),
+	agentSessionsList: (spaceId: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentSessionsPage_Serialize>("agent_sessions_list", { spaceId }, options),
+	agentSessionsSearch: (spaceId: string, words: string, options?: InvokeOptions) => __TAURI_INVOKE<AgentSessionRow_Serialize[]>("agent_sessions_search", { spaceId, words }, options),
+	agentSessionContinue: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("agent_session_continue", { key }, options),
 	/**  Returns this page's stable Explorer ID for a space and workspace root. */
 	explorerOpen: (spaceId: string, root: string, workspace: WorkspaceEnv | null, preferences: Preferences, token: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("explorer_open", { spaceId, root, workspace, preferences, token }, options),
 	explorerSetExpanded: (rootId: string, path: string, expanded: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("explorer_set_expanded", { rootId, path, expanded }, options),
@@ -297,6 +300,12 @@ export const commands = {
 	 *  the worktree may already be gone, and its watch must still be released.
 	 */
 	gitUnwatch: (repo: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("git_unwatch", { repo }, options),
+	githubRepository: (folder: string, workspace: WorkspaceEnv | null, options?: InvokeOptions) => __TAURI_INVOKE<GithubRepo>("github_repository", { folder, workspace }, options),
+	githubItem: (repo: GithubRepo, number: number, options?: InvokeOptions) => __TAURI_INVOKE<GithubItem_Serialize>("github_item", { repo, number }, options),
+	githubFiles: (repo: GithubRepo, number: number, base: string, head: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubFiles_Serialize>("github_files", { repo, number, base, head }, options),
+	githubMine: (repo: GithubRepo, options?: InvokeOptions) => __TAURI_INVOKE<GithubFound_Serialize[]>("github_mine", { repo }, options),
+	githubSearch: (repo: GithubRepo, words: string, options?: InvokeOptions) => __TAURI_INVOKE<GithubFound_Serialize[]>("github_search", { repo, words }, options),
+	githubMerge: (repo: GithubRepo, number: number, method: MergeMethod, head: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("github_merge", { repo, number, method, head }, options),
 	/**
 	 *  Runs a one-shot command via the user's login shell. Output is capped and
 	 *  the process is force-killed on timeout. We deliberately do NOT pipe into
@@ -376,7 +385,7 @@ export type Activity = "idle" | "finished" | "working" | "attention";
 
 export type Agent = Agent_Serialize | Agent_Deserialize;
 
-export type AgentAcknowledgement = { kind: "activity"; ptyIds: number[] } | { kind: "read-history" } | { kind: "clear-history" };
+export type AgentAcknowledgement = { kind: "activity"; ptyIds: number[] } | { kind: "read-history" } | { kind: "clear-history" } | { kind: "dismiss"; id: string } | { kind: "mute"; tabId: number; leafId: number; muted: boolean } | { kind: "skip" } | { kind: "undo"; token: string };
 
 /**  How an agent is given its first task. */
 export type AgentBrief = AgentBrief_Serialize | AgentBrief_Deserialize;
@@ -448,6 +457,8 @@ export type AgentNotification_Deserialize = {
 	id: string,
 	at: number,
 	read: boolean,
+	group?: NotificationGroup,
+	muted?: boolean,
 	title: string,
 	body?: string | null,
 } & NotificationTarget_Deserialize;
@@ -456,6 +467,8 @@ export type AgentNotification_Serialize = {
 	id: string,
 	at: number,
 	read: boolean,
+	group: NotificationGroup,
+	muted: boolean,
 	title: string,
 	body: string | null,
 } & NotificationTarget_Serialize;
@@ -488,6 +501,42 @@ export type AgentOverride_Serialize = {
 export type AgentSessionRef = {
 	agent: string,
 	sessionId: string,
+};
+
+export type AgentSessionRow = AgentSessionRow_Serialize | AgentSessionRow_Deserialize;
+
+export type AgentSessionRow_Deserialize = {
+	/**  An opaque key issued by the host for this run. */
+	key: string,
+	agent: SessionAgent,
+	title: string,
+	cwd: string,
+	branch?: string | null,
+	lastActiveAt: number,
+	tabId?: number | null,
+};
+
+export type AgentSessionRow_Serialize = {
+	/**  An opaque key issued by the host for this run. */
+	key: string,
+	agent: SessionAgent,
+	title: string,
+	cwd: string,
+	branch: string | null,
+	lastActiveAt: number,
+	tabId: number | null,
+};
+
+export type AgentSessionsPage = AgentSessionsPage_Serialize | AgentSessionsPage_Deserialize;
+
+export type AgentSessionsPage_Deserialize = {
+	rows: AgentSessionRow_Deserialize[],
+	more: boolean,
+};
+
+export type AgentSessionsPage_Serialize = {
+	rows: AgentSessionRow_Serialize[],
+	more: boolean,
 };
 
 export type AgentSource = "terminal";
@@ -559,6 +608,7 @@ export type AgentsSummary_Deserialize = {
 	badge: number,
 	attentionQueue: number[],
 	nextWaiting?: number | null,
+	awaySince?: number | null,
 	history: AgentNotification_Deserialize[],
 };
 
@@ -569,6 +619,7 @@ export type AgentsSummary_Serialize = {
 	badge: number,
 	attentionQueue: number[],
 	nextWaiting: number | null,
+	awaySince: number | null,
 	history: AgentNotification_Serialize[],
 };
 
@@ -1733,6 +1784,177 @@ export type GitWatchInfo_Serialize = {
 	reason: string | null,
 };
 
+export type GithubCheck = GithubCheck_Serialize | GithubCheck_Deserialize;
+
+export type GithubCheckState = "failed" | "running" | "passed" | "skipped";
+
+export type GithubCheck_Deserialize = {
+	name: string,
+	workflow?: string | null,
+	state: GithubCheckState,
+	url?: string | null,
+};
+
+export type GithubCheck_Serialize = {
+	name: string,
+	workflow: string | null,
+	state: GithubCheckState,
+	url: string | null,
+};
+
+export type GithubChecks = GithubChecks_Serialize | GithubChecks_Deserialize;
+
+export type GithubChecks_Deserialize = {
+	/**  What GitHub itself makes of all of them. */
+	state: GithubCheckState,
+	list: GithubCheck_Deserialize[],
+	/**  There are more than were read. */
+	cut: boolean,
+};
+
+export type GithubChecks_Serialize = {
+	/**  What GitHub itself makes of all of them. */
+	state: GithubCheckState,
+	list: GithubCheck_Serialize[],
+	/**  There are more than were read. */
+	cut: boolean,
+};
+
+export type GithubComment = {
+	author: string,
+	body: string,
+	at: string,
+};
+
+export type GithubFiles = GithubFiles_Serialize | GithubFiles_Deserialize;
+
+export type GithubFiles_Deserialize = {
+	files: PageFile_Deserialize[],
+	patches: FilePatch_Deserialize[],
+	truncated: boolean,
+};
+
+export type GithubFiles_Serialize = {
+	files: PageFile_Serialize[],
+	patches: FilePatch_Serialize[],
+	truncated: boolean,
+};
+
+/**  One line in a list. */
+export type GithubFound = GithubFound_Serialize | GithubFound_Deserialize;
+
+/**  One line in a list. */
+export type GithubFound_Deserialize = {
+	number: number,
+	title: string,
+	state: GithubState,
+	/**  Only a pull request has a branch. */
+	branch?: string | null,
+	checks?: GithubCheckState | null,
+};
+
+/**  One line in a list. */
+export type GithubFound_Serialize = {
+	number: number,
+	title: string,
+	state: GithubState,
+	/**  Only a pull request has a branch. */
+	branch: string | null,
+	checks: GithubCheckState | null,
+};
+
+export type GithubItem = GithubItem_Serialize | GithubItem_Deserialize;
+
+export type GithubItem_Deserialize = {
+	repo: GithubRepo,
+	number: number,
+	title: string,
+	url: string,
+	state: GithubState,
+	author: string,
+	body: string,
+	createdAt: string,
+	/**  Only a pull request has it. */
+	pull?: GithubPull_Deserialize | null,
+	/**  The newest comments of an issue, oldest first. */
+	comments: GithubComment[],
+	earlier: number,
+};
+
+export type GithubItem_Serialize = {
+	repo: GithubRepo,
+	number: number,
+	title: string,
+	url: string,
+	state: GithubState,
+	author: string,
+	body: string,
+	createdAt: string,
+	/**  Only a pull request has it. */
+	pull: GithubPull_Serialize | null,
+	/**  The newest comments of an issue, oldest first. */
+	comments: GithubComment[],
+	earlier: number,
+};
+
+export type GithubProblem = { kind: "noGh" } | { kind: "signedOut"; host: string } |
+/**  The folder is not in a repository, or its remotes are elsewhere. */
+{ kind: "notGithub" } |
+/**  `gh` of a WSL distribution is not reached yet. */
+{ kind: "wsl" } | { kind: "notFound" } | { kind: "offline" } |
+/**  A newer question took the place of this one. */
+{ kind: "dropped" } |
+/**  The pull request got new commits since it was read. */
+{ kind: "moved" } | { kind: "failed"; message: string };
+
+export type GithubPull = GithubPull_Serialize | GithubPull_Deserialize;
+
+export type GithubPull_Deserialize = {
+	base: string,
+	head: string,
+	/**  The owner of the head branch when it lies in a fork. */
+	from?: string | null,
+	baseSha: string,
+	headSha: string,
+	added: number,
+	removed: number,
+	files: number,
+	checks?: GithubChecks_Deserialize | null,
+	mergeable: Mergeable,
+	/**  Whether this person may merge here. */
+	allowed: boolean,
+	/**  The ways the repository allows, the usual one first. */
+	methods: MergeMethod[],
+};
+
+export type GithubPull_Serialize = {
+	base: string,
+	head: string,
+	/**  The owner of the head branch when it lies in a fork. */
+	from: string | null,
+	baseSha: string,
+	headSha: string,
+	added: number,
+	removed: number,
+	files: number,
+	checks: GithubChecks_Serialize | null,
+	mergeable: Mergeable,
+	/**  Whether this person may merge here. */
+	allowed: boolean,
+	/**  The ways the repository allows, the usual one first. */
+	methods: MergeMethod[],
+};
+
+export type GithubRepo = {
+	host: string,
+	owner: string,
+	name: string,
+};
+
+export type GithubState = "open" | "draft" | "merged" | "closed" |
+/**  An issue closed as not planned or as a duplicate. */
+"notPlanned";
+
 export type GlobHit = {
 	path: string,
 	rel: string,
@@ -2070,6 +2292,20 @@ export type ManualUpdateInfo = {
 	releaseUrl: string,
 };
 
+export type MergeMethod = "squash" | "merge" | "rebase";
+
+export type Mergeable = "yes" |
+/**  GitHub is still working it out. */
+"checking" | "conflicts" |
+/**  The base branch has commits this one needs first. */
+"behind" |
+/**  A rule of the repository is not met: a review or a required check. */
+"blocked" |
+/**  It waits in the merge queue. */
+"queued" |
+/**  A draft, or already closed. */
+"no";
+
 export type Meta = {
 	root: string,
 	expanded: string[],
@@ -2137,6 +2373,8 @@ export type NotificationEffect_Serialize = {
 	delivery: NotificationDelivery,
 	sound: boolean,
 };
+
+export type NotificationGroup = "needs" | "new";
 
 export type NotificationKind = "attention" | "finished" | "error" |
 /**  The program ended; what became of its work is not known. */
@@ -2963,6 +3201,8 @@ export type SearchResult_Serialize = {
 	/**  A newer query from the same caller replaced this one; `hits` is empty. */
 	cancelled: boolean,
 };
+
+export type SessionAgent = "claude" | "codex";
 
 /** Logical shell id; a new shell gets a fresh one. */
 export type SessionId = string;

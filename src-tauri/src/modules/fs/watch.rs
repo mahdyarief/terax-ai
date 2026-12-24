@@ -322,7 +322,10 @@ fn canonical_file(workspace: &WorkspaceEnv, raw: &str) -> Option<(String, String
 /// `fs_watch_add` / `fs_watch_remove` on a server: counted here, the whole
 /// set sent to the agent when it changed. Not connected: sent on ready.
 fn remote_watch(app: &AppHandle, host: &SshHost, add: bool, dirs: &[String], files: &[String]) {
-    let watches = app.state::<RemoteWatches>();
+    let Some(watches) = app.try_state::<RemoteWatches>() else {
+        log::warn!("watching on {}: no remote watch state", host.as_str());
+        return;
+    };
     let set = if add { watches.add(host, dirs, files) } else { watches.remove(host, dirs, files) };
     let Some(set) = set else { return };
     let ws = registry::global().and_then(|r| r.workspace(host));

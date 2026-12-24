@@ -9,6 +9,7 @@ pub mod agent_json;
 mod agent_notification;
 pub mod agent_resume;
 pub mod mcp_config;
+pub mod agent_sessions;
 pub mod agent_state;
 #[cfg(target_os = "macos")]
 pub mod app_menu;
@@ -18,6 +19,7 @@ pub mod control;
 pub mod explorer;
 pub mod fs;
 pub mod git;
+pub mod github;
 pub mod history;
 pub mod ipc_body;
 pub mod lsp;

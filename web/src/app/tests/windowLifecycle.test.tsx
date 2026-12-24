@@ -286,6 +286,8 @@ it("routes toast activation and disposes listeners, including late registrations
     id: "notification",
     at: 1,
     read: false,
+    group: "new",
+    muted: false,
     title: "Codex needs your input",
     body: "Shell",
     kind: "attention",

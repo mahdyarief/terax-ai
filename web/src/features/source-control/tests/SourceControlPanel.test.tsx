@@ -98,6 +98,8 @@ const diff: GitFileDiff_Serialize = {
 };
 
 beforeEach(() => {
+  vi.spyOn(commands, "gitLog").mockResolvedValue([]);
+  vi.spyOn(commands, "gitWorktreeList").mockResolvedValue([]);
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   vi.stubGlobal(
     "ResizeObserver",
@@ -184,6 +186,20 @@ it("uses topic changes to update rows and opens the matching staged or unstaged 
   expect(unstage).toHaveBeenCalledWith("/repo", [file.path], null);
   await settle();
   expect(ui.getByRole("alert").textContent).toBe("index locked");
+});
+
+it("reads the commits again after a commit elsewhere on an unpublished branch", async () => {
+  const log = vi.spyOn(commands, "gitLog").mockResolvedValue([]);
+  const ui = panel({ upstream: null });
+  await settle();
+  log.mockClear();
+
+  ui.setModel((draft) => {
+    draft.summary.value.changedCount = 0;
+  });
+  flush();
+
+  expect(log).toHaveBeenCalledTimes(1);
 });
 
 it("keeps commit entry manual without AI generation controls", async () => {
@@ -336,9 +352,7 @@ it("reports remote progress and failures and checks out a selected branch", asyn
 
   fireEvent.click(ui.getByRole("button", { name: "Switch branch" }));
   await settle();
-  fireEvent.click(
-    await screen.findByRole("menuitemradio", { name: "feature" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "feature" }));
   await settle();
   expect(checkout).toHaveBeenCalledWith("/repo", "feature", null);
   expect(ui.getByText("Checked out feature")).toBeTruthy();

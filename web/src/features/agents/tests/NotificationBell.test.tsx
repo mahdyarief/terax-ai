@@ -26,6 +26,7 @@ const summary: AgentsSummary = {
   waitingCount: 2,
   unreadCount: 0,
   attentionQueue: [1],
+  awaySince: null,
   history: [],
 };
 

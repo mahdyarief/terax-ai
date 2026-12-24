@@ -111,6 +111,7 @@ const COMMANDS: &[(&str, &str, Ssh)] = &[
     ("git/commands_tasks.rs", "task_worktree_list", TASKS),
     ("git/commands_tasks.rs", "task_worktree_prepare_archive", TASKS),
     ("git/commands_tasks.rs", "task_worktree_restore", TASKS),
+    ("github/commands.rs", "github_repository", Refused("GitHub is only supported in local workspaces")),
     ("live_server/mod.rs", "live_server_start", Works("a_folder_on_the_server_is_served_from_this_machine")),
     ("lsp/mod.rs", "lsp_spawn", Refused("remote LSP is a non-goal of v1: \"lsp: SSH workspaces are not supported\"")),
     ("palette/mod.rs", "palette_record_recent_file", Refused("recent-file history is stored on this machine; an SSH path is recorded only as a server-spelled string and read back by its owner")),

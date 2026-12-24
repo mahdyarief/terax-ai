@@ -153,3 +153,23 @@ fn formats_agent_labels_case_insensitively_with_fallback() {
         assert_eq!(display_agent(name), label);
     }
 }
+
+#[test]
+fn old_bell_line_defaults_new_fields() {
+    let line: AgentNotification = serde_json::from_value(serde_json::json!({
+        "source": "terminal",
+        "agent": "codex",
+        "kind": "attention",
+        "tabId": 1,
+        "leafId": 2,
+        "id": "n1",
+        "at": 3,
+        "read": false,
+        "title": "Codex needs your input",
+        "body": null,
+    }))
+    .unwrap();
+
+    assert_eq!(line.group, NotificationGroup::New);
+    assert!(!line.muted);
+}
