@@ -60,6 +60,8 @@ export async function approvalFlow(run, check, { cli = false, own = false } = {}
     check("Default has a task that needs the person", mark.ok, mark.reason);
     await first.getByText("Choose a colour", { exact: true }).waitFor();
     for (const [name, page] of pages) await spaceOf(name, name, page, home.id);
+    // The page closes the panel on a move, a moment later than it shows the Space.
+    await first.waitFor({ state: "hidden" });
   }
   const panel = await run.openPanel(wide);
   await run.choose(wide, "Coordinator agent", cli ? "OpenCode" : "Codex");
