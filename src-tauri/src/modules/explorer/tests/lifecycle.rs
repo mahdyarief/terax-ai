@@ -140,3 +140,48 @@ fn discarded_repository_discovery_can_run_again_on_reenable() {
         assert!(session.repo.is_none());
     }
 }
+
+#[test]
+fn a_change_wakes_the_browser_once_the_registry_is_free() {
+    use crate::modules::state_stream::RemoteDocuments;
+
+    #[derive(Default)]
+    struct Docs {
+        registry: Mutex<Registry>,
+        woken: Mutex<Vec<String>>,
+    }
+    impl RemoteDocuments for Docs {
+        fn owns(&self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn touch_topic(&self, _: &str, topic: &str) {
+            // A subscribing browser takes the registry while it holds its documents.
+            assert!(self.registry.try_lock().is_ok(), "the registry is still held");
+            lock(&self.woken).push(topic.to_owned());
+        }
+    }
+    let docs = Arc::new(Docs::default());
+    let stream = StateStream::default();
+    stream.attach_remote_docs(docs.clone());
+    let changes = ["explorer:1", "explorer:1:meta"]
+        .map(|topic| (topic.to_owned(), Change::Replace(serde_json::json!({}))));
+    send(&stream, lock(&docs.registry), changes);
+    assert_eq!(*lock(&docs.woken), ["explorer:1", "explorer:1:meta"]);
+    assert!(stream.topic_value("explorer:1").is_some());
+}
+
+#[test]
+fn a_repository_that_appears_is_told_and_looked_for_again() {
+    let mut registry = Registry::default();
+    let root = create(&mut registry, "main", "space", "1");
+    let mut session = lock(&root.session);
+    let mut delta = Entities::default();
+    session.tried_repo = true;
+    assert_eq!(session.note_repository(false, &mut delta), None);
+    assert!(session.tried_repo, "nothing changed");
+    assert_eq!(session.note_repository(true, &mut delta), None);
+    assert!(session.tree.meta.repository && !session.tried_repo);
+    session.repo = Some("repo".into());
+    assert_eq!(session.note_repository(false, &mut delta).as_deref(), Some("repo"));
+    assert!(!session.tree.meta.repository);
+}

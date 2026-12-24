@@ -1935,6 +1935,10 @@ export function App(props: {
                     })
                   }
                   onPathsDeleted={closeDeleted}
+                  onRepository={() => {
+                    // Looked for once per folder, so maybe before `git init`.
+                    if (repository.topics() === null) repository.retry();
+                  }}
                   canReplacePath={canReplace}
                   pathDropTarget={p.pathDrop}
                   transfer={transferBridge}
