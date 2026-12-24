@@ -19,8 +19,11 @@ import {
 afterEach(cleanup);
 
 it("shows the branch of a repository that is made after the page opened", async () => {
-  const late = Promise.withResolvers<null>();
-  open.mockReturnValueOnce(late.promise).mockResolvedValue({
+  let answerLate: (value: null) => void = () => {};
+  const late = new Promise<null>((resolve) => {
+    answerLate = resolve;
+  });
+  open.mockReturnValueOnce(late).mockResolvedValue({
     repoId: "r1",
     summaryTopic: "git:r1",
     filesTopic: "git:r1:files",
@@ -38,8 +41,8 @@ it("shows the branch of a repository that is made after the page opened", async 
     expect(remoteScmSummarySignal()?.branch).toBe("git:r1");
   });
   // The answer to the first question comes last and is out of date.
-  late.resolve(null);
-  await late.promise;
+  answerLate(null);
+  await late;
   flush();
   expect(remoteScmState().state).toBe("open");
 });
