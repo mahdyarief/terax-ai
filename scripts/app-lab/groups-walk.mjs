@@ -51,6 +51,15 @@ export async function walkFlow(run, check, { phone = false } = {}) {
       return list?.querySelector("[data-tab-active] [role=tab] > span.truncate")?.getBoundingClientRect().width;
     });
     if (room !== undefined) check(`${name}: the main tab in front shows its name`, room >= 12, `${Math.round(room)} px`);
+    // And it is in view, also after a badge beside the strip took room.
+    const inView = await page.evaluate(() => {
+      const list = [...document.querySelectorAll('[role=tablist][aria-label="Main tabs"]')].find((e) => e.getClientRects().length);
+      const tab = list?.querySelector("[data-tab-active]")?.getBoundingClientRect();
+      if (!tab) return;
+      const strip = list.parentElement.parentElement.getBoundingClientRect(), plus = document.querySelector('[aria-label="New main tab"]').getBoundingClientRect();
+      return { ok: tab.left >= strip.left - 1 && tab.right <= plus.left + 1, left: tab.left - strip.left, right: plus.left - tab.right };
+    });
+    if (inView) check(`${name}: the main tab in front is in view`, inView.ok, JSON.stringify(inView));
     fs.mkdirSync(run.options.out, { recursive: true });
     for (const scheme of ["light", "dark"]) {
       await page.emulateMedia({ colorScheme: scheme });
@@ -207,6 +216,8 @@ export async function walkFlow(run, check, { phone = false } = {}) {
   await until("the own main tab", (now) => front(now.main) === own);
   await settled();
   const before = await look();
+  // The last sub tab made was in front before Close all brought another main tab up.
+  if (phone) check("the main tab comes back on its own last sub tab", before.cards[0].at(-1).on, JSON.stringify(before.cards));
   await shot("before-reload");
   await page.reload();
   await run.waitAppReady(page, "after the reload");
@@ -215,7 +226,9 @@ export async function walkFlow(run, check, { phone = false } = {}) {
   await sleep(1500);
   const after = await look();
   await shot("after-reload");
-  check("the same main tabs, cards and sub tabs after a reload", same([after.main, after.cards], [before.main, before.cards]), JSON.stringify({ before: [before.main, before.cards], after: [after.main, after.cards] }));
+  // A reloaded page starts on the sub tab the desktop has in front, so the phone's may differ.
+  const kept = (now) => [now.main, phone ? now.cards.map(names) : now.cards];
+  check("the same main tabs, cards and sub tabs after a reload", same(kept(after), kept(before)), JSON.stringify({ before: [before.main, before.cards], after: [after.main, after.cards] }));
   const errors = run.events().filter((e) => ["hook-failed", "error", "tool-error", "cli-failed"].includes(e.event));
   check("no stand-in had an error", errors.length === 0, JSON.stringify(errors.slice(0, 2)));
   check("no page errors", run.pageErrors.length === 0, run.pageErrors.slice(0, 2).join(" | "));
