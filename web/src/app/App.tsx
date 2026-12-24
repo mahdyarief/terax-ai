@@ -524,8 +524,13 @@ export function App(props: {
       context?.spaceId === request.spaceId &&
       !context.enabled
     ) {
+      // The host names the options it adds; without the right to view it refuses.
       const manage = canManageWorkers();
-      return { runs: [], canStart: manage, canManage: manage };
+      return workersRequest<WorkerResult>(request).catch(() => ({
+        runs: [],
+        canStart: manage,
+        canManage: manage,
+      }));
     }
     return workersRequest<WorkerResult>(request);
   }
