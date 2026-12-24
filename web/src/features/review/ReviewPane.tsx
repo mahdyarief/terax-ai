@@ -36,6 +36,8 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  lazy,
+  Loading,
   type Element,
   For,
   Match,
@@ -59,6 +61,12 @@ import {
   turnLabel,
 } from "./model";
 import { RestoreDialog } from "./RestoreDialog";
+
+import { reviewPull, selectReviewPull } from "./pullSelection";
+
+const ItemView = lazy(() => import("@/features/github/ItemView"), {
+  export: "ItemView",
+});
 
 const VIEWS = [
   ["turn", "Turn", "What one agent turn changed"],
@@ -87,7 +95,7 @@ type Kept = {
 /** By repository: crossing phone width builds the pane again. */
 export const kept = new Map<string, Kept>();
 
-export function ReviewPane(props: {
+type ReviewPaneProps = {
   repoRoot: string;
   workspace: WorkspaceEnv | null;
   visible: boolean;
@@ -100,7 +108,30 @@ export function ReviewPane(props: {
     text: string,
     may: () => boolean,
   ): Promise<boolean>;
-}) {
+};
+
+export function ReviewPane(props: ReviewPaneProps) {
+  const target = () => {
+    const pull = reviewPull();
+    return pull?.folder === props.repoRoot &&
+      (!props.workspace || props.workspace.kind === "local")
+      ? pull
+      : undefined;
+  };
+  return (
+    <Show when={target()} keyed fallback={<LocalReviewPane {...props} />}>
+      {(pull) => (
+        <Show when={props.visible}>
+          <Loading>
+            <ItemView item={pull} onClose={() => selectReviewPull(undefined)} />
+          </Loading>
+        </Show>
+      )}
+    </Show>
+  );
+}
+
+function LocalReviewPane(props: ReviewPaneProps) {
   const before = untrack(() => kept.get(props.repoRoot));
   const [scope, setScope] = createSignal<PageScope>(
     before?.scope ?? { kind: "latest" },
@@ -131,7 +162,11 @@ export function ReviewPane(props: {
       comment: comment(),
       undone: undone(),
     }),
-    (now) => void kept.set(untrack(() => props.repoRoot), now),
+    (now) =>
+      void kept.set(
+        untrack(() => props.repoRoot),
+        now,
+      ),
   );
   const listId = createUniqueId();
   let pane!: HTMLDivElement;
@@ -643,9 +678,7 @@ export function ReviewPane(props: {
       </Show>
       <Show when={behind()}>
         <Strip>
-          <span class="min-w-0 flex-1">
-            There may be newer changes.
-          </span>
+          <span class="min-w-0 flex-1">There may be newer changes.</span>
           <Button size="xs" variant="outline" onClick={() => void load()}>
             Show
           </Button>

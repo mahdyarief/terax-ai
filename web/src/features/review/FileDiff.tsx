@@ -22,41 +22,65 @@ import {
 
 const ROW = 18;
 
-export function FileDiff(props: {
+type LocalDiff = {
   root: string;
   workspace: WorkspaceEnv | null;
   from: string;
   to: string;
-  file: PageFile_Serialize;
   busy: boolean;
   undone(hunk?: string): boolean;
   onUndo(hunk?: string): void;
   draftKey?: string;
   onComment(draft: Draft): void;
-  onBack(): void;
-}) {
-  const [patch, setPatch] = createSignal<FilePatch_Serialize>();
+};
+type RemoteDiff = { suppliedPatch: FilePatch_Serialize };
+
+export function FileDiff(
+  props: (LocalDiff | RemoteDiff) & {
+    file: PageFile_Serialize;
+    onBack(): void;
+  },
+) {
+  const local = () => ("suppliedPatch" in props ? undefined : props);
+  const [loaded, setPatch] = createSignal<FilePatch_Serialize>();
+  const patch = () =>
+    "suppliedPatch" in props ? props.suppliedPatch : loaded();
   const [error, setError] = createSignal<string>();
   const [attempt, setAttempt] = createSignal(0);
   const coarse = useCoarsePointer();
   const wanted = createMemo(
-    () => ({
-      root: props.root,
-      from: props.from,
-      to: props.to,
-      path: props.file.path,
-      oldPath: props.file.oldPath,
-      attempt: attempt(),
-    }),
+    () => {
+      const source = local();
+      return {
+        source: source && {
+          root: source.root,
+          workspace: source.workspace,
+          from: source.from,
+          to: source.to,
+        },
+        path: props.file.path,
+        oldPath: props.file.oldPath,
+        attempt: attempt(),
+      };
+    },
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
-  createEffect(wanted, ({ root, from, to, path, oldPath }) => {
+  createEffect(wanted, ({ source, path, oldPath }) => {
+    if (!source) return;
+    const { root, workspace, from, to } = source;
     let current = true;
     setError(undefined);
     // The same file at a later moment stays up until its new text is here.
     setPatch((shown) => (shown?.path === path ? shown : undefined));
     void commands
-      .reviewFiles(root, from, to, [{ path, oldPath }], true, props.workspace)
+      .reviewFiles(
+        root,
+        from,
+        to,
+        [{ path, oldPath }],
+        true,
+        workspace,
+      )
       .then(
         ([result]) => {
           if (current)
@@ -79,11 +103,11 @@ export function FileDiff(props: {
     return "No text changed in this file.";
   };
   const comment = (row: LineRow) =>
-    props.onComment({ path: props.file.path, key: row.key, line: row.line });
+    local()?.onComment({ path: props.file.path, key: row.key, line: row.line });
 
   function Line(line: { row: LineRow }) {
     const kind = () => line.row.line.kind;
-    const chosen = () => props.draftKey === line.row.key;
+    const chosen = () => local()?.draftKey === line.row.key;
     return (
       // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The line number is the same action as a button.
       <div
@@ -97,21 +121,31 @@ export function FileDiff(props: {
           chosen() && "outline -outline-offset-1 outline-ring",
         ]}
         onClick={() => {
-          if (coarse() && !getSelection()?.toString()) comment(line.row);
+          if (local() && coarse() && !getSelection()?.toString())
+            comment(line.row);
         }}
       >
-        <button
-          type="button"
-          class="flex w-11 shrink-0 cursor-pointer items-start justify-end select-none self-stretch pr-2 tabular-nums text-muted-foreground outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:bg-foreground/10 focus-visible:text-foreground"
-          aria-label={`Comment on ${kind() === "remove" ? "removed " : ""}line ${lineNumber(line.row.line)}`}
-          title="Comment on this line"
-          onClick={(event) => {
-            event.stopPropagation();
-            comment(line.row);
-          }}
+        <Show
+          when={local()}
+          fallback={
+            <span class="w-11 shrink-0 select-none pr-2 text-right tabular-nums text-muted-foreground">
+              {lineNumber(line.row.line)}
+            </span>
+          }
         >
-          {lineNumber(line.row.line)}
-        </button>
+          <button
+            type="button"
+            class="flex w-11 shrink-0 cursor-pointer items-start justify-end select-none self-stretch pr-2 tabular-nums text-muted-foreground outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:bg-foreground/10 focus-visible:text-foreground"
+            aria-label={`Comment on ${kind() === "remove" ? "removed " : ""}line ${lineNumber(line.row.line)}`}
+            title="Comment on this line"
+            onClick={(event) => {
+              event.stopPropagation();
+              comment(line.row);
+            }}
+          >
+            {lineNumber(line.row.line)}
+          </button>
+        </Show>
         <span class="w-3 shrink-0 select-none" aria-hidden="true">
           {kind() === "add" ? "+" : kind() === "remove" ? "−" : ""}
         </span>
@@ -134,7 +168,7 @@ export function FileDiff(props: {
         <Button
           size="icon-xs"
           variant="ghost"
-          class="-ml-1.5 @lg:hidden"
+          class={local() ? "-ml-1.5 @lg:hidden" : "-ml-1.5"}
           aria-label="Back to the list"
           data-review-back
           onClick={props.onBack}
@@ -148,12 +182,16 @@ export function FileDiff(props: {
           {props.file.path}
         </span>
         <Counts file={props.file} />
-        <UndoButton
-          label="Undo file"
-          undone={props.undone()}
-          disabled={props.busy || props.file.conflict}
-          onClick={() => props.onUndo()}
-        />
+        <Show when={local()}>
+          {(source) => (
+            <UndoButton
+              label="Undo file"
+              undone={source().undone()}
+              disabled={source().busy || props.file.conflict}
+              onClick={() => source().onUndo()}
+            />
+          )}
+        </Show>
       </div>
       <Show when={error()}>
         {(text) => (
@@ -176,7 +214,11 @@ export function FileDiff(props: {
           when={rows().length}
           fallback={
             <p class="p-4 text-center text-xs text-muted-foreground">
-              {patch() ? noText() : "Loading changes…"}
+              {patch()?.truncated
+                ? "GitHub did not include this patch."
+                : patch()
+                  ? noText()
+                  : "Loading changes…"}
             </p>
           }
         >
@@ -198,13 +240,17 @@ export function FileDiff(props: {
                   <code class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
                     {row.hunk.header}
                   </code>
-                  <UndoButton
-                    label="Undo"
-                    title="Undo this piece"
-                    undone={props.undone(row.hunk.id)}
-                    disabled={props.busy || props.file.conflict}
-                    onClick={() => props.onUndo(row.hunk.id)}
-                  />
+                  <Show when={local()}>
+                    {(source) => (
+                      <UndoButton
+                        label="Undo"
+                        title="Undo this piece"
+                        undone={source().undone(row.hunk.id)}
+                        disabled={source().busy || props.file.conflict}
+                        onClick={() => source().onUndo(row.hunk.id)}
+                      />
+                    )}
+                  </Show>
                 </div>
               )
             }

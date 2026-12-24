@@ -180,6 +180,18 @@ pub fn open_worktree(
     Ok(resolved)
 }
 
+/// URL and GitHub default-remote settings, used to invalidate discovery.
+pub(crate) fn remote_config(repo: &ResolvedGitDirectory) -> Result<String> {
+    let output = run(
+        repo,
+        os_args(["config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"]),
+    )?;
+    if output.exit_code != Some(1) {
+        ensure_success(&output, "could not read the remotes")?;
+    }
+    Ok(stdout_text(&output))
+}
+
 fn absolute_from(repo: &ResolvedGitDirectory, printed: &str) -> PathBuf {
     let path = PathBuf::from(printed);
     if path.is_absolute() {
