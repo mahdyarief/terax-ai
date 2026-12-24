@@ -1213,7 +1213,7 @@ it("keeps an approval error readable when waiting is 0 in /app", async () => {
       });
       return { runs: [], members: [barMember] };
     }
-    if (action.kind === "reserve") throw new Error("conflict");
+    if (action.kind === "reserve") throw new Error("limit_reached");
     return { runs: [] };
   };
   const view = await mount();
@@ -1221,7 +1221,7 @@ it("keeps an approval error readable when waiting is 0 in /app", async () => {
   fireEvent.click(await view.findByRole("button", { name: "Approve 1" }));
   const alert = await view.findByRole("alert");
   expect(alert.textContent).toContain(
-    "Too many workers are running",
+    "Three workers are already open",
   );
   expect(view.getByText("coordinator wants 1 worker")).toBeTruthy();
 });

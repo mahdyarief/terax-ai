@@ -1777,13 +1777,7 @@ fn reserve_action(call: ReserveCall<'_>) -> Result<ReservedReply, String> {
                 members: specs,
             },
         )
-        .map_err(|error| {
-            if call.auto_start.is_some() && error == RegistryError::SlotLimit {
-                "limit_reached".to_owned()
-            } else {
-                failure(error)
-            }
-        })?;
+        .map_err(failure)?;
     let approval_id = batch.approval_id.clone();
     let briefs = effective.iter().map(|m| m.brief.clone()).collect();
     let task_closed: Vec<u32> = call
@@ -3604,6 +3598,8 @@ pub(super) mod tests {
             reserve(&mut workers, &scope, "full", &["fourth"]),
             Err(RegistryError::SlotLimit)
         );
+        // The person's Approve names the limit, not just any conflict.
+        assert_eq!(failure(RegistryError::SlotLimit), "limit_reached");
         workers.settings_saved("other", true);
         assert!(workers.tickets.contains_key(&old));
         workers.settings_saved(&scope.space_id, true);

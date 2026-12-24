@@ -146,10 +146,10 @@ impl RegistryError {
             Self::ApprovalNotPending
             | Self::AmbiguousTab
             | Self::IdempotencyConflict
-            | Self::SlotLimit
             | Self::MemberNotStarting
             | Self::MemberNotReserved
             | Self::Capacity => "conflict",
+            Self::SlotLimit => "limit_reached",
             #[cfg(test)]
             Self::ApprovalConsumed => "conflict",
             Self::IdempotencyUnknown => "timeout",

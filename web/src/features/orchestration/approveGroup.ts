@@ -107,7 +107,9 @@ const ERROR_TEXT: Record<string, string> = {
   "already claimed":
     "Someone else is already answering this. Check the list again.",
   conflict:
-    "Too many workers are running, or something else changed first. Check the worker list, then try again.",
+    "Something else changed first, or a worker already has that name. Check the worker list, then try again.",
+  limit_reached:
+    "Three workers are already open in this Space. A finished worker counts until you stop it or close its tab. End one, then try again.",
   cancelled: "This start was canceled. Review the workers again.",
   invalid_input:
     "That title or note is empty, too long or has characters that are not allowed.",

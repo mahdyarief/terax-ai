@@ -61,8 +61,9 @@ struct Continue {
     agent: AgentName,
     program: &'static str,
     give: Give,
-    /// `None`: only the plain command after a restart is known, or no hook
-    /// reports the id that `give` takes, so a follow-up starts anew.
+    /// `None`: only the plain command after a restart is known, no hook
+    /// reports the id that `give` takes, or the program drops the brief beside
+    /// it, so a follow-up starts anew.
     follow_up: Option<FollowUp>,
 }
 
@@ -180,11 +181,9 @@ const CONTINUE: &[Continue] = &[
         agent: AgentName::Kilo,
         program: "kilo",
         give: Give::Option("--session"),
-        follow_up: Some(FollowUp {
-            flags: &["--auto", "--mini", "--no-replay", "--print-logs"],
-            valued: &["--agent", "--log-level", "-m", "--model"],
-            brief: Some("--prompt"),
-        }),
+        // Only its home screen sends `--prompt`; `--session` opens another
+        // screen, which drops it, and the worker would wait forever.
+        follow_up: None,
     },
 ];
 
@@ -413,10 +412,6 @@ mod tests {
             ["/opt/opencode", "--auto", "--log-level", "warn", "--session", "ses_1", "--prompt",
                 "next task"]
         );
-        assert_eq!(
-            argv("kilo", flagged("/opt/kilo", &["--auto"], "--prompt"), Some("a/b")),
-            ["/opt/kilo", "--auto", "--session", "ses_1", "--model", "a/b", "--prompt", "next task"]
-        );
         let agy = |args: &[&str]| flagged("agy", args, "--prompt-interactive");
         assert_eq!(
             argv("antigravity", agy(&[]), None),
@@ -459,6 +454,9 @@ mod tests {
             refused("opencode", &flagged(program, &[], flag), "ses_1");
         }
         refused("claude", &flagged("claude", &[], "--prompt"), "ses_1");
+        for id in ["kilo", "custom-1"] {
+            refused(id, &flagged("/opt/kilo", &["--auto"], "--prompt"), "ses_1");
+        }
     }
 
     #[test]
