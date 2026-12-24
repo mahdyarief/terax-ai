@@ -1,4 +1,4 @@
-import type { WorkspaceLayout } from "@/core/commands";
+import type { TabGroup, WorkspaceLayout } from "@/core/commands";
 import { createEffect, createMemo, createSignal } from "solid-js";
 
 export type CardNode = Extract<WorkspaceLayout, { kind: "card" }>;
@@ -53,6 +53,22 @@ export function projectCards(node: WorkspaceLayout, edit?: SizeEdit) {
   }
   visit(node, FULL);
   return { cards, rects, dividers };
+}
+
+/** The cards of the main tab that holds `id`; on a phone one card with all its tabs. */
+export function mainTabCards(
+  groups: readonly TabGroup[] | undefined,
+  id: number,
+  phone: boolean,
+): WorkspaceLayout {
+  const own = groups?.find((group) => group.tabs.includes(id));
+  return (
+    (!phone && own?.layout) || {
+      kind: "card",
+      tabs: own?.tabs ?? [id],
+      activeTabId: id,
+    }
+  );
 }
 
 export function cardStyle({ left, top, width, height }: Rect) {

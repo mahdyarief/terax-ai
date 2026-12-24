@@ -2,7 +2,12 @@ import {
   beginTerminalResizeInteraction,
   endTerminalResizeInteraction,
 } from "@/core/terminalResizeInteraction";
+import { Icon } from "@/ui/Icon";
 import { resizeDivider } from "@/ui/resizable/layout";
+import {
+  LayoutTwoColumnIcon,
+  LayoutTwoRowIcon,
+} from "@hugeicons/core-free-icons";
 import { For, onCleanup, Show, type Element } from "solid-js";
 import {
   type CardModel,
@@ -11,19 +16,22 @@ import {
   type Divider,
   type Edge,
   FULL,
+  MAX_CARDS,
 } from "./cardLayout";
 import { MaximizeButton } from "./MaximizeButton";
 import "./panes.css";
 
 export type CardDrop = { card: number; edge: Edge | "center" };
 
-/** The frame, tab row and dividers of the cards; their content is drawn beside
- * it. A lone card has no row: its tabs are in the top bar. */
+/** The frame, row of sub tabs and dividers of the cards; their content is drawn
+ * beside it. */
 export function WorkspaceCards(props: {
   model: CardModel;
   active: number | undefined;
   drop?: CardDrop;
   focus(tabId: number): void;
+  /** Opens a terminal beside the card that shows this tab; absent on a phone. */
+  split?(tabId: number, edge: "right" | "down"): void;
   resize(splitId: number, ratios: number[]): Promise<unknown>;
   children: (card: () => CardNode) => Element;
 }) {
@@ -55,19 +63,40 @@ export function WorkspaceCards(props: {
               class="workspace-card"
               style={cardStyle(model.rect(id()) ?? FULL)}
             >
-              <Show when={model.many()}>
-                <div class="card-header">
-                  {props.children(card)}
-                  <MaximizeButton
-                    maximized={model.maximized()}
-                    class="card-maximize ml-auto"
-                    onClick={() => {
-                      props.focus(id());
-                      model.setMax(!model.maximized());
-                    }}
-                  />
+              <div class="card-header">
+                {props.children(card)}
+                <div
+                  class="card-tools"
+                  data-maximized={model.maximized() ? "" : undefined}
+                >
+                  <Show
+                    when={
+                      props.split &&
+                      (model.layout()?.cards.length ?? 0) < MAX_CARDS
+                    }
+                  >
+                    <SplitButton
+                      name="Split right"
+                      icon={LayoutTwoColumnIcon}
+                      onClick={() => props.split?.(id(), "right")}
+                    />
+                    <SplitButton
+                      name="Split down"
+                      icon={LayoutTwoRowIcon}
+                      onClick={() => props.split?.(id(), "down")}
+                    />
+                  </Show>
+                  <Show when={model.many()}>
+                    <MaximizeButton
+                      maximized={model.maximized()}
+                      onClick={() => {
+                        props.focus(id());
+                        model.setMax(!model.maximized());
+                      }}
+                    />
+                  </Show>
                 </div>
-              </Show>
+              </div>
             </div>
           );
         }}
@@ -81,6 +110,24 @@ export function WorkspaceCards(props: {
         )}
       </For>
     </>
+  );
+}
+
+function SplitButton(props: {
+  name: string;
+  icon: typeof LayoutTwoRowIcon;
+  onClick(): void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={props.name}
+      title={props.name}
+      class="card-split grid size-6 shrink-0 place-items-center rounded-md text-koma-dim outline-none transition-colors hover:bg-koma-hover hover:text-koma-fg focus-visible:ring-2 focus-visible:ring-koma-accent/60"
+      onClick={() => props.onClick()}
+    >
+      <Icon icon={props.icon} size={13} strokeWidth={1.75} />
+    </button>
   );
 }
 

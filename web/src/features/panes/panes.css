@@ -23,8 +23,11 @@
   --card-bar: 29px;
   margin: -3px;
 }
-[data-zen] [data-cards],
-[data-cards="bare"] {
+/* A phone shows one card, and the pane around it has the frame. */
+[data-cards="phone"] {
+  margin: 0;
+}
+[data-zen] [data-cards] {
   --card-bar: 0px;
 }
 [data-zen] .card-header {
@@ -43,6 +46,7 @@
   border: 1px solid var(--border);
   border-radius: var(--pane-radius);
   transition: border-color var(--dur-fast) var(--ease-soft);
+  container-type: inline-size;
 }
 .workspace-card[data-current] {
   border-color: color-mix(in srgb, var(--foreground) 34%, var(--background));
@@ -64,6 +68,38 @@
   border: 1px solid transparent;
   border-top-width: calc(var(--card-bar) + 1px);
   background-clip: padding-box;
+}
+[data-cards="phone"] :is(.workspace-card, .card-content) {
+  margin: 0;
+  border-width: 0;
+}
+[data-cards="phone"] .card-content {
+  border-top-width: var(--card-bar);
+}
+/* Always there in the card in use; the others show them on hover. */
+.card-tools {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+}
+.workspace-card[data-idle] .card-tools {
+  opacity: 0;
+  transition: opacity var(--dur-fast);
+}
+.workspace-card[data-idle]
+  :is(.card-header:hover .card-tools, .card-tools:focus-within) {
+  opacity: 1;
+}
+@media (hover: none) {
+  .workspace-card[data-idle] .card-tools {
+    opacity: 1;
+  }
+}
+/* Splits stay on their keys and in the tab menu when a card is narrow. */
+@container (max-width: 360px) {
+  .card-split {
+    display: none;
+  }
 }
 .workspace-card[data-drop]::after {
   content: "";

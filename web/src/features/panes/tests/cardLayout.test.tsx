@@ -2,7 +2,7 @@ import type { WorkspaceLayout } from "@/core/commands";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import { createCardLayout, dropEdge, projectCards } from "../cardLayout";
+import { createCardLayout, dropEdge, mainTabCards, projectCards } from "../cardLayout";
 import { WorkspaceCards } from "../WorkspaceCards";
 
 afterEach(cleanup);
@@ -43,17 +43,18 @@ function setup(tree: WorkspaceLayout) {
   const [layout, setLayout] = createSignal<WorkspaceLayout>(tree);
   const [active, setActive] = createSignal(1);
   const resize = vi.fn(async () => true);
+  const divide = vi.fn();
   let model!: ReturnType<typeof createCardLayout>;
   const view = render(() => {
     model = createCardLayout(layout, active);
     return (
-      <WorkspaceCards model={model} active={active()} focus={setActive} resize={resize}>
+      <WorkspaceCards model={model} active={active()} focus={setActive} split={divide} resize={resize}>
         {(item) => <span>{item().tabs.join(",")}</span>}
       </WorkspaceCards>
     );
   });
   const shown = () => [...view.container.querySelectorAll<HTMLElement>("[data-card]")].filter((e) => !e.hidden).map((e) => Number(e.dataset.card));
-  return { model, setLayout, setActive, resize, shown, view };
+  return { model, setLayout, setActive, resize, divide, shown, view };
 }
 
 it("maximizes the card in use and restores when the focus goes to another", () => {
@@ -70,15 +71,37 @@ it("maximizes the card in use and restores when the focus goes to another", () =
   expect(shown()).toEqual([1, 2, 3, 4]);
 });
 
-it("shows a single card without a tab row or a divider", () => {
-  const { setLayout, shown, view } = setup(four);
+it("keeps the row of a single card, with split buttons and nothing to maximize", () => {
+  const { setLayout, shown, view, divide } = setup(four);
   expect(view.container.querySelectorAll(".card-header")).toHaveLength(4);
-  setLayout(card(1, 2));
+  // Four cards are the most: only maximize is left.
+  expect(screen.queryByRole("button", { name: /^Split/ })).toBeNull();
+  setLayout(card(1));
   flush();
-  expect(view.container.querySelector(".card-header")).toBeNull();
+  expect(view.container.querySelectorAll(".card-header")).toHaveLength(1);
   expect(shown()).toEqual([1]);
-  expect(view.container.querySelector("[data-current]")).toBeNull();
+  expect(view.container.querySelector("[data-current], [data-idle]")).toBeNull();
   expect(screen.queryByRole("button", { name: "Maximize pane" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Split right" }));
+  fireEvent.click(screen.getByRole("button", { name: "Split down" }));
+  expect(divide.mock.calls).toEqual([[1, "right"], [1, "down"]]);
+});
+
+it("splits the card whose button is pressed", () => {
+  const { divide } = setup(split(1, "row", [0.5, 0.5], card(1), card(2)));
+  fireEvent.click(screen.getAllByRole("button", { name: "Split down" })[1]);
+  expect(divide.mock.calls).toEqual([[2, "down"]]);
+});
+
+it("shows the main tab in front, as one card on a phone", () => {
+  const groups = [
+    { tabs: [1, 5, 2, 3, 4], activeTabId: 1, layout: four },
+    { tabs: [6, 7], activeTabId: 6 },
+  ];
+  expect(mainTabCards(groups, 1, false)).toBe(four);
+  expect(mainTabCards(groups, 5, true)).toEqual({ kind: "card", tabs: [1, 5, 2, 3, 4], activeTabId: 5 });
+  expect(mainTabCards(groups, 7, false)).toEqual({ kind: "card", tabs: [6, 7], activeTabId: 7 });
+  expect(mainTabCards(undefined, 9, false)).toEqual(card(9));
 });
 
 it("resizes by keyboard and resets with a double click", () => {

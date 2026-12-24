@@ -68,6 +68,7 @@ import {
   dropEdge,
   type Edge,
   FULL,
+  mainTabCards,
   MAX_CARDS,
   WorkspaceCards,
 } from "@/features/panes";
@@ -683,27 +684,55 @@ export function App(props: {
       cardCommand({ kind: "splitCard", tabId, targetTabId: target, edge })
     );
   };
+  /** A page may open only folders inside the Space's own. */
+  const openable = (folder: string | null) => {
+    if (!remote) return folder;
+    const top = meta()?.root;
+    return top ? explorerViewRoot(folder, top) : null;
+  };
+  /** Opens a terminal in a card of its own beside the card that shows `tabId`,
+   * in the same folder. */
+  const openBeside = async (tabId: number, edge: "right" | "down") => {
+    if ((cards.layout()?.cards.length ?? 0) >= MAX_CARDS) return;
+    const tab = space()?.tabs.find((item) => item.id === tabId);
+    // As upstream: a private terminal shares its main tab with no other.
+    if (tab?.kind === "terminal" && tab.private) {
+      const direction = edge === "right" ? "row" : "col";
+      await commands
+        .workspacePane(tabId, { kind: "split", direction })
+        .catch(reportError);
+      return;
+    }
+    const id = await commands
+      .workspaceCommand({
+        kind: "openTab",
+        spaceId: meta()?.id ?? "",
+        activate: false,
+        tab: {
+          kind: "terminal",
+          cwd: openable(activeTerminalCwd(tab) ?? root()),
+          blocks: false,
+          private: false,
+        },
+      })
+      .catch(reportError);
+    if (typeof id !== "number") return;
+    await splitTab(id, edge, tabId);
+    cards.setMax(false);
+    focusTab(id);
+  };
   /** Splits a tab off its card, or opens a terminal beside a tab that is alone. */
   const splitOrOpen = async (tabId: number, edge: "right" | "down") => {
-    let moved = tabId;
-    let target: number | undefined;
-    if (cards.cardOf(tabId)?.tabs.length === 1) {
-      const folder = cwd() ?? root();
-      const id = remote
-        ? await remoteTabs?.newTab("terminal")
-        : await commands
-            .workspaceCommand({
-              kind: "openTab",
-              spaceId: meta()?.id ?? "",
-              activate: false,
-              tab: { kind: "terminal", cwd: folder, blocks: false, private: false },
-            })
-            .catch(reportError);
-      if (typeof id !== "number") return;
-      moved = id;
-      target = tabId;
-    }
-    if (await splitTab(moved, edge, target)) focusTab(moved);
+    if (cards.cardOf(tabId)?.tabs.length === 1) return openBeside(tabId, edge);
+    if (await splitTab(tabId, edge)) focusTab(tabId);
+  };
+  /** The key splits the card; a tab with splits of its own goes on splitting inside. */
+  const splitByKey = (edge: "right" | "down") => {
+    const tab = active();
+    if (!tab) return;
+    if (drawerMode() || (tab.kind === "terminal" && tab.tree.kind === "split"))
+      pane({ kind: "split", direction: edge === "right" ? "row" : "col" });
+    else void openBeside(tab.id, edge);
   };
   const placeTab = (
     tabId: number,
@@ -761,6 +790,7 @@ export function App(props: {
     if (!drop || !own || (same && (drop.edge === "center" || own.tabs.length === 1)))
       return;
     const full = (cards.layout()?.cards.length ?? 0) >= MAX_CARDS;
+    if (drawerMode()) return;
     return drop.edge !== "center" && full && own.tabs.length > 1 ? undefined : drop;
   };
   const paneRuntime = createPaneRuntime(active, () => meta()?.id);
@@ -1371,14 +1401,7 @@ export function App(props: {
     () => {
       const id = shownTabId();
       if (id == null) return;
-      const saved = drawerMode() ? undefined : shownView()?.cards;
-      return (
-        saved ?? {
-          kind: "card",
-          tabs: (shownView()?.tabs ?? []).map((tab) => tab.id),
-          activeTabId: id,
-        }
-      );
+      return mainTabCards(shownView()?.tabGroups, id, drawerMode());
     },
     () => shownTabId() ?? undefined,
   );
@@ -1555,8 +1578,8 @@ export function App(props: {
     "space.overview": () => setOverview(true),
     "space.next": () => cycleSpace(1),
     "space.prev": () => cycleSpace(-1),
-    "pane.splitRight": () => pane({ kind: "split", direction: "row" }),
-    "pane.splitDown": () => pane({ kind: "split", direction: "col" }),
+    "pane.splitRight": () => splitByKey("right"),
+    "pane.splitDown": () => splitByKey("down"),
     "pane.focusNext": () => cyclePane(true),
     "pane.focusPrev": () => cyclePane(false),
     "pane.swapLeft": () => swap("left"),
@@ -2597,8 +2620,6 @@ export function App(props: {
   const paneInset = (tab: Tab_Serialize) =>
     tab.kind === "terminal" &&
     (tab.tree.kind === "split" && !drawerMode() ? "p-1" : "px-3 pt-2 pb-2");
-  /** One row of tabs in the top bar; a row per card only when split. */
-  const tabsOnTop = () => drawerMode() || !cards.many();
   const tabBar = (view: {
     tabs: () => readonly Tab_Serialize[];
     active: () => number | null;
@@ -2618,7 +2639,10 @@ export function App(props: {
                 return space()?.tabs.length ?? 0;
               },
               get canSplit() {
-                return (cards.layout()?.cards.length ?? 0) < MAX_CARDS;
+                return (
+                  !drawerMode() &&
+                  (cards.layout()?.cards.length ?? 0) < MAX_CARDS
+                );
               },
               split: (id, edge) => void splitOrOpen(id, edge),
               use: () => useCardOf(view.active()),
@@ -2668,7 +2692,7 @@ export function App(props: {
         remoteTabs?.focusTab(tabId);
         setDrawer(false);
       }}
-      terminalCwd={root()}
+      terminalCwd={openable(root())}
       shortcut={(id) => shortcut(id).split(" ").join(KEY_SEP)}
       onNewEditor={() => setDialog({ kind: "editor" })}
       onLaunchAgents={launchAgents}
@@ -2704,9 +2728,7 @@ export function App(props: {
         <div
           ref={surface}
           data-terminal-stack=""
-          data-cards={
-            drawerMode() ? undefined : tabsOnTop() ? "bare" : ""
-          }
+          data-cards={drawerMode() ? "phone" : ""}
           class="relative min-h-0 flex-1"
         >
           <div
@@ -2761,29 +2783,32 @@ export function App(props: {
               </Show>
             )}
           </For>
-          <Show when={!drawerMode()}>
-            <WorkspaceCards
-              model={cards}
-              active={shownTabId() ?? undefined}
-              drop={cardDrop()}
-              focus={focusTab}
-              resize={resizeCards}
-            >
-              {(card) =>
-                tabBar({
-                  tabs: () => {
-                    const ids = card().tabs;
-                    return (shownView()?.tabs ?? []).filter((tab) =>
-                      ids.includes(tab.id),
-                    );
-                  },
-                  active: () => card().activeTabId,
-                  compact: () => false,
-                  inCard: true,
-                })
-              }
-            </WorkspaceCards>
-          </Show>
+          <WorkspaceCards
+            model={cards}
+            active={shownTabId() ?? undefined}
+            drop={cardDrop()}
+            focus={focusTab}
+            split={
+              drawerMode()
+                ? undefined
+                : (id, edge) => void openBeside(id, edge)
+            }
+            resize={resizeCards}
+          >
+            {(card) =>
+              tabBar({
+                tabs: () => {
+                  const ids = card().tabs;
+                  return (shownView()?.tabs ?? []).filter((tab) =>
+                    ids.includes(tab.id),
+                  );
+                },
+                active: () => card().activeTabId,
+                compact: drawerMode,
+                inCard: true,
+              })
+            }
+          </WorkspaceCards>
         </div>
         <div ref={setBarSlot} class="contents" />
         <WorkspaceInputBar
@@ -2994,16 +3019,20 @@ export function App(props: {
               onClose={requestClose}
             />
           }
-          renderTabs={(compact) => (
-            <Show when={tabsOnTop()}>
-              {tabBar({
-                tabs: () => space()?.tabs ?? [],
-                active: () => space()?.activeTabId ?? null,
-                compact,
-                inCard: !drawerMode(),
-              })}
-            </Show>
-          )}
+          renderTabs={(compact) =>
+            tabBar({
+              // Until `TabBar` draws main tabs: the tab in front of each.
+              tabs: () => {
+                const view = space();
+                return (view?.tabs ?? []).filter(({ id }) => {
+                  const own = view?.tabGroups?.find((g) => g.tabs.includes(id));
+                  return !own || own.activeTabId === id;
+                });
+              },
+              active: () => space()?.activeTabId ?? null,
+              compact,
+            })
+          }
         />
       </Show>
       <main
