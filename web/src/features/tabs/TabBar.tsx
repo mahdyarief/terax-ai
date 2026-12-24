@@ -677,7 +677,11 @@ export function TabBar(props: {
     <div
       ref={scroll}
       data-tauri-drag-region
-      class="min-w-0 shrink scroll-pe-8 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      class={[
+        "min-w-0 shrink scroll-pe-8 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] pointer-coarse:scroll-pe-10 [&::-webkit-scrollbar]:hidden",
+        // On a phone the strip can be narrower than one name: see the tabs.
+        !!props.groups && "max-md:@container max-md:flex-1",
+      ]}
     >
       <div class="flex w-max items-center gap-0.5">
         <div
@@ -738,6 +742,8 @@ export function TabBar(props: {
                     data-tab-active={active() ? "true" : undefined}
                     class={[
                       "group relative z-[1] flex h-7 shrink-0 items-center rounded-none text-xs transition-colors",
+                      // The name ends before the + (40 px), not under it.
+                      !!main() && "max-md:max-w-[calc(100cqw-40px)]",
                       active()
                         ? "text-koma-fg"
                         : "text-koma-dim hover:bg-koma-hover hover:text-koma-fg",
