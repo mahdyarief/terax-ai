@@ -699,7 +699,9 @@ export function TabBar(props: {
       class={[
         "min-w-0 shrink scroll-pe-8 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] pointer-coarse:scroll-pe-10 [&::-webkit-scrollbar]:hidden",
         // On a phone the strip can be narrower than one name: see the tabs.
-        !!props.groups && "max-md:@container max-md:flex-1",
+        // Room for a name like OpenCode with its icon and the +; the name of the
+        // Space gives way to it.
+        !!props.groups && "max-md:@container max-md:min-w-34 max-md:flex-1",
       ]}
     >
       <div class="flex w-max items-center gap-0.5">
@@ -913,8 +915,6 @@ export function TabBar(props: {
                             <span
                               class={[
                                 "truncate",
-                                // An ellipsis would take a third of the room.
-                                !!main() && "max-md:text-clip",
                                 preview() && "italic",
                               ]}
                             >

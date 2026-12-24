@@ -70,7 +70,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   }
 
   return (
-    <div class="relative shrink-0">
+    <div class="relative shrink-0 max-md:min-w-0 max-md:shrink">
       <Show when={current()}>
         <button
           ref={trigger}
@@ -80,7 +80,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           aria-controls={props.open ? id : undefined}
           title={props.shortcut ? `Spaces · ${props.shortcut}` : "Spaces"}
           data-state={props.open ? "open" : "closed"}
-          class="flex h-7 shrink-0 items-center gap-2 rounded-md px-2 max-md:gap-1 max-md:px-1 text-muted-foreground/90 outline-none transition-colors hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
+          class="flex h-7 shrink-0 items-center gap-2 rounded-md px-2 max-md:max-w-full max-md:px-1 text-muted-foreground/90 outline-none transition-colors hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
           onClick={() => props.onOpenChange(!props.open)}
         >
           <span class="max-w-36 truncate text-xs max-md:max-w-16 font-medium">
@@ -90,7 +90,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
             icon={ArrowRight01Icon}
             size={14}
             strokeWidth={1.75}
-            class="shrink-0 opacity-65"
+            class="shrink-0 opacity-65 max-md:hidden"
           />
         </button>
         <Show when={props.open}>
