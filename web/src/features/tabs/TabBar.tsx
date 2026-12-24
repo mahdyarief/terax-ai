@@ -891,7 +891,14 @@ export function TabBar(props: {
                                 />
                               )}
                             </Show>
-                            <span class={["truncate", preview() && "italic"]}>
+                            <span
+                              class={[
+                                "truncate",
+                                // An ellipsis would take a third of the room.
+                                !!main() && "max-md:text-clip",
+                                preview() && "italic",
+                              ]}
+                            >
                               {labelOf(tab())}
                             </span>
                             <Show when={dirty()}>
