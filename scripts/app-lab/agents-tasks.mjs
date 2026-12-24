@@ -4,7 +4,7 @@
 // 1440 wide and one 390 with touch, on the same Space.
 //
 //   node scripts/app-lab/agents-tasks.mjs --binary PATH [--web DIR] [--cli PATH]
-//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped|reuse|approval|approval-cli|approval-space|small|install]
+//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped|reuse|approval|approval-cli|approval-space|small|install|groups|groups-walk|groups-walk-phone]
 //
 // --case freebuff runs only the Freebuff worker: the person copies and pastes.
 // --case monitor watches a Freebuff worker and one typed by hand: running,
@@ -16,6 +16,8 @@
 // --case small loses an approval request in a restart, deletes a Space with tabs and
 // opens a tab in place of a closed one.
 // --case install presses Install for missing agents; its npm is a stand-in.
+// --case groups starts four workers: one main tab per agent. --case groups-walk (and
+// groups-walk-phone) is one sitting of a person, from a Space with old tabs to a reload.
 // --case names starts a custom agent by its short name; nobody sees its id.
 //
 // The host runs as a headless test service on its own free port with a
@@ -34,6 +36,8 @@ import { reuseFlow } from "./reuse-flow.mjs";
 import { stoppedFlow } from "./stopped-flow.mjs";
 import { approvalFlow } from "./approval-flow.mjs";
 import { installFlow, prepareInstall } from "./install-flow.mjs";
+import { groupsFlow } from "./groups-flow.mjs";
+import { prepareWalk, walkFlow } from "./groups-walk.mjs";
 import { smallFlow } from "./small-flow.mjs";
 
 const HERE = import.meta.dirname;
@@ -258,6 +262,7 @@ exec "$(dirname "$0")/claude" "$@"
       REACH_FAKE_SCENARIO: this.options.case,
     };
     if (this.options.case === "install") prepareInstall(this, fakebin);
+    if (this.options.case.startsWith("groups-walk")) prepareWalk(this, BASE_ID);
   }
 
   async startVite() {
@@ -1308,7 +1313,7 @@ try {
   await run.startApp();
   if (["freebuff", "approval", "approval-cli", "approval-space"].includes(options.case)) run.base = run.base.replace("127.0.0.1", PLAIN_HOST);
   await run.openWindows();
-  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow, reuse: reuseFlow, approval: approvalFlow, install: installFlow, small: smallFlow, "approval-cli": (...all) => approvalFlow(...all, { cli: true }), "approval-space": (...all) => approvalFlow(...all, { own: true }) }[options.case] ?? flow)(run, check);
+  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow, reuse: reuseFlow, groups: groupsFlow, "groups-walk": walkFlow, "groups-walk-phone": (...all) => walkFlow(...all, { phone: true }), approval: approvalFlow, install: installFlow, small: smallFlow, "approval-cli": (...all) => approvalFlow(...all, { cli: true }), "approval-space": (...all) => approvalFlow(...all, { own: true }) }[options.case] ?? flow)(run, check);
   console.log("ALL PASS");
 } catch (error) {
   console.log(`FAIL case tasks: ${error.message}`);

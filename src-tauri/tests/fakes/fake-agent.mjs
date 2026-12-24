@@ -799,6 +799,25 @@ async function reuseCoordinator(session) {
     }
     event("error", { role, reason: `${name} was never done` });
   };
+  if (scenario().startsWith("groups")) {
+    const four = [["one", "opencode", "g one"], ["review", "codex", "g codex"], ["two", "opencode", "g two"], ["four", "codex", "g four"], ["five", "opencode", "g five"]];
+    for (const [at, [name, provider, brief]] of four.entries()) {
+      await gate(`spawn-${at + 1}`, 240_000);
+      await spawn(`s-${at + 1}`, name, provider, brief, { newWorker: true });
+    }
+    await finish("one");
+    await gate("assign-1", 240_000);
+    await assign("a-1", "one", "g again");
+    // It waits for the person's approval first: until then "one" is the old run.
+    await gate("again-runs", 240_000);
+    await finish("one");
+    await finish("four");
+    await gate("stop-four", 240_000);
+    await call("agent_stop", { name: "four", requestId: "g-stop" }, "stop-four");
+    await gate("assign-2", 240_000);
+    await assign("a-2", "one", "g third");
+    await sleep(300_000);
+  }
   await gate("begin", 240_000);
   await spawn("oc-1", "builder", "opencode", "oc one");
   await finish("builder");
@@ -962,7 +981,7 @@ async function runMcp() {
     });
   }
   if (scenario() === "stopped") await (role === "coordinator" ? stoppedCoordinator : stoppedWorker)(session);
-  if (scenario() === "reuse") {
+  if (/^(reuse|groups.*)$/.test(scenario())) {
     await (role === "coordinator" ? reuseCoordinator(session)
       : reuseWorker(async (message, artifact) =>
         (await session.callTool("task_report", { message, state: "done", ...(artifact ? { artifact } : {}) })).text));
@@ -1108,7 +1127,7 @@ async function runCliAgent() {
     event("error", { role, reason: "no CLI program in the report line" });
     process.exit(1);
   }
-  if (scenario() === "reuse") {
+  if (/^(reuse|groups.*)$/.test(scenario())) {
     await reuseWorker((message, file) => {
       const sent = shellRun(`${program} task report --message ${shq(message)} --state done${file ? ` --artifact ${shq(file)}` : ""}`);
       return sent.out + sent.err;
