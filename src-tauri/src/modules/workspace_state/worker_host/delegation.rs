@@ -1069,7 +1069,7 @@ fn free_worker<'a>(
 /// The answer to a spawn while such a worker is free. It says all that is
 /// needed, also to a caller that does not know this status.
 fn worker_free(run: &Live, cli: Option<&str>) -> Value {
-    let program = crate::modules::agent_adapters::reach::program(cli);
+    let named = crate::modules::agent_adapters::reach::named(cli);
     let name = &run.name;
     let quoted = crate::modules::agent_adapters::reach::program(Some(name));
     json!({
@@ -1077,7 +1077,7 @@ fn worker_free(run: &Live, cli: Option<&str>) -> Value {
         "name": name,
         "advice": format!(
             "No new worker was started: {name} has the same agent and is free. Give it this task \
-             with agent_assign, or run `{program} agent assign --tab {quoted} --brief <text> \
+             with agent_assign, or run{named} `terax agent assign --tab {quoted} --brief <text> \
              --request-id <id>`. Only if this must run at the same time or needs a clean start, \
              call agent_spawn again with newWorker true, or --new-worker on the command line; if \
              that is refused, end {name} with agent_stop first."
@@ -3144,7 +3144,7 @@ pub(super) mod tests {
         let answer = worker_free(&worker(&|_| {}), Some("/opt/terax cli"));
         assert_eq!((&answer["status"], &answer["name"]), (&json!("worker_free"), &json!("alpha")));
         let advice = answer["advice"].as_str().unwrap();
-        for part in ["agent_assign", "\"/opt/terax cli\" agent assign --tab \"alpha\"", "newWorker", "--new-worker"] {
+        for part in ["agent_assign", "(`terax` means \"/opt/terax cli\") `terax agent assign --tab \"alpha\"", "newWorker", "--new-worker"] {
             assert!(advice.contains(part), "{part}: {advice}");
         }
     }

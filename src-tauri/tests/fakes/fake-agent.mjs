@@ -326,25 +326,11 @@ function runCli(command, label) {
   return parsed;
 }
 
+// The CLI a text names: once for its `terax`, or as the way without the tools.
 function programFrom(text) {
-  for (const pattern of [
-    /propose them with `(.+?) agent spawn/,
-    /run the program (.+?) with agent spawn/,
-  ]) {
-    const match = text.match(pattern);
-    if (match) return decodeProgram(match[1]);
-  }
-  return null;
-}
-function reportProgramFrom(text) {
-  for (const pattern of [
-    /run: (.+?) task report/,
-    /run the program (.+?) with task report/,
-  ]) {
-    const match = text.match(pattern);
-    if (match) return decodeProgram(match[1]);
-  }
-  return null;
+  const match = /`terax` means ("(?:[^"\\]|\\.)*")/.exec(text) ?? /run the program (.+?) with (?:agent spawn|task report)/.exec(text);
+  if (match) return decodeProgram(match[1]);
+  return text.includes("`terax ") ? "terax" : null;
 }
 function decodeProgram(raw) {
   const text = raw.trim();
@@ -1056,7 +1042,7 @@ async function runCliAgent() {
     event("error", { role, reason: "agent wait did not see both reports" });
     process.exit(1);
   }
-  const program = reportProgramFrom(brief);
+  const program = programFrom(brief);
   if (!program) {
     event("error", { role, reason: "no CLI program in the report line" });
     process.exit(1);

@@ -921,7 +921,7 @@ mod tests {
         let text = start_text(&team, &settings, Reach::Cli(None)).unwrap();
         assert!(text.contains("You coordinate CLI workers in this Terax Space"));
         assert!(text.contains(
-            "terax agent spawn --tab <name> --title \"<title>\" --provider <agent> --brief \"<text>\" --request-id <id>"
+            "terax agent spawn --tab <name> --provider <agent> --brief \"<text>\" --request-id <id> [--title \"<title>\"] [--task <n>]"
         ));
         assert!(text.contains("terax agent wait"));
         assert!(text.contains("terax agent list"));

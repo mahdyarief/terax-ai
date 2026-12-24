@@ -53,7 +53,7 @@ process.stdin.on("data", (chunk) => {
 
 async function work(task) {
   process.stdout.write("\r\nWorking.\r\n");
-  const program = /run: ("(?:[^"\\]|\\.)*"|\S+) task report/.exec(task)?.[1];
+  const program = /`terax` means ("(?:[^"\\]|\\.)*")/.exec(task)?.[1] ?? "terax";
   log("task", { text: task, program: program ?? null });
   const terax = (args) => {
     const result = spawnSync("bash", ["-c", `${program} ${args}`], { encoding: "utf8" });
