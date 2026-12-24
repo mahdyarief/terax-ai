@@ -701,6 +701,40 @@ fn the_opencode_plugin_installs_both_parts_and_leaves_foreign_files() {
 }
 
 #[test]
+fn the_kilo_plugin_is_listed_in_its_own_file_beside_the_persons_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let path = config_path(home, "kilo").unwrap();
+    let list = home.join(".config/kilo").join(KILO_LIST_FILE);
+    let read = || std::fs::read_to_string(&list).unwrap();
+    let plan = |action| plan_in(home, "kilo", action);
+    let run = |action| apply_plan(&plan(action).unwrap()).unwrap();
+    run(Action::Install);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), KILO_TUI);
+    assert!(KILO_TUI.contains(KILO_FAMILY));
+    assert_eq!(parsed(&read())["plugin"], json!([KILO_LIST_ENTRY]));
+    // The entry is relative to the list and names the file that was written.
+    assert_eq!(list.with_file_name("terax-notifications").join("tui.js"), path);
+    assert!(!plan(Action::Install).unwrap().changed);
+    run(Action::Uninstall);
+    assert!(!path.exists() && !list.exists());
+
+    let mine = "{\n  // mine\n  \"theme\": \"nord\",\n  \"plugin\": [\"other\"]\n}\n";
+    std::fs::write(&list, mine).unwrap();
+    run(Action::Install);
+    let both = read();
+    assert!(both.contains("// mine") && both.contains("\"nord\""), "{both}");
+    assert!(both.contains("\"other\"") && both.contains(KILO_LIST_ENTRY), "{both}");
+    run(Action::Uninstall);
+    assert!(!read().contains("terax") && read().contains("// mine") && read().contains("\"other\""));
+
+    // A list it cannot read is left alone, and nothing else is written.
+    std::fs::write(&list, "{ mine").unwrap();
+    assert!(plan(Action::Install).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
 fn antigravity_hooks_are_a_named_set_beside_the_owners_own() {
     let spec = find("antigravity").unwrap();
     let path = Path::new("/x/hooks.json");
@@ -757,7 +791,7 @@ fn openclaude_and_commandcode_install_only_the_events_they_have() {
 }
 
 #[test]
-fn a_start_by_terax_does_what_the_enable_button_does_for_three_agents() {
+fn a_start_by_terax_does_what_the_enable_button_does_for_four_agents() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let status = |agent: &str| !plan_in(home, agent, Action::Install).unwrap().changed;
@@ -766,9 +800,10 @@ fn a_start_by_terax_does_what_the_enable_button_does_for_three_agents() {
     }
     assert_eq!(std::fs::read_dir(home).unwrap().count(), 0);
 
-    for (agent, program) in
-        [("opencode", "/opt/opencode"), ("openclaude", "openclaude"), ("commandcode", "/x/commandcode")]
-    {
+    for (agent, program) in [
+        ("opencode", "/opt/opencode"), ("openclaude", "openclaude"),
+        ("commandcode", "/x/commandcode"), ("kilo", "/opt/kilo"),
+    ] {
         let path = config_path(home, agent).unwrap();
         let button = plan_in(home, agent, Action::Install).unwrap().after;
         assert!(!status(agent));

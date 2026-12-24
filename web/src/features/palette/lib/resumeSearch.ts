@@ -27,6 +27,7 @@ const RESUME_AGENTS = new Set([
   "grok",
   "openclaude",
   "commandcode",
+  "kilo",
 ]);
 
 export type ResumeHistoryEntry = {

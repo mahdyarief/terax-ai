@@ -297,6 +297,15 @@ const OPENCODE_SERVER_FILE: &str = "index.js";
 const OPENCODE_SERVER: &str = "// terax-opencode-notifications-v1\n\
     export default { id: \"terax.notifications\", setup() {} };\n";
 
+const KILO_PLUGIN_DIR: &str = ".config/kilo/terax-notifications";
+const KILO_FAMILY: &str = "terax-kilo-notifications-v";
+const KILO_TUI: &str = include_str!("agent_kilo_tui.js");
+/// Kilo loads a terminal plugin only from a list in `tui.json` or `tui.jsonc`
+/// and reads both. The second one, because Kilo moves a person's older settings
+/// into `tui.json` only while that file does not exist.
+const KILO_LIST_FILE: &str = "tui.jsonc";
+const KILO_LIST_ENTRY: &str = "./terax-notifications/tui.js";
+
 /// Hook commands that older Terax versions wrote (OSC markers, a CONOUT$
 /// helper); recognised so an install migrates them.
 const LEGACY_MARKERS: [&str; 3] = ["notify;Terax;", "terax;notify", "__terax_notify"];
@@ -524,6 +533,44 @@ fn opencode_server(tui: &Path, action: Action, write: bool) -> Result<bool, Stri
     Ok(changed)
 }
 
+/// Brings Kilo's list of terminal plugins in line with `action`; returns
+/// whether that was, or would be, a change.
+fn kilo_list(tui: &Path, action: Action, write: bool) -> Result<bool, String> {
+    let path = tui
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", tui.display()))?
+        .with_file_name(KILO_LIST_FILE);
+    let existing = read_existing(&path)?;
+    let text = existing.as_deref().filter(|_| !blank(existing.as_deref()));
+    let ours = |item: &Value| item == KILO_LIST_ENTRY;
+    let after = match action {
+        Action::Install => {
+            agent_json::upsert(text.unwrap_or("{}\n"), &["plugin"], &json!(KILO_LIST_ENTRY), &ours)
+                .map(Some)
+        }
+        Action::Uninstall => match text {
+            None => Ok(existing.clone()),
+            Some(text) => agent_json::remove_matching(text, &["plugin"], &ours)
+                .map(|left| (left == text || left.trim() != "{}").then_some(left)),
+        },
+    }
+    .map_err(|error| format!("{}: {error}", path.display()))?;
+    let changed = after != existing;
+    if write && changed {
+        write_or_remove(&path, after.as_deref())?;
+    }
+    Ok(changed)
+}
+
+/// The second file of an agent whose plugin needs one beside its own.
+fn companion(agent: &str, path: &Path, action: Action, write: bool) -> Result<bool, String> {
+    match agent {
+        "opencode" => opencode_server(path, action, write),
+        "kilo" => kilo_list(path, action, write),
+        _ => Ok(false),
+    }
+}
+
 #[derive(Serialize, Debug, PartialEq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HooksPlan {
@@ -545,6 +592,7 @@ fn config_path(home: &Path, agent: &str) -> Result<PathBuf, String> {
     let (dir, file) = match agent {
         "pi" => (PI_EXTENSION_DIR, PI_EXTENSION_FILE),
         "opencode" => (OPENCODE_PLUGIN_DIR, OPENCODE_TUI_FILE),
+        "kilo" => (KILO_PLUGIN_DIR, OPENCODE_TUI_FILE),
         _ => {
             let spec = find(agent)?;
             (spec.dir, spec.file)
@@ -572,12 +620,13 @@ fn plan_at(
         pi_after(existing.as_deref(), action, path)?
     } else if agent == "opencode" {
         owned_after(existing.as_deref(), action, path, OPENCODE_FAMILY, OPENCODE_TUI.to_string())?
+    } else if agent == "kilo" {
+        owned_after(existing.as_deref(), action, path, KILO_FAMILY, KILO_TUI.to_string())?
     } else {
         json_after(find(agent)?, existing.as_deref(), action, windows, path)?
     };
-    // Asked first: a foreign server part refuses the plan before any write.
-    let server_changed = agent == "opencode" && opencode_server(path, action, false)?;
-    let changed = server_changed || after != existing;
+    // Asked first: a second file Terax may not edit refuses the plan before any write.
+    let changed = companion(agent, path, action, false)? || after != existing;
     Ok(HooksPlan {
         agent: agent.to_string(),
         action: action.as_str().to_string(),
@@ -670,9 +719,7 @@ fn apply_plan(plan: &HooksPlan) -> Result<(), String> {
     if !plan.changed {
         return Ok(());
     }
-    if plan.agent == "opencode" {
-        opencode_server(&path, Action::parse(&plan.action)?, true)?;
-    }
+    companion(&plan.agent, &path, Action::parse(&plan.action)?, true)?;
     if plan.after == plan.before {
         return Ok(());
     }
@@ -695,7 +742,7 @@ fn run_action(agent: &str, action: Action) -> Result<(), String> {
 
 /// Agents whose hooks Terax turns on itself when it starts them as a worker or
 /// coordinator; the others wait for a person to enable them.
-const TURNED_ON_AT_START: [&str; 3] = ["opencode", "openclaude", "commandcode"];
+const TURNED_ON_AT_START: [&str; 4] = ["opencode", "openclaude", "commandcode", "kilo"];
 
 /// Does what the Enable button does, before Terax starts `program`. A failure
 /// never stops the start: the next task then begins a new conversation.

@@ -145,6 +145,7 @@ fn formats_agent_labels_case_insensitively_with_fallback() {
         ("grok", "Grok"),
         ("openclaude", "OpenClaude"),
         ("commandcode", "CommandCode"),
+        ("kilo", "Kilo Code"),
         ("terax", "Terax"),
         ("foobar", "Foobar"),
         ("", "Agent"),

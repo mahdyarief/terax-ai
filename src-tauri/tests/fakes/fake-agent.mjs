@@ -158,7 +158,7 @@ function parseAgy(argv) {
 function parseOpencode(argv) {
   const p = { prompt: "", resume: null };
   for (let i = 0; i < argv.length; i++) {
-    if (["--version", "-V", "-v", "--help", "-h"].includes(argv[i])) helpVersion("opencode");
+    if (["--version", "-V", "-v", "--help", "-h"].includes(argv[i])) helpVersion(NAME);
     if (argv[i] === "--prompt") p.prompt = argv[++i] ?? usage("--prompt needs a value");
     else if (argv[i] === "--session") p.resume = argv[++i] ?? usage("--session needs a value");
     else usage(`unknown argument ${argv[i]}`);
@@ -213,7 +213,7 @@ function claudeServer(p) {
 }
 
 function decoder() {
-  const p = NAME === "codex" ? parseCodex(ARGV) : NAME === "claude" ? parseClaude(ARGV) : NAME === "opencode" ? parseOpencode(ARGV) : parseAgy(ARGV);
+  const p = NAME === "codex" ? parseCodex(ARGV) : NAME === "claude" ? parseClaude(ARGV) : ["opencode", "kilo"].includes(NAME) ? parseOpencode(ARGV) : parseAgy(ARGV);
   const server = NAME === "codex" ? codexServer(p) : NAME === "claude" ? claudeServer(p) : null;
   return { p, server };
 }
@@ -1013,7 +1013,7 @@ async function approvalCoordinator(call) {
   for (let n = 1; n < 20; n++) {
     await gate(`ask-${n}`, 240_000);
     const ask = n === 1 && call.first ? call.first : call.spawn;
-    event("asked", { role, n, answer: await ask({ name: `w${n}`, provider: "opencode", brief: `Stand by ${n}.`, requestId: `ap-${n}` }) });
+    event("asked", { role, n, answer: await ask({ name: `w${n}`, provider: n === 2 ? "kilo" : "opencode", brief: `Stand by ${n}.`, requestId: `ap-${n}` }) });
     event("waited", { role, n, answer: await call.wait(1) });
   }
 }

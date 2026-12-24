@@ -1,7 +1,12 @@
 import { normalizeAgentSettings } from "@/features/agents/lib/profiles";
 import { AgentMark } from "@/features/header/AgentMark";
 import { SidebarRail } from "@/features/sidebar/SidebarRail";
-import { BotIcon, ClaudeIcon, CommandIcon } from "@hugeicons/core-free-icons";
+import {
+  BotIcon,
+  ClaudeIcon,
+  CodeIcon,
+  CommandIcon,
+} from "@hugeicons/core-free-icons";
 import { cleanup, render } from "@solidjs/testing-library";
 import { afterEach, expect, it } from "vitest";
 import { AgentGlyph } from "../tabPresentation";
@@ -12,10 +17,11 @@ const shape = (root: Element | null) =>
 const drawn = (icon: typeof BotIcon) => icon.map(([, path]) => path.d);
 const robot = drawn(BotIcon);
 
-it("draws OpenClaude and CommandCode the same everywhere", () => {
+it("draws OpenClaude, CommandCode and Kilo Code the same everywhere", () => {
   for (const [agent, icon] of [
     ["openclaude", ClaudeIcon],
     ["commandcode", CommandIcon],
+    ["kilo", CodeIcon],
   ] as const) {
     const ui = render(() => (
       <>

@@ -108,6 +108,7 @@ export const BUILTIN_AGENTS: readonly BuiltinAgent[] = [
     integration: "commandcode",
     icon: "commandcode",
   },
+  { id: "kilo", label: "Kilo Code", integration: null, icon: "opencode" },
 ];
 
 /** What a user changed about a built-in agent. */

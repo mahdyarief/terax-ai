@@ -39,6 +39,11 @@ export const AGENT_LAUNCHERS = [
     label: "CommandCode",
     supportsHooks: true,
   },
+  {
+    id: "kilo",
+    label: "Kilo Code",
+    supportsHooks: false,
+  },
 ] as const;
 
 export type AgentLauncherId = (typeof AGENT_LAUNCHERS)[number]["id"];

@@ -20,6 +20,7 @@ const agents = [
   "opencode",
   "openclaude",
   "commandcode",
+  "kilo",
 ] as const;
 
 export function AgentAlerts() {

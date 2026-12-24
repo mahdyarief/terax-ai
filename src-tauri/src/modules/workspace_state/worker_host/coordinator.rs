@@ -937,7 +937,7 @@ mod tests {
         let text = start_text(&team, &named, Reach::Cli(None)).unwrap();
         let pastes = "(the person pastes its task, no setting changes that)";
         let line = format!(
-            "freebuff {pastes}, openclaude, commandcode, command-code, night-shift {pastes}."
+            "freebuff {pastes}, openclaude, commandcode, kilo, command-code, night-shift {pastes}."
         );
         assert!(text.contains(&line) && !text.contains("custom-"), "{text}");
         let custom = Team {

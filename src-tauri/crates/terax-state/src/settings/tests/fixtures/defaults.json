@@ -116,6 +116,15 @@
           "kind": "argument"
         },
         "modelFlag": "--model"
+      },
+      {
+        "id": "kilo",
+        "command": "kilo",
+        "brief": {
+          "kind": "flag",
+          "flag": "--prompt"
+        },
+        "modelFlag": "--model"
       }
     ],
     "stored": null

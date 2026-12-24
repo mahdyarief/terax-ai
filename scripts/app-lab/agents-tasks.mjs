@@ -208,7 +208,7 @@ class Run {
     for (const file of fs.readdirSync(FAKES)) {
       const target = path.join(fakebin, file);
       fs.copyFileSync(path.join(FAKES, file), target);
-      if (["codex", "claude", "agy", "opencode", "foreign-daemon", "noconnect.py", "wrong-terax", "freebuff-auth"].includes(file)) fs.chmodSync(target, 0o755);
+      if (["codex", "claude", "agy", "opencode", "kilo", "foreign-daemon", "noconnect.py", "wrong-terax", "freebuff-auth"].includes(file)) fs.chmodSync(target, 0o755);
     }
     const cliWrapper = path.join(fakebin, "terax");
     fs.writeFileSync(cliWrapper, `#!/bin/sh\nexec ${JSON.stringify(this.options.cli)} "$@"\n`);

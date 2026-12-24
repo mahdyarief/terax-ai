@@ -132,6 +132,8 @@ const PROGRAMS: Record<string, string> = {
   // Both read the project file of Claude.
   openclaude: "claude",
   commandcode: "claude",
+  // It reads the project file of OpenCode beside its own.
+  kilo: "opencode",
 };
 
 /** The agent whose project file this one reads, if Terax knows it. */

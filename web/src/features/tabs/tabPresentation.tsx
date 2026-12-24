@@ -85,7 +85,7 @@ function brand(name: string | null) {
   const value = name?.toLowerCase() ?? "";
   if (value.includes("claude")) return ClaudeIcon;
   if (value.includes("gemini")) return GoogleGeminiIcon;
-  if (value.includes("opencode")) return CodeIcon;
+  if (value.includes("opencode") || value.includes("kilo")) return CodeIcon;
   if (value.includes("grok")) return Grok02Icon;
   if (value.includes("commandcode")) return CommandIcon;
   if (/codex|gpt|openai/.test(value)) return ChatGptIcon;

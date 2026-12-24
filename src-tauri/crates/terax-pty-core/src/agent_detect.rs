@@ -37,6 +37,8 @@ pub const DEFAULT_AGENTS: &[(&str, &str)] = &[
     ("freebuff", "freebuff"),
     ("openclaude", "openclaude"),
     ("commandcode", "commandcode"),
+    ("kilo", "kilo"),
+    ("kilo", "kilocode"),
     ("gemini", "gemini"),
 ];
 
@@ -968,7 +970,7 @@ mod tests {
 
     #[test]
     fn arms_on_opencode_and_grok_commands() {
-        for agent in ["opencode", "grok", "openclaude", "commandcode"] {
+        for agent in ["opencode", "grok", "openclaude", "commandcode", "kilo"] {
             let mut d = AgentDetector::new();
             assert_eq!(
                 run(&mut d, &osc(&format!("133;C;{agent}"))),

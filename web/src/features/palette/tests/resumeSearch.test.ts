@@ -145,7 +145,7 @@ describe("isResumableHistory", () => {
     expect(
       isResumableHistory(history({ agent: "codex", sessionId: "abc-1" })),
     ).toBe(true);
-    for (const agent of ["openclaude", "commandcode"])
+    for (const agent of ["openclaude", "commandcode", "kilo"])
       expect(isResumableHistory(history({ agent }))).toBe(true);
     expect(isResumableHistory(history({ sessionId: "--resume" }))).toBe(false);
     expect(isResumableHistory(history({ sessionId: "a b" }))).toBe(false);

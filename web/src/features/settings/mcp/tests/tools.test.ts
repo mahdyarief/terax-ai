@@ -23,6 +23,7 @@ it("gives OpenClaude and CommandCode the project file of Claude", () => {
     freebuff: "freebuff",
     openclaude: "claude",
     commandcode: "claude",
+    kilo: "opencode",
   });
   // The file keeps Claude's icon, whatever the order of the agents is.
   const [target] = toolTargets(

@@ -851,6 +851,8 @@ mod tests {
         for (id, settings_file, event, resume, first) in [
             ("opencode", ".config/opencode/plugins/terax-notifications/tui.js",
                 "UserPromptSubmit", "--session", &["--prompt", "first"][..]),
+            ("kilo", ".config/kilo/terax-notifications/tui.js",
+                "UserPromptSubmit", "--session", &["--prompt", "first"]),
             ("openclaude", ".openclaude/settings.json", "UserPromptSubmit", "--resume",
                 &["first"]),
             ("commandcode", ".commandcode/settings.json", "Stop", "--session",

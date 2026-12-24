@@ -68,7 +68,7 @@ struct Continue {
 
 /// Checked against each CLI's own `--help` on 2026-12-23 (claude 2.1.357,
 /// codex 0.180.0, opencode 2.6.7, agy 1.6.1) or its documentation (pi, gemini,
-/// grok); openclaude 0.39.2 and commandcode 1.100.3 on 2026-12-24. An option that is not listed could be a subcommand, choose another
+/// grok); openclaude 0.39.2 and commandcode 1.100.3 and kilo 7.11.3 on 2026-12-24. An option that is not listed could be a subcommand, choose another
 /// session or swallow the id, so it starts a new conversation. For opencode
 /// that includes `--server` and `--standalone`: another server may not have the
 /// session, and opencode silently creates one for an id it does not know.
@@ -176,6 +176,16 @@ const CONTINUE: &[Continue] = &[
             brief: None,
         }),
     },
+    Continue {
+        agent: AgentName::Kilo,
+        program: "kilo",
+        give: Give::Option("--session"),
+        follow_up: Some(FollowUp {
+            flags: &["--auto", "--mini", "--no-replay", "--print-logs"],
+            valued: &["--agent", "--log-level", "-m", "--model"],
+            brief: Some("--prompt"),
+        }),
+    },
 ];
 
 /// The argv that resumes `session_id` for `agent`; `None` for an id Terax may
@@ -272,6 +282,7 @@ mod tests {
             (AgentName::Antigravity, vec!["agy", "--conversation", id]),
             (AgentName::OpenClaude, vec!["openclaude", "--resume", id]),
             (AgentName::CommandCode, vec!["commandcode", "--session", id]),
+            (AgentName::Kilo, vec!["kilo", "--session", id]),
         ] {
             assert_eq!(
                 resume_argv(agent, id),
@@ -401,6 +412,10 @@ mod tests {
             argv("opencode", opencode(&["--auto", "--log-level", "warn"]), None),
             ["/opt/opencode", "--auto", "--log-level", "warn", "--session", "ses_1", "--prompt",
                 "next task"]
+        );
+        assert_eq!(
+            argv("kilo", flagged("/opt/kilo", &["--auto"], "--prompt"), Some("a/b")),
+            ["/opt/kilo", "--auto", "--session", "ses_1", "--model", "a/b", "--prompt", "next task"]
         );
         let agy = |args: &[&str]| flagged("agy", args, "--prompt-interactive");
         assert_eq!(

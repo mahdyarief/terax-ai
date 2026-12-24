@@ -76,6 +76,7 @@ pub fn builtin_agents() -> Vec<BuiltinAgent> {
         builtin(FREEBUFF, FREEBUFF, manual(), None),
         builtin("openclaude", "openclaude", Argument, Some("--model")),
         builtin("commandcode", "commandcode", Argument, Some("--model")),
+        builtin("kilo", "kilo", flag("--prompt"), Some("--model")),
     ]
 }
 

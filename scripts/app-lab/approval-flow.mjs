@@ -1,6 +1,9 @@
 // agents-tasks.mjs --case approval[-cli]: a worker proposal that waits for the
 // person is on the page wherever they are, and the coordinator says so once.
 // The coordinator has the MCP server, or with approval-cli only the CLI.
+// The second worker is Kilo Code, which starts as any built-in agent.
+import fs from "node:fs";
+import path from "node:path";
 
 export async function approvalFlow(run, check, cli) {
   const { wide, narrow } = run;
@@ -10,7 +13,7 @@ export async function approvalFlow(run, check, cli) {
     for (const [name, page] of on) {
       const text = await run.wait(`${when}: ${name} asks for ${worker}`, 10_000, async () => {
         const seen = (await bar(page).innerText({ timeout: 1000 })).replace(/\s+/g, " ");
-        return seen.includes(`${worker} (OpenCode)`) && (space === undefined || seen.includes("In Space Default") === space) ? seen : null;
+        return seen.includes(`${worker} (${worker === "w2" ? "Kilo Code" : "OpenCode"})`) && (space === undefined || seen.includes("In Space Default") === space) ? seen : null;
       });
       check(`${when}: ${name} asks for ${worker}`, /Decline Approve 1/.test(text), text);
       if (space !== undefined) check(`${when}: ${name} ${space ? "names the Space" : "does not name its own Space"}`, text.includes("In Space Default") === space, text);
@@ -87,5 +90,11 @@ export async function approvalFlow(run, check, cli) {
     return (await wide.getByRole("tab").allInnerTexts()).some((tab) => tab.includes(two));
   });
   check("the approved worker has its tab", true);
+  await run.waitEvent("the kilo stand-in runs", (e) => e.agent === "kilo");
+  const kilo = path.join(run.home, ".config/kilo");
+  check("Kilo Code got its task with --prompt and the plugin that reports its state",
+    fs.existsSync(path.join(kilo, "terax-notifications/tui.js")) &&
+      JSON.parse(fs.readFileSync(path.join(kilo, "tui.jsonc"), "utf8")).plugin[0] === "./terax-notifications/tui.js");
+  await run.shot("approval-3-kilo");
   check("no page errors", run.pageErrors.length === 0, run.pageErrors.slice(0, 2).join(" | "));
 }

@@ -10,6 +10,7 @@ const LABELS: Record<string, string> = {
   freebuff: "Freebuff",
   openclaude: "OpenClaude",
   commandcode: "CommandCode",
+  kilo: "Kilo Code",
 };
 
 /** The icon chosen for a custom agent; anything else names its own. */

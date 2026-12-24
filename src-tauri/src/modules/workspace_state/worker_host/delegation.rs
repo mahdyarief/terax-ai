@@ -2164,7 +2164,7 @@ pub(super) mod tests {
                 json!({}),
                 "unknown_agent:provider is required. Agents turned on: claude, codex, antigravity, \
                  pi, opencode, grok, freebuff (the person pastes its task, no setting changes that), \
-                 openclaude, commandcode.",
+                 openclaude, commandcode, kilo.",
             ),
             (json!({"role":"gone"}), "unknown_role"),
             (json!({"role":"review","provider":"claude"}), "provider_mismatch"),
@@ -3362,7 +3362,7 @@ pub(super) mod tests {
                 c.propose(&ask, &role_less_team(), &settings).unwrap_err(),
                 "unknown_agent:Agents turned on: claude, codex, antigravity, pi, opencode, grok, \
                  freebuff (the person pastes its task, no setting changes that), openclaude, commandcode, \
-                 command-code."
+                 kilo, command-code."
             );
         }
     }

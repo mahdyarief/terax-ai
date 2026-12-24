@@ -14,7 +14,7 @@ import { Match, Switch } from "solid-js";
 function agentGlyph(agent: string) {
   if (agent.includes("claude")) return ClaudeIcon;
   if (agent.includes("gemini")) return GoogleGeminiIcon;
-  if (agent.includes("opencode")) return CodeIcon;
+  if (agent.includes("opencode") || agent.includes("kilo")) return CodeIcon;
   if (agent.includes("grok")) return Grok02Icon;
   if (agent.includes("commandcode")) return CommandIcon;
   if (
