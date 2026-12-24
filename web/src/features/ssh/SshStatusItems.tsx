@@ -121,7 +121,7 @@ export function SshStatusItems() {
                     />
                   )}
                 </Show>
-                <span>
+                <span class={summary().shown.length ? "" : "max-md:sr-only"}>
                   {summary().shown.length === 0
                     ? "SSH"
                     : `SSH: ${summary().shown.length} hosts`}

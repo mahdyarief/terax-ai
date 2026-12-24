@@ -103,6 +103,7 @@ vi.mock("@/web/remoteApi", () => ({
 function mockTopics(options: {
   tabs: unknown[];
   activeTabId?: number;
+  tabMru?: number[];
   settings?: Record<string, unknown>;
 }) {
   vi.mocked(useTopic).mockImplementation(((name: string) => {
@@ -119,7 +120,7 @@ function mockTopics(options: {
       return {
         value: {
           activeTabId: options.activeTabId ?? 1,
-          tabMru: [options.activeTabId ?? 1],
+          tabMru: options.tabMru ?? [options.activeTabId ?? 1],
           tabs: options.tabs,
         },
       };
@@ -329,4 +330,26 @@ it("remote /app/ resume palette hides history rows when the setting is off", asy
   await openResumePalette(false);
   expect(await screen.findByText("No resumable history")).toBeTruthy();
   expect(screen.queryByRole("option", { name: /Fix login/ })).toBeNull();
+});
+
+it.each([
+  [
+    "the repository under review",
+    { id: 2, kind: "review", title: "Review", repoRoot: "/work/repo" },
+    "repo",
+  ],
+  [
+    "the last terminal's folder for a tab without one",
+    { id: 2, kind: "preview", title: "Preview", url: "http://localhost:1" },
+    "work",
+  ],
+])("the status bar shows %s", async (_name, tab, folder) => {
+  mockTopics({ tabs: [terminal(1), tab], activeTabId: 2, tabMru: [2, 1] });
+  render(() => <App registry={registry} />);
+  await vi.dynamicImportSettled();
+  const crumbs = screen.getByRole("navigation", { name: "breadcrumb" });
+  expect(
+    [...crumbs.querySelectorAll("button")].at(-1)?.textContent,
+  ).toBe(folder);
+  expect(screen.queryByText("no directory")).toBeNull();
 });

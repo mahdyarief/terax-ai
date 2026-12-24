@@ -24,6 +24,10 @@ export function agentCommandFor(
   );
 }
 
+/** Drops only the folder of the program: every option stays readable. */
+export const shortCommand = (command: string) =>
+  command.replace(/^[^\s='"]*[\\/](?=[^\s\\/])/, "…/");
+
 const APPROVALS = [
   { value: "ask", label: "Ask permission" },
   { value: "always", label: "Always allow" },
@@ -193,10 +197,23 @@ export default function StartCoordinator(props: StartCoordinatorProps) {
         </div>
         <p class="break-words text-koma-dim">
           Turns on workers for this Space, opens {label()} in a new tab and
-          tells it how to use them. Runs:{" "}
-          <code class="break-all">
-            {[command(), props.added?.[selectedId()]].filter(Boolean).join(" ")}
-          </code>
+          tells it how to use them.
+          {/* Without the host's answer the added options are not known. */}
+          <Show when={props.added}>
+            {(added) => {
+              const full = () =>
+                [command(), added()[selectedId()]].filter(Boolean).join(" ");
+              return (
+                <>
+                  {" "}
+                  Runs:{" "}
+                  <code class="break-words" title={full()}>
+                    {shortCommand(full())}
+                  </code>
+                </>
+              );
+            }}
+          </Show>
         </p>
       </Show>
       <Show when={allowed() && (props.agents ?? []).length > 0}>
