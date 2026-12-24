@@ -853,7 +853,7 @@ mod tests {
                 "UserPromptSubmit", "--session", &["--prompt", "first"][..]),
             ("openclaude", ".openclaude/settings.json", "UserPromptSubmit", "--resume",
                 &["first"]),
-            ("commandcode", ".commandcode/settings.json", "Stop", "--resume",
+            ("commandcode", ".commandcode/settings.json", "Stop", "--session",
                 &["--trust", "--yolo", "--skip-onboarding", "first"]),
         ] {
             let dir = tempfile::tempdir().unwrap();

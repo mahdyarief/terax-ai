@@ -322,7 +322,7 @@ mod tests {
         let all = "--trust --yolo --skip-onboarding";
         for (args, expected) in [
             (&[][..], format!("{all} do it")),
-            (&["--resume", "s-1"], format!("{all} --resume s-1 do it")),
+            (&["--session", "s-1"], format!("{all} --session s-1 do it")),
             (&["--yolo"], "--trust --skip-onboarding --yolo do it".into()),
             (&["--skip-onboarding", "--yolo", "--trust"],
                 "--skip-onboarding --yolo --trust do it".into()),

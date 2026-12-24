@@ -68,7 +68,7 @@ struct Continue {
 
 /// Checked against each CLI's own `--help` on 2026-12-23 (claude 2.1.357,
 /// codex 0.180.0, opencode 2.6.7, agy 1.6.1) or its documentation (pi, gemini,
-/// grok); openclaude 0.39.2 and commandcode 1.100.1 on 2026-12-24. An option that is not listed could be a subcommand, choose another
+/// grok); openclaude 0.39.2 and commandcode 1.100.3 on 2026-12-24. An option that is not listed could be a subcommand, choose another
 /// session or swallow the id, so it starts a new conversation. For opencode
 /// that includes `--server` and `--standalone`: another server may not have the
 /// session, and opencode silently creates one for an id it does not know.
@@ -165,7 +165,8 @@ const CONTINUE: &[Continue] = &[
     Continue {
         agent: AgentName::CommandCode,
         program: "commandcode",
-        give: Give::Option("--resume"),
+        // Its `--resume` opens the session but drops the task after it.
+        give: Give::Option("--session"),
         follow_up: Some(FollowUp {
             flags: &[
                 "--accept-edits", "--dangerously-skip-permissions", "--local-only",
@@ -270,7 +271,7 @@ mod tests {
             (AgentName::Grok, vec!["grok", "--resume", id]),
             (AgentName::Antigravity, vec!["agy", "--conversation", id]),
             (AgentName::OpenClaude, vec!["openclaude", "--resume", id]),
-            (AgentName::CommandCode, vec!["commandcode", "--resume", id]),
+            (AgentName::CommandCode, vec!["commandcode", "--session", id]),
         ] {
             assert_eq!(
                 resume_argv(agent, id),
@@ -331,8 +332,8 @@ mod tests {
         );
         assert_eq!(
             argv("commandcode", "/opt/commandcode", &["--yolo", "--trust"]),
-            ["/opt/commandcode", "--skip-onboarding", "--yolo", "--trust", "--resume", "s-1", "--model", "m",
-                "next task"]
+            ["/opt/commandcode", "--skip-onboarding", "--yolo", "--trust", "--session", "s-1",
+                "--model", "m", "next task"]
         );
     }
 
