@@ -3536,8 +3536,6 @@ export type SpaceView_Deserialize = {
 	tabMru: number[],
 	/**  A tab in no group is a main tab of its own. */
 	tabGroups?: TabGroup_Deserialize[],
-	/**  shortcut: see `Space::card_layout`; goes when the page draws `tab_groups`. */
-	cards?: WorkspaceLayout | null,
 };
 
 export type SpaceView_Serialize = {
@@ -3546,8 +3544,6 @@ export type SpaceView_Serialize = {
 	tabMru: number[],
 	/**  A tab in no group is a main tab of its own. */
 	tabGroups?: TabGroup_Serialize[],
-	/**  shortcut: see `Space::card_layout`; goes when the page draws `tab_groups`. */
-	cards?: WorkspaceLayout,
 };
 
 export type SplitDir = "row" | "col";

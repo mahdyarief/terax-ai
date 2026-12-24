@@ -159,9 +159,10 @@ fn a_page_sees_only_its_tabs_and_its_own_choice_in_front() {
     let (mut ws, t) = workspace(4);
     split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
     let space = &ws.spaces[0];
-    let Some(WorkspaceLayout::Split { children, .. }) = space.card_layout(&[t[0], t[1], t[3]], Some(t[3])) else { panic!() };
-    assert_eq!(children[0], WorkspaceLayout::Card(Card { tabs: vec![t[0], t[3]], active_tab_id: t[3] }));
-    assert!(space.card_layout(&[t[0], t[3]], None).is_none());
+    let layout = |tabs: &[TabId], active| space.groups(tabs, active).into_iter().find_map(|group| group.layout);
+    let Some(WorkspaceLayout::Split { children, .. }) = layout(&[t[0], t[1], t[3]], Some(t[1])) else { panic!() };
+    assert_eq!(children[1], WorkspaceLayout::Card(Card { tabs: vec![t[1]], active_tab_id: t[1] }));
+    assert!(layout(&[t[0], t[3]], None).is_none());
 }
 
 #[test]

@@ -422,9 +422,6 @@ impl WorkspaceService {
             if !groups.is_empty() {
                 view["tabGroups"] = serde_json::json!(groups);
             }
-            if let Some(cards) = space.card_layout(&tab_ids, active_tab_id) {
-                view["cards"] = serde_json::json!(cards);
-            }
             Ok(view)
         });
         match result {

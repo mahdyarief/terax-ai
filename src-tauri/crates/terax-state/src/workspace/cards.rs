@@ -58,13 +58,6 @@ impl WorkspaceLayout {
         children.iter_mut().find_map(|c| c.ratios_mut(split))
     }
 
-    pub(super) fn first_card_mut(&mut self) -> Option<&mut Card> {
-        match self {
-            Self::Card(card) => Some(card),
-            Self::Split { children, .. } => children.first_mut()?.first_card_mut(),
-        }
-    }
-
     pub(super) fn same_card(&self, tab: TabId, other: TabId) -> bool {
         self.cards().iter().any(|c| c.tabs.contains(&tab) && c.tabs.contains(&other))
     }

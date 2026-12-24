@@ -273,19 +273,6 @@ impl Space {
             self.sync_groups();
         }
     }
-
-    /// shortcut: one tree over every tab, for pages that do not draw `tab_groups`
-    /// yet; goes with `SpaceView::cards` when they do.
-    pub fn card_layout(&self, tabs: &[TabId], active: Option<TabId>) -> Option<WorkspaceLayout> {
-        let groups = self.groups(tabs, active);
-        let in_front = |group: &&TabGroup| active.is_some_and(|id| group.tabs.contains(&id));
-        let mut split = groups.iter().filter(|group| group.layout.is_some());
-        let group = split.clone().find(in_front).or_else(|| split.next())?;
-        let mut tree = group.layout.clone()?;
-        let others = tabs.iter().copied().filter(|id| !group.tabs.contains(id));
-        tree.first_card_mut()?.tabs.extend(others);
-        self.repair_cards(tree, tabs, active)
-    }
 }
 
 /// Moves `item` to the gap `gap` of `list`.

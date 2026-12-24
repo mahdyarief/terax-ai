@@ -428,9 +428,6 @@ pub struct SpaceView<'a> {
     /// A tab in no group is a main tab of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tab_groups: Vec<groups::TabGroup>,
-    /// shortcut: see `Space::card_layout`; goes when the page draws `tab_groups`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cards: Option<cards::WorkspaceLayout>,
 }
 
 impl Space {
@@ -581,7 +578,6 @@ impl Workspace {
             active_tab_id: space.active_tab_id,
             tab_mru: space.tab_switcher_order(),
             tab_groups: space.tab_groups.clone(),
-            cards: space.card_layout(&space.tab_ids(), space.active_tab_id),
         })
     }
 

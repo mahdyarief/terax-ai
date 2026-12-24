@@ -1767,8 +1767,7 @@ mod tests {
         let group = &view["tabGroups"][0];
         assert_eq!(group["activeTabId"], fixture.tab_a);
         assert_eq!(group["layout"]["children"][1]["activeTabId"], fixture.tab_a);
-        assert_eq!(view["cards"]["children"][0]["activeTabId"], fixture.tab_b);
-        assert_eq!(view["cards"]["children"][1]["activeTabId"], fixture.tab_a);
+        assert_eq!(group["layout"]["children"][0]["activeTabId"], fixture.tab_b);
     }
 
     #[test]
