@@ -1,0 +1,87 @@
+// agents-tasks.mjs --case approval[-cli]: a worker proposal that waits for the
+// person is on the page wherever they are, and the coordinator says so once.
+// The coordinator has the MCP server, or with approval-cli only the CLI.
+
+export async function approvalFlow(run, check, cli) {
+  const { wide, narrow } = run;
+  const pages = [["wide", wide], ["narrow", narrow]];
+  const bar = (page) => page.getByRole("region", { name: "Approval", exact: true });
+  const asks = async (when, worker, { space, on = pages } = {}) => {
+    for (const [name, page] of on) {
+      const text = await run.wait(`${when}: ${name} asks for ${worker}`, 10_000, async () => {
+        const seen = (await bar(page).innerText({ timeout: 1000 })).replace(/\s+/g, " ");
+        return seen.includes(`${worker} (OpenCode)`) ? seen : null;
+      });
+      check(`${when}: ${name} asks for ${worker}`, /Decline Approve 1/.test(text), text);
+      if (space !== undefined) check(`${when}: ${name} ${space ? "names the Space" : "does not name its own Space"}`, text.includes("In Space Default") === space, text);
+      const box = await bar(page).getByRole("button", { name: "Approve 1", exact: true }).boundingBox();
+      const { width, height } = page.viewportSize();
+      check(`${when}: ${name} has Approve on the screen`, box && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= height, JSON.stringify(box));
+    }
+  };
+  const gone = async (when) => {
+    for (const [name, page] of pages) {
+      await run.wait(`${when}: ${name} asks no more`, 10_000, async () => !(await bar(page).isVisible()));
+      check(`${when}: ${name} asks no more`, true);
+    }
+  };
+  let n = 0;
+  const propose = async () => {
+    run.open(`ask-${++n}`);
+    const mine = (event) => (e) => e.event === event && e.n === n;
+    const asked = await run.waitEvent(`proposal ${n}`, mine("asked"));
+    check(`proposal ${n} waits for the person`, asked.answer.status === "pending_review" && /tell them once to press Approve/.test(asked.answer.next), asked.answer.next);
+    const waited = await run.waitEvent(`wait ${n}`, mine("waited"));
+    check(`waiting says that a person must approve proposal ${n}, and where`, /^A person must approve a worker: tell them once to press Approve in the bar at the bottom/.test(waited.answer.next), waited.answer.next);
+    return `w${n}`;
+  };
+  /** The Space that a page of its own opens, which is not the coordinator's. */
+  const spaceOf = async (tag, name, page, id) => {
+    const answer = await run.selectSpace(page, tag, id);
+    if (answer.error) throw new Error(`${name}: ${answer.error}`);
+  };
+
+  const panel = await run.openPanel(wide);
+  await run.choose(wide, "Coordinator agent", cli ? "OpenCode" : "Codex");
+  await panel.getByRole("button", { name: "Start", exact: true }).click();
+
+  const one = await propose();
+  await asks("beside the open panel", one, { space: false });
+  await run.shot("approval-1-same-space");
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
+  await asks("with the panel closed", one);
+
+  const other = run.workspaceFrames.findLast((frame) => frame.label === "wide").spaces.find((space) => space.id !== "default");
+  if (!other) throw new Error("there is no second Space");
+  for (const [name, page] of pages) await spaceOf(name, name, page, other.id);
+  await asks("in another Space", one, { space: true });
+  await run.shot("approval-2-other-space");
+  for (const [, page] of pages) await page.reload();
+  for (const [name, page] of pages) await run.waitAppReady(page, name);
+  await asks("after a reload", one);
+
+  // Saving the coordinator's settings takes nothing off the page.
+  const { stamp } = run.workspaceFrames.findLast((frame) => frame.label === "wide");
+  const act = (action) => wide.evaluate((request) => globalThis.__TAURI_INTERNALS__.invoke("orchestration_workers", { request }), {
+    spaceId: "default", bootId: stamp.bootId, activationEpoch: 1, action,
+  });
+  const { team } = await act({ kind: "settings" });
+  const saved = await act({ kind: "saveSettings", team });
+  check("the settings were saved", saved.team.revision === team.revision + 1);
+  await wide.waitForTimeout(1000);
+  await asks("after saved settings", one);
+
+  await bar(narrow).getByRole("button", { name: "Decline", exact: true }).click();
+  await gone("after Decline");
+  const two = await propose();
+  await asks("the next proposal", two);
+  const approval = await run.approveIn(narrow);
+  check("the phone approves it", !approval.error, approval.error);
+  await gone("after Approve");
+  await run.wait("the worker's tab", 15_000, async () => {
+    await spaceOf("wide", "wide", wide, "default");
+    return (await wide.getByRole("tab").allInnerTexts()).some((tab) => tab.includes(two));
+  });
+  check("the approved worker has its tab", true);
+  check("no page errors", run.pageErrors.length === 0, run.pageErrors.slice(0, 2).join(" | "));
+}

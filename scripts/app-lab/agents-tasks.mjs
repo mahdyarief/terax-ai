@@ -4,12 +4,14 @@
 // 1440 wide and one 390 with touch, on the same Space.
 //
 //   node scripts/app-lab/agents-tasks.mjs --binary PATH [--web DIR] [--cli PATH]
-//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped|reuse]
+//        [--base PATH] [--out DIR] [--keep] [--case freebuff|monitor|names|stopped|reuse|approval|approval-cli]
 //
 // --case freebuff runs only the Freebuff worker: the person copies and pastes.
 // --case monitor watches a Freebuff worker and one typed by hand: running,
 // quiet and ended, without a byte from Terax.
 // --case reuse gives several tasks to the same workers: one tab, one session.
+// --case approval proposes a worker and looks for the question everywhere; approval-cli
+// does it with a coordinator that has only the CLI. Both over plain HTTP.
 // --case names starts a custom agent by its short name; nobody sees its id.
 //
 // The host runs as a headless test service on its own free port with a
@@ -26,6 +28,7 @@ import { chromium } from "playwright";
 import { holdPort1420 } from "./dev-page.mjs";
 import { reuseFlow } from "./reuse-flow.mjs";
 import { stoppedFlow } from "./stopped-flow.mjs";
+import { approvalFlow } from "./approval-flow.mjs";
 
 const HERE = import.meta.dirname;
 const REPO = path.resolve(HERE, "../..");
@@ -286,7 +289,7 @@ exec "$(dirname "$0")/claude" "$@"
     const childEnv = { ...env, TERAX_QA_PAIRING_CODE: this.code, TERAX_QA_SPACE_IDS: "default" };
     const logPath = path.join(this.root, `${label}.log`);
     const log = fs.openSync(logPath, "w");
-    const args = ["--remote-serve", "--bind", "loopback", "--port", String(this.port), "--no-https", ...(this.options.case === "freebuff" ? ["--public-host", PLAIN_HOST] : [])];
+    const args = ["--remote-serve", "--bind", "loopback", "--port", String(this.port), "--no-https", ...(["freebuff", "approval", "approval-cli"].includes(this.options.case) ? ["--public-host", PLAIN_HOST] : [])];
     const app = spawn("/usr/bin/xvfb-run", ["-a", "-s", "-screen 0 1440x900x24", binary, ...args], {
       cwd: env.HOME,
       env: childEnv,
@@ -982,7 +985,7 @@ async function freebuffFlow(run) {
   for (const [index, [label, page, tab]] of [["first", wide, "helper"], ["second", narrow, "helper"]].entries()) {
     const id = index + 1;
     const proposed = await run.waitEvent(`${label}: proposed`, (e) => e.event === "proposed" && e.label === label, 40_000);
-    check(`${label}: the coordinator hears that a person approves`, /asked to approve.*agent_wait/.test(proposed.next ?? ""), proposed.next);
+    check(`${label}: the coordinator hears that a person approves`, /^Nothing has run yet\. A person must approve it: tell them once to press Approve/.test(proposed.next ?? ""), proposed.next);
     const bar = page.getByRole("region", { name: "Approval", exact: true });
     await run.wait(`${label}: the bar asks`, 10_000, () => bar.isVisible());
     await run.wait(`${label}: the bar shows freebuff-auth run auto`, 10_000, async () => {
@@ -1296,9 +1299,9 @@ try {
   run.prepare();
   await run.startVite();
   await run.startApp();
-  if (options.case === "freebuff") run.base = run.base.replace("127.0.0.1", PLAIN_HOST);
+  if (["freebuff", "approval", "approval-cli"].includes(options.case)) run.base = run.base.replace("127.0.0.1", PLAIN_HOST);
   await run.openWindows();
-  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow, reuse: reuseFlow }[options.case] ?? flow)(run, check);
+  await ({ freebuff: freebuffFlow, monitor: monitorFlow, names: namesFlow, stopped: stoppedFlow, reuse: reuseFlow, approval: approvalFlow, "approval-cli": (...all) => approvalFlow(...all, true) }[options.case] ?? flow)(run, check);
   console.log("ALL PASS");
 } catch (error) {
   console.log(`FAIL case tasks: ${error.message}`);

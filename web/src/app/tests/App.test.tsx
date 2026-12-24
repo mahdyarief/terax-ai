@@ -947,25 +947,36 @@ it("keeps an approval error readable when waiting is 0 on the desktop", async ()
   expect(screen.getByText("coordinator wants 1 worker")).toBeTruthy();
 });
 
-it("removes the bar on a Space switch during a claim and leaves no old hold behind", async () => {
+it("finishes a claim across a Space switch, names its Space and leaves no old hold behind", async () => {
   saveAgentSettings({ ...DEFAULT_AGENT_SETTINGS, builtins: hostBuiltins });
   const [waiting, setWaiting] = createSignal(1);
   const [active, setActive] = createSignal("a");
   approvalWorld(waiting, active);
   let finishClaim!: (result: any) => void;
+  const kinds: string[] = [];
   invokeMock.mockImplementation(async (cmd: string, args: any) => {
     if (cmd !== "orchestration_workers") return null;
     const action = args?.request?.action;
+    kinds.push(action.kind);
     if (action.kind === "list")
       return {
         runs: [],
         canStart: true,
         canManage: true,
         coordinatorState: { state: "running", name: "coordinator" },
-        proposals: [{ id: "p1", member: approvalShown[0] }],
+        proposals: kinds.includes("claimProposals")
+          ? []
+          : [{ id: "p1", member: approvalShown[0] }],
       };
     if (action.kind === "claimProposals")
       return await new Promise((resolve) => (finishClaim = resolve));
+    if (action.kind === "reserve")
+      return {
+        runs: [],
+        approvalId: "ticket",
+        briefs: [approvalShown[0].brief],
+        members: [approvalShown[0]],
+      };
     return { runs: [] };
   });
   render(() => <App registry={{ explorer: () => null }} />);
@@ -973,14 +984,16 @@ it("removes the bar on a Space switch during a claim and leaves no old hold behi
   fireEvent.click(await screen.findByRole("button", { name: "Approve 1" }));
   setActive("b");
   flush();
-  expect(screen.queryByText("coordinator wants 1 worker")).toBeNull();
+  expect(screen.getByText(/^In Space /)).toBeTruthy();
+  expect(screen.getAllByText("coordinator wants 1 worker")).toHaveLength(1);
   setWaiting(0);
   setActive("a");
   flush();
-  await vi.dynamicImportSettled();
-  finishClaim({ runs: [], members: approvalShown });
-  await Promise.resolve();
-  flush();
-  expect(screen.queryByText("coordinator wants 1 worker")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Approve 1" })).toBeNull();
+  expect(screen.queryByText(/^In Space /)).toBeNull();
+  finishClaim({ runs: [], members: [approvalShown[0]] });
+  await vi.waitFor(() => expect(kinds).toContain("approve"));
+  await vi.waitFor(() =>
+    expect(screen.queryByText("coordinator wants 1 worker")).toBeNull(),
+  );
+  expect(kinds.filter((kind) => kind === "claimProposals")).toHaveLength(1);
 });

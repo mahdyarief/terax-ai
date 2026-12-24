@@ -925,6 +925,12 @@ async function runMcp() {
   if (scenario() === "freebuff" && role === "coordinator") await freebuffCoordinator(session);
   if (scenario() === "monitor" && role === "coordinator") await monitorCoordinator(session);
   if (scenario() === "names" && role === "coordinator") await namesCoordinator(session);
+  if (scenario().startsWith("approval") && role === "coordinator") {
+    await approvalCoordinator({
+      spawn: async (a) => (await session.callTool("agent_spawn", a, 15_000)).json,
+      wait: async (seconds) => (await session.callTool("agent_wait", { seconds }, 15_000)).json,
+    });
+  }
   if (scenario() === "stopped") await (role === "coordinator" ? stoppedCoordinator : stoppedWorker)(session);
   if (scenario() === "reuse") {
     await (role === "coordinator" ? reuseCoordinator(session)
@@ -1002,7 +1008,23 @@ async function runMcp() {
   process.exit(0);
 }
 
+// Proposes one worker whenever the test asks, and says what waiting for it answers.
+async function approvalCoordinator(call) {
+  for (let n = 1; n < 20; n++) {
+    await gate(`ask-${n}`, 240_000);
+    event("asked", { role, n, answer: await call.spawn({ name: `w${n}`, provider: "opencode", brief: `Stand by ${n}.`, requestId: `ap-${n}` }) });
+    event("waited", { role, n, answer: await call.wait(1) });
+  }
+}
+
 async function runCliAgent() {
+  if (scenario().startsWith("approval") && role === "coordinator") {
+    const program = programFrom(brief);
+    await approvalCoordinator({
+      spawn: (a) => runCli(`${program} agent spawn --tab ${a.name} --provider ${a.provider} --brief ${shq(a.brief)} --request-id ${a.requestId}`, a.name).result,
+      wait: (seconds) => runCli(`${program} agent wait --seconds ${seconds}`, "agent wait").result,
+    });
+  }
   if (role === "coordinator") {
     const program = programFrom(brief);
     if (!program) {

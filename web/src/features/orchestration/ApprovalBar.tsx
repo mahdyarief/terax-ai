@@ -25,6 +25,8 @@ export type ApprovalBarProps = WorkerSessionProps & {
   onHold?: (key: string, held: boolean) => void;
   /** The panel shows this one itself while the app shows no bar. */
   standIn?: boolean;
+  /** The page shows another Space, so the bar names its own. */
+  elsewhere?: boolean;
 };
 
 function allowNames(members: Member[]) {
@@ -150,6 +152,9 @@ function Bar(props: ApprovalBarProps) {
         aria-live="polite"
         class="flex min-w-0 max-w-full flex-col gap-2 overflow-x-hidden border-t border-koma-accent bg-koma-panel p-2 text-xs text-koma-fg"
       >
+        <Show when={props.elsewhere}>
+          <span class="truncate text-koma-dim">In Space {props.name}</span>
+        </Show>
         <Show when={detailsOpen() || session.group()?.changed}>
           <section
             aria-label="Approval details"

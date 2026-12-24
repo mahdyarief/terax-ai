@@ -226,14 +226,17 @@ ones, and a pane may make 30 creates and updates a minute (`rate_limited`).
 `task_list` returns `{ "tasks": [ ... ] }` with the open tasks and the 10 newest
 closed tasks.
 
-- Proposals live for 10 minutes and the queue holds at most 16 entries; a
+- Proposals live for 24 hours, or 10 minutes once a person has opened the review,
+  and end with their coordinator. The queue holds at most 16 entries; a
   reused `requestId` with different arguments (including a different title)
   returns `request_conflict`, while an identical retry is idempotent
   (`pending_review` or `claimed`). A declined proposal answers `declined` for
-  that `requestId`. After 10
-  minutes or a save of the coordinator settings the host forgets a `requestId`, claimed ones
+  that `requestId`. Once a
+  proposal is gone the host forgets its `requestId`, claimed ones
   included, so the same call then makes a new proposal, which again needs approval.
-- A human sees the proposal under "Coordinator proposals" in `WorkerPanel`,
+- The question with Approve and Decline is at the bottom of the window or `/app`
+  page, whichever Space it shows; for another Space it names that Space.
+- A human also sees the proposal under "Coordinator proposals" in `WorkerPanel`,
   loads one or more into the draft, then reviews and launches them via the
   normal Reserve → Approve flow. The model is shown before approval and is part
   of what is approved. A coordinator cannot approve its own request.
@@ -434,7 +437,7 @@ binding commands.
 
 - **Local PTY required.** The MCP client runs inside the authorized host terminal. Browser sessions use the scoped relay for human controls. SSH and private terminals get no tools.
 - **Explicit human approvals.** Worker launch, follow-up runs, and stops always
-  wait for a human; proposals expire after 10 minutes, stop requests after 60
+  wait for a human; proposals expire after 24 hours, an opened review after 10 minutes, stop requests after 60
   seconds, and each queue caps at 16 per coordinator. There is no self-approval or bypass.
 - **Capability-filtered surface.** In addition to the workspace tools, a worker sees only
   `task_report` and `task_inbox`; a coordinator sees the other agent and task tools.
@@ -443,8 +446,9 @@ binding commands.
 - **No shell/PTY control.** The MCP surface never offers shell execution,
   keystroke injection, PTY writes, or generic file writes; only the
   workspace and orchestration tools above are exposed.
-- **Settings revision coupling.** Saving the coordinator settings cancels every proposal,
-  reservation, and approval made under the older revision. The coordinator stays
+- **Settings revision coupling.** Saving the coordinator settings cancels every
+  reservation and approval made under the older revision, and every proposal with a role of
+  that revision. Another proposal takes nothing from these settings and keeps waiting. The coordinator stays
   bound and its running workers stay visible. Turning off MCP or orchestration still blocks all
   orchestration operations.
 - Keep secrets out of briefs and reports: briefs may appear in process arguments, and reports are visible to authorized panel users.

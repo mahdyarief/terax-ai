@@ -11,7 +11,10 @@ use crate::modules::{agent_adapters::check_model, agent_resume};
 use terax_state::settings::Settings;
 
 /// How long a proposal waits, and then again its review.
-pub(super) const PROPOSAL_TTL_MS: u64 = 10 * 60 * 1000;
+/// A person who was away still finds the question. It ends with its coordinator.
+pub(super) const PROPOSAL_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+/// How long a review that somebody opened holds its proposals and places.
+pub(super) const REVIEW_TTL_MS: u64 = 10 * 60 * 1000;
 
 pub(super) struct Proposal {
     digest: String,
@@ -23,8 +26,13 @@ pub(super) struct Proposal {
     pub(super) claimed_member: Option<Member>,
 }
 impl Proposal {
-    fn current(&self, team: &Team, now: u64) -> bool {
-        self.revision == team.revision && self.until > now
+    /// Only a role is read from the team settings, so only a proposal with one
+    /// is void once they change.
+    pub(super) fn current(&self, team: &Team, now: u64) -> bool {
+        self.until > now && (self.revision == team.revision || !self.has_role())
+    }
+    fn has_role(&self) -> bool {
+        self.member.as_ref().or(self.claimed_member.as_ref()).is_some_and(|m| m.role.is_some())
     }
 }
 pub(super) struct Stop {
@@ -270,6 +278,10 @@ impl Coordinator {
     pub(super) fn cancel_proposals(&mut self) {
         self.proposals.clear();
     }
+    /// Saved settings void open reviews and what was asked for with a role.
+    pub(super) fn settings_changed(&mut self) {
+        self.proposals.retain(|_, p| p.member.is_some() && !p.has_role());
+    }
     /// An authenticated hook event in the coordinator's terminal identifies
     /// its provider when it was bound by hand and keeps its session.
     pub(super) fn session_seen(&mut self, pane: u32, pty: u32, agent: &str, id: &str) {
@@ -326,6 +338,7 @@ impl Coordinator {
             if let Some(p) = self.proposals.get_mut(&id) {
                 p.member = None;
                 p.claimed_member = Some(member.clone());
+                p.until = p.until.min(now + REVIEW_TTL_MS);
             }
             members.push(member);
         }
@@ -1977,6 +1990,20 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn saved_settings_keep_a_proposal_without_a_role_on_the_page() {
+        let mut team = role_less_team();
+        let mut c = bound(&model_on());
+        let id = propose_named(&mut c, &team, "a");
+        let reviewed = propose_named(&mut c, &team, "b");
+        c.claim(std::slice::from_ref(&reviewed), &team, clock()).unwrap();
+        team.revision += 1;
+        c.settings_changed();
+        assert_eq!(c.pending(&team, &Settings::default(), clock())[0]["id"], json!(id));
+        assert!(!c.proposals.contains_key(&reviewed));
+        assert!(c.claim(&[id], &team, clock()).is_ok());
+    }
+
+    #[test]
     fn provider_change_keeps_the_role() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("team.json");
@@ -2044,14 +2071,17 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn proposals_live_ten_minutes_and_the_queue_holds_sixteen() {
+    fn proposals_live_a_day_a_review_ten_minutes_and_the_queue_holds_sixteen() {
         let team = role_less_team();
         let mut c = bound(&model_on());
         let id = propose_named(&mut c, &team, "w0");
         let made = c.proposals[&id].until - PROPOSAL_TTL_MS;
-        assert_eq!(PROPOSAL_TTL_MS, 600_000);
-        assert_eq!(c.pending(&team, &Settings::default(), made + 599_999).len(), 1);
-        assert!(c.claim(&[id], &team, made + 600_000).is_err());
+        assert_eq!((PROPOSAL_TTL_MS, REVIEW_TTL_MS), (86_400_000, 600_000));
+        assert_eq!(c.pending(&team, &Settings::default(), made + 86_399_999).len(), 1);
+        assert!(c.claim(std::slice::from_ref(&id), &team, made + 86_400_000).is_err());
+        // A review that nobody finished does not keep the coordinator waiting for a day.
+        c.claim(std::slice::from_ref(&id), &team, made).unwrap();
+        assert_eq!(c.proposals[&id].until, made + REVIEW_TTL_MS);
         for i in 1..16 {
             propose_named(&mut c, &team, &format!("w{i}"));
         }

@@ -718,7 +718,7 @@ impl Workers {
             if let Some(allow) = c.allow.take() {
                 allow::log_allow_end(space, allow.id, "settings_changed");
             }
-            c.cancel_proposals();
+            c.settings_changed();
         }
     }
 
@@ -1723,7 +1723,7 @@ fn reserve_action(call: ReserveCall<'_>) -> Result<ReservedReply, String> {
         })
         .collect();
     let key = fingerprint((&call.session, &call.space_id, call.activation_epoch, call.request_id))?;
-    let deadline = call.view.now_ms + delegation::PROPOSAL_TTL_MS;
+    let deadline = call.view.now_ms + delegation::REVIEW_TTL_MS;
     let owner = ticket_owner(call.caller, call.auto_start.map(|s| s.owner_key.as_str()));
     call.host
         .void_reviews(call.space_id, |t| t.owner == owner && t.key != key);
@@ -2148,7 +2148,7 @@ fn execute_inner(
                             .map(|id| {
                                 c.proposals
                                     .get(id)
-                                    .filter(|p| p.until > clock() && p.revision == team.revision)
+                                    .filter(|p| p.current(&team, clock()))
                                     .and_then(|p| p.member.as_ref())
                                     .ok_or("expired")
                             })
@@ -3616,7 +3616,7 @@ pub(super) mod tests {
             workers.registry.reserve_batch(&view, ReserveRequest {
                 idempotency_key: "new".into(),
                 fingerprint: "digest".into(),
-                deadline_ms: now_ms + delegation::PROPOSAL_TTL_MS,
+                deadline_ms: now_ms + delegation::REVIEW_TTL_MS,
                 members: names.map(|name| MemberSpec {
                     tab_name: name.into(),
                     provider: "codex".into(),
@@ -4943,7 +4943,7 @@ pub(super) mod tests {
                     ReserveRequest {
                         idempotency_key: format!("hold-{tab}-{n}"),
                         fingerprint: "hold-f".into(),
-                        deadline_ms: now + delegation::PROPOSAL_TTL_MS,
+                        deadline_ms: now + delegation::REVIEW_TTL_MS,
                         members: vec![MemberSpec {
                             tab_name: tab.into(),
                             provider: "claude".into(),
@@ -4992,7 +4992,7 @@ pub(super) mod tests {
                     ReserveRequest {
                         idempotency_key: "check".into(),
                         fingerprint: "check-f".into(),
-                        deadline_ms: now + delegation::PROPOSAL_TTL_MS,
+                        deadline_ms: now + delegation::REVIEW_TTL_MS,
                         members: (1..=3)
                             .map(|i| MemberSpec {
                                 tab_name: format!("check-{i}"),

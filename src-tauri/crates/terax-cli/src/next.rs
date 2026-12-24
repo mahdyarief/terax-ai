@@ -13,7 +13,8 @@ pub(crate) enum Way {
 }
 
 const KEEP_WAITING: &str = "Call agent_wait now and again with the latest cursor until every worker has reported; do not end your turn before.";
-const STILL_OPEN: &str = "Workers still run or wait for approval.";
+const STILL_OPEN: &str = "Workers still run.";
+const APPROVE: &str = "A person must approve a worker: tell them once to press Approve in the bar at the bottom of the Terax window; nothing starts before that.";
 const PASTE: &str = "A worker waits until the person copies its task from the Agents panel and pastes it into that worker's tab: tell them once; you cannot do it for them, and for Freebuff no setting changes that.";
 const DONE: &str = "A worker reported done: check its result, then call task_complete with its name and revision from agent_list. That worker is then free: give it the next task for its agent with agent_assign.";
 const QUESTION: &str = "A worker asks something: answer with task_send to its runId, or set its task to needs_you with a note when the person must decide.";
@@ -44,7 +45,7 @@ pub(crate) fn after_call(
     let status = answer["status"].as_str()?;
     if answer.get("proposalId").is_some() {
         let first = match status {
-            "pending_review" => "Nothing has run yet: the person is asked to approve.",
+            "pending_review" => "Nothing has run yet. A person must approve it: tell them once to press Approve in the bar at the bottom of the Terax window.",
             "claimed" => "The person has this proposal or already approved it.",
             "starting" => "The worker is starting.",
             _ => return None,
@@ -75,9 +76,12 @@ pub(crate) fn after_wait(state: &WaitState) -> Option<String> {
             parts.push(text);
         }
     }
+    if look.approve {
+        parts.push(APPROVE);
+    }
     if look.paste {
         parts.push(PASTE);
-    } else if look.busy {
+    } else if look.busy && !look.approve {
         parts.push(STILL_OPEN);
     }
     if look.busy || look.question {
@@ -100,6 +104,7 @@ struct Look {
     question: bool,
     failed: bool,
     paste: bool,
+    approve: bool,
     busy: bool,
     idle: bool,
 }
@@ -135,6 +140,7 @@ impl Look {
             }
         }
         for task in tasks.into_iter().filter(|task| open(task)) {
+            look.approve |= task["proposed"] == true;
             look.busy |= task["proposed"] == true;
             // What the person planned or decided is not the agent's to go on with.
             look.idle |= task["stored"] != "needs_you" && task["setBy"] != "person";
@@ -220,6 +226,7 @@ mod tests {
         }
         let mut proposed = task("planned");
         proposed["proposed"] = json!(true);
+        let waiting = Some(format!("{APPROVE} {KEEP_WAITING}"));
         assert_eq!(next(json!([]), json!([proposed])), waiting);
         // The old report was read: its follow-up is what waits now.
         for (status, state) in [("reported", "done"), ("failed", "failed")] {

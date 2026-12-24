@@ -655,7 +655,7 @@ it("sends nothing from adopt when bracketed paste is off in /app", async () => {
   vi.useRealTimers();
 });
 
-it("shows the approval bar in another tab of the Space and not in another Space, with the Space name", async () => {
+it("shows the approval bar in another tab of the Space and in another Space, with the Space name", async () => {
   const proposals = [
     {
       id: "p1",
@@ -691,8 +691,14 @@ it("shows the approval bar in another tab of the Space and not in another Space,
     "workers:a": { activationEpoch: 1, revision: 1, waiting: 1 },
     "workers:b": { activationEpoch: 1, revision: 1, waiting: 0 },
   });
+  const declined: unknown[] = [];
   helpers.worker = (request) => {
     const action = request.action;
+    if (action.kind === "declineProposals") {
+      declined.push({ spaceId: request.spaceId, ids: action.ids });
+      proposals.length = 0;
+      return { runs: [] };
+    }
     if (action.kind === "list") {
       if (request.spaceId === "a") {
         return {
@@ -718,9 +724,23 @@ it("shows the approval bar in another tab of the Space and not in another Space,
     view.getByText(/only in Project\. Ends with this coordinator\./),
   ).toBeTruthy();
 
+  expect(view.queryByText("In Space Project")).toBeNull();
+
+  // A reloaded page often shows another Space; the question must not hide there.
   publish({ ...store, workspace: at("b") });
+  await view.findByText("In Space Project");
+  expect(view.getByText("coordinator wants 1 worker")).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Decline" }));
   await vi.waitFor(() =>
-    expect(view.queryByText("coordinator wants 1 worker")).toBeNull(),
+    expect(declined).toEqual([{ spaceId: "a", ids: ["p1"] }]),
+  );
+
+  publish({
+    ...store,
+    "workers:a": { activationEpoch: 1, revision: 2, waiting: 0 },
+  });
+  await vi.waitFor(() =>
+    expect(view.queryByRole("region", { name: "Approval" })).toBeNull(),
   );
 });
 

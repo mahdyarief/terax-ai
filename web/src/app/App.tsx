@@ -119,6 +119,7 @@ import type {
   UsageSnapshot,
 } from "@/features/agents/usage/UsagePanel";
 import AgentsButton from "@/features/orchestration/AgentsButton";
+import WaitingSpaces from "@/features/orchestration/WaitingSpaces";
 import "@/features/orchestration/panelControls.css";
 import type { WorkerEnd } from "@/features/terminal/EndedTerminal";
 import { newRequestId } from "@/features/orchestration/approveGroup";
@@ -455,8 +456,7 @@ export function App(props: {
     setPanelKind(undefined);
     panelReturnFocus = null;
   });
-  const panelContext = createMemo(() => {
-    const current = meta();
+  const spaceContext = (current: ReturnType<typeof meta>) => {
     const bootId = workspace()?.stamp?.bootId;
     if (!bootId || !current) return;
     const control = current.orchestration;
@@ -470,7 +470,8 @@ export function App(props: {
       activationEpoch,
       key: JSON.stringify([bootId, current.id, activationEpoch]),
     };
-  });
+  };
+  const panelContext = createMemo(() => spaceContext(meta()));
   const canManageWorkers = () =>
     native ||
     (meta() as { orchestrationManage?: boolean } | undefined)
@@ -507,7 +508,11 @@ export function App(props: {
   }
   async function panelSend(request: WorkerRequest): Promise<WorkerResult> {
     const context = panelContext();
-    if (request.kind === "list" && context && !context.enabled) {
+    if (
+      request.kind === "list" &&
+      context?.spaceId === request.spaceId &&
+      !context.enabled
+    ) {
       const manage = canManageWorkers();
       return { runs: [], canStart: manage, canManage: manage };
     }
@@ -1938,15 +1943,6 @@ export function App(props: {
       }
     );
   };
-  const approvalWaiting = createMemo(() => {
-    const context = panelContext();
-    if (!context?.enabled) return false;
-    const value = workersTopic()?.value;
-    return (
-      value?.activationEpoch === context.activationEpoch &&
-      (value?.waiting ?? 0) > 0
-    );
-  });
   const [barSlot, setBarSlot] = createSignal<HTMLElement>();
   const [panelBarSlot, setPanelBarSlot] = createSignal<HTMLElement>();
   const [heldDecision, setHeldDecision] = createSignal<{ key: string }>();
@@ -1955,11 +1951,34 @@ export function App(props: {
       held ? { key } : current?.key === key ? undefined : current,
     );
   }
-  const approvalShown = createMemo(() => {
-    const context = panelContext();
-    if (!context?.enabled) return false;
-    if (approvalWaiting()) return true;
-    return heldDecision()?.key === context.key;
+  // A page may show any Space, a reloaded one often another than before, so a
+  // decision waiting elsewhere is asked for here too. Another desktop window
+  // asks for its own Spaces.
+  const askingSpaces = createMemo(() =>
+    (workspace()?.spaces ?? [])
+      .filter(
+        (space) =>
+          !native ||
+          space.id === meta()?.id ||
+          (space.view ?? "main") === windowLabel,
+      )
+      .flatMap((space) => {
+        const context = spaceContext(space);
+        return context?.enabled ? [context] : [];
+      }),
+  );
+  const [waitingSpaces, setWaitingSpaces] = createSignal<
+    Record<string, number | undefined>
+  >({});
+  /** The Space whose decision the bar shows: the one on screen first. */
+  const barContext = createMemo(() => {
+    const held = heldDecision()?.key;
+    const waiting = waitingSpaces();
+    const asking = askingSpaces().filter(
+      (space) =>
+        held === space.key || waiting[space.spaceId] === space.activationEpoch,
+    );
+    return asking.find((space) => space.spaceId === meta()?.id) ?? asking[0];
   });
   const sidebarBoard = () => {
     const board = sidebarWorkers();
@@ -2464,16 +2483,19 @@ export function App(props: {
   // a panel that would cover it there.
   const barPlace = () => (panelCovers() ? panelBarSlot() : undefined) ?? barSlot();
   const approvalBar = () => (
-    <Show when={approvalShown() && barPlace()}>
+    <Show when={barContext() && barPlace()}>
       <Portal mount={barPlace()}>
-        <Show keyed when={panelContext()?.key}>
+        <Show keyed when={barContext()?.key}>
           {(_key: string) => {
-            const context = panelContext();
+            const context = barContext();
             if (!context) return null;
+            const elsewhere = () =>
+              context.spaceId !== panelContext()?.spaceId;
             return (
               <div class="agents-ui contents">
                 <Loading>
                   <ApprovalBar
+                    elsewhere={elsewhere()}
                     spaceId={context.spaceId}
                     name={context.name}
                     key={context.key}
@@ -2483,7 +2505,14 @@ export function App(props: {
                     send={panelSend}
                     focus={(tabId) => {
                       if (panelCovers()) closePanel(); // it would hide the tab
-                      focusTab(tabId);
+                      if (!elsewhere()) return focusTab(tabId);
+                      void commands
+                        .workspaceCommand({
+                          kind: "switchSpace",
+                          spaceId: context.spaceId,
+                        })
+                        .then(() => focusTab(tabId))
+                        .catch(reportError);
                     }}
                     insert={(tabId, text) => void insert(tabId, text)}
                     onHold={noteApprovalHold}
@@ -2740,6 +2769,16 @@ export function App(props: {
             />
           </div>
         </Show>
+        <WaitingSpaces
+          spaces={askingSpaces()}
+          report={(spaceId, epoch) =>
+            setWaitingSpaces((previous) =>
+              previous[spaceId] === epoch
+                ? previous
+                : { ...previous, [spaceId]: epoch },
+            )
+          }
+        />
         {approvalBar()}
       </main>
       <Show when={!zen()}>
