@@ -111,7 +111,7 @@ import type {
 const TransferToast = lazy(() => import("@/features/web-remote/transfers/TransferToast"), {
   export: "TransferToast",
 });
-import { loadAgentLauncher, TabBar } from "@/features/tabs";
+import { groupStrip, loadAgentLauncher, TabBar } from "@/features/tabs";
 
 
 import type { createTerminalFeature } from "@/features/terminal";
@@ -696,6 +696,12 @@ export function App(props: {
     const top = meta()?.root;
     return top ? explorerViewRoot(folder, top) : null;
   };
+  const openMainTab = () =>
+    cardCommand({
+      kind: "openWorkspace",
+      spaceId: meta()?.id ?? "",
+      cwd: openable(root()),
+    });
   /** Opens a terminal in a card of its own beside the card that shows `tabId`,
    * in the same folder. */
   const openBeside = async (tabId: number, edge: "right" | "down") => {
@@ -2635,13 +2641,16 @@ export function App(props: {
     tabs: () => readonly Tab_Serialize[];
     active: () => number | null;
     compact: () => boolean;
-    inCard?: boolean;
+    /** Set for the strip of main tabs; without it, the row of a card. */
+    groups?: () => ReturnType<typeof groupStrip>;
   }) => (
     <TabBar
       tabs={view.tabs()}
+      groups={view.groups?.()}
+      onNewGroup={openMainTab}
       activeId={view.active()}
       cards={
-        view.inCard
+        !view.groups
           ? {
               get many() {
                 return cards.many();
@@ -2816,7 +2825,6 @@ export function App(props: {
                 },
                 active: () => card().activeTabId,
                 compact: drawerMode,
-                inCard: true,
               })
             }
           </WorkspaceCards>
@@ -3032,14 +3040,8 @@ export function App(props: {
           }
           renderTabs={(compact) =>
             tabBar({
-              // Until `TabBar` draws main tabs: the tab in front of each.
-              tabs: () => {
-                const view = space();
-                return (view?.tabs ?? []).filter(({ id }) => {
-                  const own = view?.tabGroups?.find((g) => g.tabs.includes(id));
-                  return !own || own.activeTabId === id;
-                });
-              },
+              tabs: () => space()?.tabs ?? [],
+              groups: () => groupStrip(space()),
               active: () => space()?.activeTabId ?? null,
               compact,
             })

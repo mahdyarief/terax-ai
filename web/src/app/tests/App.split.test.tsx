@@ -305,6 +305,22 @@ it("draws the row of the main tab in front, also for one tab", async () => {
   expect(screen.getAllByTestId("body")).toEqual(before);
 });
 
+it("shows one entry per main tab above, brings up its tab in front, and + makes a new one", async () => {
+  tabsSignal[1]([terminal(1, "/work"), terminal(2, "/work"), terminal(3, "/work/src")]);
+  groupsSignal[1]([{ tabs: [1, 2], activeTabId: 2 }]);
+  activeSignal[1](3);
+  render(() => <App />);
+  const strip = await screen.findByRole("tablist", { name: "Main tabs" });
+  const entries = within(strip).getAllByRole("tab");
+  expect(entries).toHaveLength(2);
+  expect(entries.map((e) => e.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+  // A press without a pointer, as from the keyboard.
+  fireEvent.click(entries[0], { detail: 0 });
+  await waitFor(() => expect(sent()).toContainEqual({ kind: "focusTab", tabId: 2 }));
+  fireEvent.click(screen.getByRole("button", { name: "New main tab" }));
+  await waitFor(() => expect(sent()).toContainEqual({ kind: "openWorkspace", spaceId: "a", cwd: "/work" }));
+});
+
 it("opens a terminal in the folder of the card whose split button is pressed", async () => {
   tabsSignal[1]([terminal(1, "/work"), terminal(3, "/work/src")]);
   await (ipc.workspaceCommand as any)({ kind: "splitCard", tabId: 3 });
