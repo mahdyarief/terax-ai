@@ -1,8 +1,8 @@
 //! Marks the folder of a Space as trusted for the agent Terax is about to
 //! start there, so that it does not wait for an answer nobody sees.
 //!
-//! The files belong to the agents and also hold account data: only one key is
-//! added, every other byte stays, and no content reaches a log. On any doubt
+//! The files belong to the agents and also hold account data: only one mark is
+//! set, every other byte stays, and no content reaches a log. On any doubt
 //! nothing changes and the agent asks as it does without Terax.
 
 use std::collections::BTreeMap;
@@ -121,8 +121,8 @@ impl Drop for Lock {
     }
 }
 
-/// `None`: not the expected shape. `Some(None)`: the folder already has a
-/// mark, also an explicit `false`.
+/// `None`: not the expected shape. `Some(None)`: the folder is already trusted.
+/// Claude stores `false` for every folder it was opened in, so that is no refusal.
 fn mark_claude(text: &str, folder: &str) -> Option<Option<String>> {
     const KEY: &str = "hasTrustDialogAccepted";
     let key = serde_json::to_string(folder).ok()?;
@@ -137,8 +137,15 @@ fn mark_claude(text: &str, folder: &str) -> Option<Option<String>> {
         return Some(Some(insert(text, projects.get(), &item, folders.is_empty())));
     };
     let fields = object(project.get())?;
-    if fields.contains_key(KEY) {
-        return Some(None);
+    if let Some(mark) = fields.get(KEY) {
+        return match mark.get() {
+            "true" => Some(None),
+            "false" => {
+                let start = offset(text, mark.get());
+                Some(Some(format!("{}true{}", &text[..start], &text[start + "false".len()..])))
+            }
+            _ => None,
+        };
     }
     let item = format!(r#""{KEY}":true"#);
     Some(Some(insert(text, project.get(), &item, fields.is_empty())))
@@ -162,11 +169,15 @@ fn object(text: &str) -> Option<BTreeMap<String, &RawValue>> {
     serde_json::from_str(text).ok()
 }
 
+/// Where `part`, a slice of `text`, starts.
+fn offset(text: &str, part: &str) -> usize {
+    part.as_ptr() as usize - text.as_ptr() as usize
+}
+
 /// Puts `item` first in `part`, an object or list that is a slice of `text`.
 /// Writing the parsed JSON again would reorder keys and could round numbers.
 fn insert(text: &str, part: &str, item: &str, empty: bool) -> String {
-    let start = part.as_ptr() as usize - text.as_ptr() as usize;
-    let open = start + part.len() - part.trim_start().len() + 1;
+    let open = offset(text, part) + part.len() - part.trim_start().len() + 1;
     let comma = if empty { "" } else { "," };
     format!("{}{item}{comma}{}", &text[..open], &text[open..])
 }
@@ -281,17 +292,36 @@ mod tests {
     }
 
     #[test]
-    fn a_doubtful_file_or_an_explicit_no_stays_as_it_is() {
+    fn a_stored_false_becomes_true_and_every_other_byte_stays() {
+        let rig = Rig::new();
+        let key = serde_json::to_string(rig.root.to_str().unwrap()).unwrap();
+        let file = |mark: &str| {
+            format!(
+                "{{\n  \"z\": false,\n  \"projects\": {{\n    \"/other\": {{\"hasTrustDialogAccepted\": false}},\n    \
+                 {key}: {{\"b\": false, \"hasTrustDialogAccepted\" : {mark} , \"a\": 0.30000000000000004}}\n  }}\n}}\n"
+            )
+        };
+        std::fs::write(rig.claude(), file("false")).unwrap();
+        assert_eq!(rig.run("claude"), Ok(true));
+        assert_eq!(std::fs::read_to_string(rig.claude()).unwrap(), file("true"));
+        assert_eq!(rig.run("claude"), Ok(false));
+        for other in ["null", "0", "\"false\"", "[]", "{}"] {
+            std::fs::write(rig.claude(), file(other)).unwrap();
+            assert_eq!(rig.run("claude"), Err("the file has another shape"), "{other}");
+            assert_eq!(std::fs::read_to_string(rig.claude()).unwrap(), file(other));
+        }
+    }
+
+    #[test]
+    fn a_doubtful_file_stays_as_it_is() {
         let rig = Rig::new();
         let folder = rig.root.to_str().unwrap();
         let shape = Err("the file has another shape");
-        let no = json!({"projects": {folder: {"hasTrustDialogAccepted": false}}}).to_string();
         for (program, file, old, want) in [
             ("claude", rig.claude(), "", shape),
             ("claude", rig.claude(), "{\"projects\": {", shape),
             ("claude", rig.claude(), "[]", shape),
             ("claude", rig.claude(), "{\"projects\": []}", shape),
-            ("claude", rig.claude(), no.as_str(), Ok(false)),
             ("agy", rig.agy(), "// note\n{}", shape),
             ("agy", rig.agy(), "{\"trustedWorkspaces\": {}}", shape),
             ("agy", rig.agy(), "{\"trustedWorkspaces\": [1]}", shape),
