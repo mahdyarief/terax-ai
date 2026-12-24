@@ -39,6 +39,7 @@ pub mod remote;
 pub mod remote_access;
 pub mod remote_agent;
 pub mod sysmon;
+pub mod turns;
 pub(crate) mod web_remote;
 
 #[cfg(test)]
