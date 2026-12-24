@@ -71,6 +71,21 @@ const VIEWS = [
 const REFRESH_MS = 1_000;
 
 type Notice = { text: string; error?: boolean; undo?: number };
+type Kept = {
+  scope: PageScope;
+  notice?: Notice;
+  chosen?: string;
+  fileOpen: boolean;
+  draft?: Draft;
+  comment: string;
+  /**
+   * What was undone here, by the number that undoes it again. A finished turn
+   * keeps showing its changes.
+   */
+  undone: ReadonlyMap<string, number | null>;
+};
+/** By repository: crossing phone width builds the pane again. */
+export const kept = new Map<string, Kept>();
 
 export function ReviewPane(props: {
   repoRoot: string;
@@ -86,24 +101,37 @@ export function ReviewPane(props: {
     may: () => boolean,
   ): Promise<boolean>;
 }) {
-  const [scope, setScope] = createSignal<PageScope>({ kind: "latest" });
+  const before = untrack(() => kept.get(props.repoRoot));
+  const [scope, setScope] = createSignal<PageScope>(
+    before?.scope ?? { kind: "latest" },
+  );
   const [shown, setShown] = createSignal<ReviewPage_Serialize>();
   const [problem, setProblem] = createSignal<string>();
   const [loading, setLoading] = createSignal(true);
   const [behind, setBehind] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
-  const [notice, setNotice] = createSignal<Notice>();
-  const [chosen, setChosen] = createSignal<string>();
+  const [notice, setNotice] = createSignal<Notice | undefined>(before?.notice);
+  const [chosen, setChosen] = createSignal(before?.chosen);
   // Only a narrow card shows one of the two at a time.
-  const [fileOpen, setFileOpen] = createSignal(false);
-  const [draft, setDraft] = createSignal<Draft>();
-  const [comment, setComment] = createSignal("");
+  const [fileOpen, setFileOpen] = createSignal(before?.fileOpen ?? false);
+  const [draft, setDraft] = createSignal<Draft | undefined>(before?.draft);
+  const [comment, setComment] = createSignal(before?.comment ?? "");
   const [goBack, setGoBack] = createSignal<TurnView_Serialize>();
   const [stopping, setStopping] = createSignal(false);
-  // What was undone here, by the number that undoes it again. A finished turn
-  // keeps showing its changes.
-  const [undone, setUndone] = createSignal<ReadonlyMap<string, number | null>>(
-    new Map(),
+  const [undone, setUndone] = createSignal<Kept["undone"]>(
+    before?.undone ?? new Map(),
+  );
+  createEffect(
+    (): Kept => ({
+      scope: scope(),
+      notice: notice(),
+      chosen: chosen(),
+      fileOpen: fileOpen(),
+      draft: draft(),
+      comment: comment(),
+      undone: undone(),
+    }),
+    (now) => void kept.set(untrack(() => props.repoRoot), now),
   );
   const listId = createUniqueId();
   let pane!: HTMLDivElement;
@@ -160,7 +188,8 @@ export function ReviewPane(props: {
   }
 
   // Nothing moves under a person who is writing a comment.
-  const mayMove = () => !untrack(draft) || !untrack(comment).trim();
+  const mayMove = () =>
+    !untrack(shown) || !untrack(draft) || !untrack(comment).trim();
   function refreshSoon() {
     timer ??= setTimeout(() => {
       timer = undefined;
@@ -210,7 +239,7 @@ export function ReviewPane(props: {
       if (!alive) return;
       setNotice({
         text: on
-          ? "From now on Terax keeps what each agent turn changes in this repository. You can turn it off in the ⋯ menu."
+          ? "From now on Terax keeps what each agent turn changes in this repository. You can turn it off in the menu above."
           : "Agent turns are no longer kept here. The kept ones were deleted.",
       });
       if (!on) setUndone(new Map());
@@ -441,6 +470,7 @@ export function ReviewPane(props: {
   return (
     <div
       ref={pane}
+      data-review
       class="@container flex h-full min-h-0 flex-col bg-background text-xs"
     >
       <div class="flex h-9 shrink-0 items-center gap-1 border-b border-border/60 px-2">
@@ -533,10 +563,11 @@ export function ReviewPane(props: {
                 <Button
                   size="sm"
                   variant="outline"
+                  title="Go back to before this turn"
                   disabled={busy()}
                   onClick={() => setGoBack(current())}
                 >
-                  Go back to before…
+                  Go back…
                 </Button>
               </>
             )}
@@ -613,7 +644,7 @@ export function ReviewPane(props: {
       <Show when={behind()}>
         <Strip>
           <span class="min-w-0 flex-1">
-            The files changed while you were writing.
+            There may be newer changes.
           </span>
           <Button size="xs" variant="outline" onClick={() => void load()}>
             Show
@@ -666,12 +697,16 @@ export function ReviewPane(props: {
         </Match>
         <Match when={file()}>
           {(current) => (
-            <div class="flex min-h-0 flex-1">
+            <div class="flex min-h-0 flex-1 flex-col @3xl:flex-row">
               <div
                 class={[
-                  "min-h-0 w-full flex-col @2xl:flex @2xl:w-60 @2xl:shrink-0 @2xl:border-r @2xl:border-border/60",
+                  "min-h-0 flex-1 flex-col @lg:flex @lg:h-(--list) @lg:flex-none @lg:border-b @lg:border-border/60 @3xl:h-auto @3xl:w-60 @3xl:border-r @3xl:border-b-0",
                   fileOpen() ? "hidden" : "flex",
                 ]}
+                // Above the diff it takes no more room than it needs.
+                style={{
+                  "--list": `min(30%, ${page()!.files.length * 30 + (page()!.leftOut.length || page()!.truncated ? 40 : 10)}px)`,
+                }}
               >
                 <VirtualList
                   class="min-h-0 flex-1 overflow-x-hidden px-1.5 py-1 outline-none focus-visible:ring-1 focus-visible:ring-primary/30"
@@ -710,7 +745,7 @@ export function ReviewPane(props: {
                         current().path === item.path ? "true" : "false"
                       }
                       title={item.path}
-                      class="flex h-[30px] cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-foreground/[0.04] @2xl:aria-selected:bg-foreground/[0.07]"
+                      class="flex h-full cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-foreground/[0.04] @lg:aria-selected:bg-foreground/[0.07]"
                       onClick={() => openFile(item.path)}
                     >
                       <span
@@ -750,7 +785,7 @@ export function ReviewPane(props: {
               </div>
               <div
                 class={[
-                  "min-h-0 min-w-0 flex-1 flex-col @2xl:flex",
+                  "min-h-0 min-w-0 flex-1 flex-col @lg:flex",
                   fileOpen() ? "flex" : "hidden",
                 ]}
               >
@@ -802,8 +837,8 @@ export function ReviewPane(props: {
                           cancelComment();
                       }}
                     />
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="min-w-32 flex-1 text-[11px] text-muted-foreground">
+                    <div class="flex flex-wrap items-center justify-end gap-2">
+                      <span class="min-w-full flex-1 @lg:min-w-32 text-[11px] text-muted-foreground">
                         <Show
                           when={receiver()}
                           fallback={(target() as { reason: string }).reason}

@@ -102,7 +102,7 @@ export function FileDiff(props: {
       >
         <button
           type="button"
-          class="w-11 shrink-0 cursor-pointer select-none self-stretch pr-2 text-right tabular-nums text-muted-foreground outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:bg-foreground/10 focus-visible:text-foreground"
+          class="flex w-11 shrink-0 cursor-pointer items-start justify-end select-none self-stretch pr-2 tabular-nums text-muted-foreground outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:bg-foreground/10 focus-visible:text-foreground"
           aria-label={`Comment on ${kind() === "remove" ? "removed " : ""}line ${lineNumber(line.row.line)}`}
           title="Comment on this line"
           onClick={(event) => {
@@ -134,7 +134,7 @@ export function FileDiff(props: {
         <Button
           size="icon-xs"
           variant="ghost"
-          class="-ml-1.5 @2xl:hidden"
+          class="-ml-1.5 @lg:hidden"
           aria-label="Back to the list"
           data-review-back
           onClick={props.onBack}

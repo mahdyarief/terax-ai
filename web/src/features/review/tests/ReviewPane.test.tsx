@@ -14,7 +14,7 @@ import {
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReviewAgent } from "../model";
-import { ReviewPane } from "../ReviewPane";
+import { kept, ReviewPane } from "../ReviewPane";
 
 const commands = vi.hoisted(() => ({
   reviewPage: vi.fn(),
@@ -131,6 +131,7 @@ const outcome = (
 });
 
 beforeEach(() => {
+  kept.clear();
   vi.resetAllMocks();
   vi.stubGlobal(
     "ResizeObserver",
@@ -296,7 +297,7 @@ it("lists the files before going back and hands the shown state over", async () 
   commands.reviewRestore.mockResolvedValue(outcome({}));
   open();
   fireEvent.click(
-    await screen.findByRole("button", { name: "Go back to before…" }),
+    await screen.findByRole("button", { name: "Go back…" }),
   );
   expect(await screen.findByText("comes back")).toBeTruthy();
   expect(screen.getByText(/Freebuff is also open here/)).toBeTruthy();
@@ -325,7 +326,7 @@ it("does not go back while an agent works there", async () => {
   });
   open();
   fireEvent.click(
-    await screen.findByRole("button", { name: "Go back to before…" }),
+    await screen.findByRole("button", { name: "Go back…" }),
   );
   expect(await screen.findByText(/Codex is still working/)).toBeTruthy();
   expect(
@@ -342,11 +343,26 @@ it("moves nothing while a comment is being written", async () => {
   setVisible(true);
   flush();
   expect(
-    await screen.findByText("The files changed while you were writing."),
+    await screen.findByText("There may be newer changes."),
   ).toBeTruthy();
   expect(commands.reviewPage).toHaveBeenCalledTimes(before);
   fireEvent.click(screen.getByRole("button", { name: "Show" }));
   await waitFor(() =>
     expect(commands.reviewPage).toHaveBeenCalledTimes(before + 1),
   );
+});
+
+it("keeps a comment when the pane is built again", async () => {
+  open();
+  await write("a thought");
+  cleanup();
+  open();
+  expect(
+    (
+      await screen.findByRole<HTMLTextAreaElement>("textbox", {
+        name: "Comment",
+      })
+    ).value,
+  ).toBe("a thought");
+  expect(await screen.findByText("new")).toBeTruthy();
 });

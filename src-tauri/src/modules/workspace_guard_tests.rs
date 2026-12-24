@@ -39,7 +39,7 @@ const HOST_ONLY: &[(&str, usize, &str)] = &[
     ("git/review.rs", 18, "host patch staging writes this machine's index copy, and host file reads; the diffs of a server project go through the backend"),
     ("git/task_state.rs", 7, "the task store is app state under ~/.terax, with an OS file lock"),
     ("git/task_worktree.rs", 20, "task worktrees are local-only"),
-    ("git/turn_marks.rs", 7, "turn snapshots are local-only: file sizes, the switch in the Git directory and worktree ids"),
+    ("git/turn_marks.rs", 8, "turn snapshots are local-only: file sizes, the switch in the Git directory and worktree ids"),
     ("git/turn_restore.rs", 2, "undo and going back are local-only, like the snapshots they come from"),
     ("git/utils.rs", 2, "host repo canonicalisation stays for local workspaces; servers canonicalise remotely"),
     ("git/watch.rs", 7, "the host git state watcher is local-only; server watches go through the agent"),
