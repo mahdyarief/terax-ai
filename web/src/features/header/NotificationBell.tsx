@@ -5,7 +5,7 @@ import {
   commands,
 } from "@/core/commands";
 import { AgentAlerts } from "@/features/header/AgentAlerts";
-import { BellCard, type BellDecision } from "@/features/header/BellCard";
+import type { BellDecision } from "@/features/header/BellCard";
 import { Popover } from "@/ui/Popover";
 import { Button } from "@/ui/button";
 import { Icon } from "@/ui/Icon";
@@ -14,10 +14,14 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  lazy,
   onCleanup,
   Show,
 } from "solid-js";
 
+const BellCard = lazy(() => import("@/features/header/BellCard"), {
+  export: "BellCard",
+});
 const label = "Agent notifications";
 
 export function NotificationBell(props: {

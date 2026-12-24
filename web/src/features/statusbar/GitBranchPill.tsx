@@ -1,6 +1,5 @@
 import type { ScmSummary_Serialize, WorkspaceEnv } from "@/core/commands";
 import { notifyRepositoryChanged } from "@/core/gitChanges";
-import { BranchPicker } from "@/features/source-control/BranchPicker";
 import { Icon } from "@/ui/Icon";
 import {
   gitBranchTitle,
@@ -12,7 +11,12 @@ import {
   ArrowUp01Icon,
   GitBranchIcon,
 } from "@hugeicons/core-free-icons";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, lazy, Loading, Show } from "solid-js";
+
+const BranchPicker = lazy(
+  () => import("@/features/source-control/BranchPicker"),
+  { export: "BranchPicker" },
+);
 
 /**
  * The repository's branch in the status bar. Clicking it switches to another
@@ -81,23 +85,21 @@ export function GitBranchPill(props: {
       </Show>
     </>
   );
+  const plain = (v: NonNullable<ReturnType<typeof gitBranchView>>) => (
+    <span
+      role="img"
+      aria-label="Git branch"
+      title={gitBranchTitle(v)}
+      class="flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground"
+    >
+      {label(v)}
+    </span>
+  );
 
   return (
     <Show when={view()} fallback={null}>
       {(v) => (
-        <Show
-          when={!props.readOnly}
-          fallback={
-            <span
-              role="img"
-              aria-label="Git branch"
-              title={gitBranchTitle(v())}
-              class="flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground"
-            >
-              {label(v())}
-            </span>
-          }
-        >
+        <Show when={!props.readOnly} fallback={plain(v())}>
           <Show
             when={
               v().repoRoot &&
@@ -106,19 +108,21 @@ export function GitBranchPill(props: {
             keyed
           >
             {(key) => (
-              <BranchPicker
-                repo={key.slice(key.indexOf("\0") + 1)}
-                env={props.workspace ?? null}
-                busy={busy()}
-                mutate={mutate}
-                label="Git branch"
-                title={gitBranchTitle(v())}
-                side="top"
-                triggerClass="flex h-6 min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
-                onOpenSourceControl={props.onOpenSourceControl}
-              >
-                {label(v())}
-              </BranchPicker>
+              <Loading fallback={plain(v())}>
+                <BranchPicker
+                  repo={key.slice(key.indexOf("\0") + 1)}
+                  env={props.workspace ?? null}
+                  busy={busy()}
+                  mutate={mutate}
+                  label="Git branch"
+                  title={gitBranchTitle(v())}
+                  side="top"
+                  triggerClass="flex h-6 min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                  onOpenSourceControl={props.onOpenSourceControl}
+                >
+                  {label(v())}
+                </BranchPicker>
+              </Loading>
             )}
           </Show>
         </Show>
