@@ -15,6 +15,9 @@ fn workspace(tabs: usize) -> (Workspace, Vec<TabId>) {
     let mut ws = load_workspace(&bytes).unwrap();
     ws.select_space("a").unwrap();
     let ids = ws.spaces[0].tab_ids();
+    // All in one main tab, as a Space with cards had them.
+    ws.spaces[0].tab_groups = vec![TabGroup::of(ids.clone(), ids[0])];
+    ws.sync_groups();
     (ws, ids)
 }
 
@@ -22,9 +25,13 @@ fn split(ws: &mut Workspace, tab: TabId, target: TabId, edge: PaneDirection) -> 
     ws.apply(WorkspaceCommand::SplitCard { tab_id: tab, target_tab_id: target, edge }, 0.0)
 }
 
+fn tree(ws: &Workspace) -> Option<&WorkspaceLayout> {
+    ws.spaces[0].tab_groups.iter().find_map(|group| group.layout.as_ref())
+}
+
 /// Tabs of each card, the one in front first.
 fn shape(ws: &Workspace) -> Vec<(TabId, Vec<TabId>)> {
-    ws.spaces[0].cards.as_ref().map_or_else(Vec::new, |layout| {
+    tree(ws).map_or_else(Vec::new, |layout| {
         layout.cards().iter().map(|c| (c.active_tab_id, c.tabs.clone())).collect()
     })
 }
@@ -32,7 +39,7 @@ fn shape(ws: &Workspace) -> Vec<(TabId, Vec<TabId>)> {
 #[test]
 fn a_tab_moves_to_a_card_of_its_own_and_back() {
     let (mut ws, t) = workspace(3);
-    assert!(ws.spaces[0].cards.is_none());
+    assert!(tree(&ws).is_none());
     split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
     assert_eq!(shape(&ws), [(t[0], vec![t[0], t[2]]), (t[1], vec![t[1]])]);
     assert_eq!(ws.spaces[0].active_tab_id, Some(t[0]), "a split keeps the focus");
@@ -46,7 +53,7 @@ fn a_tab_moves_to_a_card_of_its_own_and_back() {
     assert_eq!(ws.close_plan(others, policy, |_| false).unwrap().close_tab_ids, [t[2]]);
 
     ws.apply(WorkspaceCommand::PlaceTab { tab_id: t[0], target_tab_id: t[2], edge: TabEdge::Before }, 0.0).unwrap();
-    assert!(ws.spaces[0].cards.is_none(), "one card is no layout");
+    assert!(tree(&ws).is_none(), "one card is no layout");
 }
 
 #[test]
@@ -55,7 +62,7 @@ fn splits_nest_by_direction_and_stop_at_four_cards() {
     split(&mut ws, t[1], t[0], PaneDirection::Right).unwrap();
     split(&mut ws, t[2], t[1], PaneDirection::Down).unwrap();
     split(&mut ws, t[3], t[0], PaneDirection::Left).unwrap();
-    let Some(WorkspaceLayout::Split { dir: SplitDir::Row, children, ratios, .. }) = &ws.spaces[0].cards else { panic!() };
+    let Some(WorkspaceLayout::Split { dir: SplitDir::Row, children, ratios, .. }) = tree(&ws) else { panic!() };
     assert_eq!(ratios, &[0.25, 0.25, 0.5]);
     assert!(matches!(&children[2], WorkspaceLayout::Split { dir: SplitDir::Col, .. }));
     let before = ws.clone();
@@ -70,7 +77,7 @@ fn splits_nest_by_direction_and_stop_at_four_cards() {
 fn a_tab_cannot_split_off_from_itself() {
     let (mut ws, t) = workspace(1);
     assert_eq!(split(&mut ws, t[0], t[0], PaneDirection::Right), Err(WorkspaceError::InvalidValue));
-    assert!(ws.spaces[0].cards.is_none());
+    assert!(tree(&ws).is_none());
 }
 
 #[test]
@@ -90,7 +97,7 @@ fn a_new_tab_joins_the_card_in_use_and_a_closed_card_gives_its_room() {
     let policy = crate::workspace::close::ClosePolicy { confirm_running_terminal: false };
     let plan = ws.close_plan(target, policy, |_| false).unwrap();
     ws.apply_close(plan, policy, |_| false).unwrap();
-    assert!(ws.spaces[0].cards.is_none());
+    assert!(tree(&ws).is_none());
 }
 
 #[test]
@@ -112,7 +119,7 @@ fn ratios_are_checked() {
         ws.apply(WorkspaceCommand::ResizeCards { space_id: "a".into(), split_id: 1, ratios }, 0.0)
     };
     resize(&mut ws, vec![3.0, 1.0]).unwrap();
-    assert!(matches!(&ws.spaces[0].cards, Some(WorkspaceLayout::Split { ratios, .. }) if ratios == &[0.75, 0.25]));
+    assert!(matches!(tree(&ws), Some(WorkspaceLayout::Split { ratios, .. }) if ratios == &[0.75, 0.25]));
     for bad in [vec![1.0], vec![1.0, 0.0], vec![f64::NAN, 1.0]] {
         assert_eq!(resize(&mut ws, bad), Err(WorkspaceError::InvalidValue));
     }
@@ -122,7 +129,7 @@ fn ratios_are_checked() {
 fn cards_survive_a_restart_and_old_or_damaged_data_keeps_every_tab() {
     let (mut ws, t) = workspace(3);
     let plain: Value = serde_json::from_slice(&save_workspace(&ws).unwrap()).unwrap();
-    assert!(plain["state:a"].get("cards").is_none(), "nothing new is written for one card");
+    assert!(plain["state:a"]["tabGroups"]["groups"][0].get("layout").is_none(), "one card is no layout");
     split(&mut ws, t[2], t[0], PaneDirection::Right).unwrap();
     let bytes = save_workspace(&ws).unwrap();
     let again = load_workspace(&bytes).unwrap();
@@ -140,9 +147,9 @@ fn cards_survive_a_restart_and_old_or_damaged_data_keeps_every_tab() {
             {"kind": "card", "tabs": [0], "activeTabId": 0}, {"kind": "card", "tabs": [0], "activeTabId": 0}]}),
     ] {
         let mut store = store.clone();
-        store["state:a"]["cards"] = bad;
+        store["state:a"]["tabGroups"]["groups"][0]["layout"] = bad;
         let ws = load_workspace(&serde_json::to_vec(&store).unwrap()).unwrap();
-        assert!(ws.spaces[0].cards.is_none());
+        assert!(tree(&ws).is_none());
         assert_eq!(ws.spaces[0].tabs.len(), 3);
     }
 }

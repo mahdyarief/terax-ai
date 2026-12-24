@@ -960,7 +960,9 @@ export type ClosePlan_Serialize = {
 	base?: Stamp,
 };
 
-export type CloseTarget = { kind: "tab"; tabId: number } | { kind: "leaf"; leafId: number } | { kind: "exitedLeaf"; leafId: number } | { kind: "otherTabs"; anchorId: number } | { kind: "tabsToRight"; anchorId: number } | { kind: "space"; spaceId: string } | { kind: "window" } | { kind: "deletedPaths"; env: WorkspaceEnv; paths: string[]; dirty: boolean };
+export type CloseTarget = { kind: "tab"; tabId: number } | { kind: "leaf"; leafId: number } | { kind: "exitedLeaf"; leafId: number } | { kind: "otherTabs"; anchorId: number } | { kind: "tabsToRight"; anchorId: number } |
+/**  The main tab that holds `tab_id`, with all its tabs. */
+{ kind: "group"; tabId: number } | { kind: "space"; spaceId: string } | { kind: "window" } | { kind: "deletedPaths"; env: WorkspaceEnv; paths: string[]; dirty: boolean };
 
 export type CommandOutput = CommandOutput_Serialize | CommandOutput_Deserialize;
 
@@ -3528,6 +3530,9 @@ export type SpaceView_Deserialize = {
 	tabs: Tab_Deserialize[],
 	activeTabId?: number | null,
 	tabMru: number[],
+	/**  A tab in no group is a main tab of its own. */
+	tabGroups?: TabGroup_Deserialize[],
+	/**  shortcut: see `Space::card_layout`; goes when the page draws `tab_groups`. */
 	cards?: WorkspaceLayout | null,
 };
 
@@ -3535,6 +3540,9 @@ export type SpaceView_Serialize = {
 	tabs: Tab_Serialize[],
 	activeTabId: number | null,
 	tabMru: number[],
+	/**  A tab in no group is a main tab of its own. */
+	tabGroups?: TabGroup_Serialize[],
+	/**  shortcut: see `Space::card_layout`; goes when the page draws `tab_groups`. */
 	cards?: WorkspaceLayout,
 };
 
@@ -3631,6 +3639,29 @@ export type SubagentSummary_Serialize = {
 export type Tab = Tab_Serialize | Tab_Deserialize;
 
 export type TabEdge = "before" | "after";
+
+/**  A main tab with its sub tabs. A tab in no group is a main tab of its own. */
+export type TabGroup = TabGroup_Serialize | TabGroup_Deserialize;
+
+/**  A main tab with its sub tabs. A tab in no group is a main tab of its own. */
+export type TabGroup_Deserialize = {
+	tabs: number[],
+	activeTabId: number,
+	/**  `None` is one card with every tab. */
+	layout?: WorkspaceLayout | null,
+	/**  The agent whose workers open here. Only such a group may hold one tab. */
+	agent?: string | null,
+};
+
+/**  A main tab with its sub tabs. A tab in no group is a main tab of its own. */
+export type TabGroup_Serialize = {
+	tabs: number[],
+	activeTabId: number,
+	/**  `None` is one card with every tab. */
+	layout?: WorkspaceLayout,
+	/**  The agent whose workers open here. Only such a group may hold one tab. */
+	agent?: string,
+};
 
 export type TabKind = TabKind_Serialize | TabKind_Deserialize;
 
@@ -4085,11 +4116,27 @@ export type WaitingReason = "permission" | "input" | "idle" | "elicitation" | "a
 
 export type WorkspaceCommand = WorkspaceCommand_Serialize | WorkspaceCommand_Deserialize;
 
-export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root?: string | null } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "setSpaceView"; spaceId: string; view?: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } |
+export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root?: string | null } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "setSpaceView"; spaceId: string; view?: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } |
+/**  Opens a terminal as a new main tab, at the end of the strip. */
+{ kind: "openWorkspace"; spaceId: string; cwd?: string | null } | { kind: "focusTab"; tabId: number } |
+/**  `index` counts main tabs. */
+{ kind: "focusTabByIndex"; spaceId: string; index: number } |
+/**  Within the card of the tab; `gap` counts the tabs of the Space. */
+{ kind: "reorderTabByGap"; tabId: number; gap: number } |
+/**  Moves the main tab that holds `tab_id`; `gap` counts main tabs. */
+{ kind: "reorderWorkspaceByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } |
 /**  A new card with `tab_id`, beside the card of `target_tab_id`. */
 { kind: "splitCard"; tabId: number; targetTabId: number; edge: PaneDirection } | { kind: "resizeCards"; spaceId: string; splitId: number; ratios: (number | null)[] } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
 
-export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root: string | null } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "setSpaceView"; spaceId: string; view: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } |
+export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root: string | null } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "setSpaceView"; spaceId: string; view: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } |
+/**  Opens a terminal as a new main tab, at the end of the strip. */
+{ kind: "openWorkspace"; spaceId: string; cwd: string | null } | { kind: "focusTab"; tabId: number } |
+/**  `index` counts main tabs. */
+{ kind: "focusTabByIndex"; spaceId: string; index: number } |
+/**  Within the card of the tab; `gap` counts the tabs of the Space. */
+{ kind: "reorderTabByGap"; tabId: number; gap: number } |
+/**  Moves the main tab that holds `tab_id`; `gap` counts main tabs. */
+{ kind: "reorderWorkspaceByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } |
 /**  A new card with `tab_id`, beside the card of `target_tab_id`. */
 { kind: "splitCard"; tabId: number; targetTabId: number; edge: PaneDirection } | { kind: "resizeCards"; spaceId: string; splitId: number; ratios: (number | null)[] } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
 

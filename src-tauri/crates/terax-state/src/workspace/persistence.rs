@@ -332,7 +332,7 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
             Some(_) => return Err(invalid(format!("\"state:{id}\" must be an object"))),
             None => Map::new(),
         };
-        let state_extras = extras_of(&state_map, &["tabs", "activeTabIndex", "cards"]);
+        let state_extras = extras_of(&state_map, &["tabs", "activeTabIndex", "cards", "tabGroups"]);
         if !state_extras.is_empty() {
             workspace
                 .retained
@@ -379,11 +379,13 @@ pub fn load_workspace(bytes: &[u8]) -> Result<Workspace, PersistenceError> {
             active_tab_id,
             tab_mru: active_tab_id.into_iter().collect(),
             persisted_active_tab_id: active_tab_id,
-            cards: None,
+            tab_groups: Vec::new(),
             page_tab: None,
         };
-        if let Some(cards) = state_map.remove("cards") {
-            space.load_cards(cards);
+        if !state_map.get("tabGroups").is_some_and(|saved| space.load_groups(saved)) {
+            if let Some(cards) = state_map.get("cards") {
+                space.load_cards(cards);
+            }
         }
         workspace.spaces.push(space);
     }
@@ -1117,8 +1119,8 @@ pub fn save_workspace(workspace: &Workspace) -> Result<Vec<u8>, PersistenceError
         );
         let saved: Vec<TabId> =
             space.tabs.iter().filter(|tab| is_persisted(tab)).map(|tab| tab.id).collect();
-        if let Some(cards) = space.saved_cards(&saved) {
-            state.insert("cards".into(), serde_json::to_value(cards)?);
+        if let Some(groups) = space.saved_groups(&saved) {
+            state.insert("tabGroups".into(), groups);
         }
         if let Some(extras) = workspace.retained.state_extras.get(&space.meta.id) {
             for (key, value) in extras {
@@ -1255,7 +1257,7 @@ pub fn boot_workspace(
             active_tab_id: None,
             tab_mru: Vec::new(),
             persisted_active_tab_id: None,
-            cards: None,
+            tab_groups: Vec::new(),
             page_tab: None,
         });
     }
@@ -1331,7 +1333,7 @@ pub fn boot_workspace(
             workspace.spaces[index].persisted_active_tab_id = Some(id);
         }
     }
-    workspace.sync_cards();
+    workspace.sync_groups();
     Ok(())
 }
 

@@ -25,6 +25,10 @@ pub enum CloseTarget {
     TabsToRight {
         anchor_id: TabId,
     },
+    /// The main tab that holds `tab_id`, with all its tabs.
+    Group {
+        tab_id: TabId,
+    },
     Space {
         space_id: String,
     },
@@ -238,6 +242,22 @@ impl Workspace {
                     }
                 }
             }
+            CloseTarget::Group { tab_id } => {
+                let (space, _) = self.tab_location(tab_id)?;
+                let space = &self.spaces[space];
+                let members = space.main_tab_members(tab_id);
+                // As when they close one by one: the last tab of a Space stays.
+                if members.len() == space.tabs.len()
+                    && !space.tabs.iter().all(|tab| {
+                        matches!(tab.kind, TabKind::GitHistory { .. } | TabKind::Review { .. })
+                    })
+                {
+                    return Err(WorkspaceError::LastTab);
+                }
+                for tab in space.tabs.iter().filter(|tab| members.contains(&tab.id)) {
+                    plan.add_tab(space, tab);
+                }
+            }
             CloseTarget::Space { space_id } => {
                 let space = &self.spaces[self.space_index(&space_id)?];
                 if self.spaces.len() == 1 {
@@ -361,7 +381,7 @@ impl Workspace {
         {
             self.prune_tab_order();
         }
-        self.sync_cards();
+        self.sync_groups();
         Ok(CloseOutcome {
             dispose_leaf_ids: if close_window { Vec::new() } else { leaf_ids },
             affected_space_ids,
@@ -403,11 +423,7 @@ impl Workspace {
                 let terminal = self.fresh_terminal(cwd, false, false, true, None)?;
                 self.spaces[fallback_index].tabs.push(terminal);
             }
-            let next = self.spaces[fallback_index]
-                .tabs
-                .last()
-                .expect("fallback has a tab")
-                .id;
+            let next = self.spaces[fallback_index].last_front().expect("fallback has a tab");
             self.spaces[fallback_index].remember_tab(next);
             self.select_space(&fallback_id)?;
             self.active_id = Some(fallback_id.clone());
@@ -451,21 +467,7 @@ impl Workspace {
         };
         for space in &mut self.spaces {
             if let Some(active) = space.active_tab_id.filter(|id| close_ids.contains(id)) {
-                let index = space
-                    .tabs
-                    .iter()
-                    .position(|tab| tab.id == active)
-                    .expect("valid active tab");
-                let next = anchor.or_else(|| {
-                    space.tabs[..index]
-                        .iter()
-                        .rev()
-                        .chain(&space.tabs[index + 1..])
-                        .filter(|tab| !close_ids.contains(&tab.id))
-                        // The first of the nearest, so a neighbour in the same card wins.
-                        .min_by_key(|tab| !space.same_card(active, tab.id))
-                        .map(|tab| tab.id)
-                });
+                let next = anchor.or_else(|| space.fallback(active, close_ids));
                 if let Some(next) = next {
                     if self.active_id.as_deref() == Some(&space.meta.id) {
                         space.select_tab(next);

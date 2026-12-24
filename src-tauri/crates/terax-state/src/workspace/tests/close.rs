@@ -436,6 +436,7 @@ fn deleting_active_space_disposes_leaves_and_activates_fallback() {
     let fallback = create_space(&mut workspace, "fallback");
     let first = editor(&mut workspace, &fallback, "/fallback/first");
     let last = editor(&mut workspace, &fallback, "/fallback/last");
+    workspace.place_agent_tab(last, None).unwrap(); // a main tab of its own
     workspace
         .apply(WorkspaceCommand::FocusTab { tab_id: first }, 0.0)
         .unwrap();

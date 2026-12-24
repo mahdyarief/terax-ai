@@ -225,14 +225,15 @@ fn scoped_index_and_left_first_neighbor_exclude_other_spaces() {
     let b = create(&mut ws, "B");
     let first = ids(&ws, &b)[0];
     let second = open(&mut ws, &b, editor("/repo/two", true), false);
+    ws.place_agent_tab(second, None).unwrap(); // a main tab of its own
     let space = ws.space_for_tab(first).unwrap();
     assert_eq!(space.tab_at_index(0).unwrap().id, first);
     assert_eq!(space.tab_at_index(1).unwrap().id, second);
     assert!(space.tab_at_index(2).is_none());
-    assert_eq!(space.neighbor_tab(0), Some(second));
-    assert_eq!(space.neighbor_tab(1), Some(first));
+    assert_eq!(space.fallback(first, &[first]), Some(second));
+    assert_eq!(space.fallback(second, &[second]), Some(first));
     let only = ids(&ws, &a)[0];
-    assert_eq!(ws.space_for_tab(only).unwrap().neighbor_tab(0), None);
+    assert_eq!(ws.space_for_tab(only).unwrap().fallback(only, &[only]), None);
     assert!(ws.space_for_tab(u32::MAX).is_none());
     apply(
         &mut ws,
@@ -775,6 +776,7 @@ fn ordinary_switch_uses_last_tab_but_explicit_jump_keeps_target() {
     let a = create(&mut ws, "A");
     let first = ids(&ws, &a)[0];
     let last = open(&mut ws, &a, editor("/repo/last", true), false);
+    ws.place_agent_tab(last, None).unwrap(); // a main tab of its own
     let b = create(&mut ws, "B");
 
     apply(&mut ws, WorkspaceCommand::FocusTab { tab_id: first });
@@ -915,6 +917,7 @@ fn warm_editor_follows_its_space_and_cannot_move_a_dirty_buffer_to_another_envir
     let b = create(&mut ws, "B");
     let id = open(&mut ws, &a, editor("/same/path", true), true);
     let cold = open(&mut ws, &b, editor("/cold", true), false);
+    ws.place_agent_tab(cold, None).unwrap(); // a main tab of its own
     ws.tab_mut(cold).unwrap().cold = true; // Restored editor before first focus.
     assert!(ws
         .view()

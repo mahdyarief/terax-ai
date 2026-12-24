@@ -114,7 +114,7 @@ impl Workspace {
             CreateSpace { .. } | ReorderSpaces { .. } if label != "main" => {
                 return Err(WorkspaceError::InvalidValue)
             }
-            SetOrchestration { .. } | SwitchSpace { .. } | FocusTab { .. } | FocusTabByIndex { .. } | OpenTab { .. } => {
+            SetOrchestration { .. } | SwitchSpace { .. } | FocusTab { .. } | FocusTabByIndex { .. } | OpenTab { .. } | OpenWorkspace { .. } => {
                 for id in self.affected_spaces(&command) {
                     if self.spaces[self.space_index(&id)?].meta.window() != label {
                         return Err(WorkspaceError::InvalidValue);
@@ -122,6 +122,11 @@ impl Workspace {
                 }
             }
             _ => {}
+        }
+        // A window opens its tabs beside the one it shows, not the one a page used last.
+        if let OpenTab { space_id, .. } = &command {
+            let space = self.space_index(space_id)?;
+            self.spaces[space].page_tab = None;
         }
         self.apply(command, now)
     }
@@ -187,7 +192,7 @@ impl Workspace {
         } else if let Some(tab) = space.active_tab_id {
             space.select_tab(tab);
         }
-        self.sync_cards();
+        self.sync_groups();
         Ok((affected, stayed))
     }
 

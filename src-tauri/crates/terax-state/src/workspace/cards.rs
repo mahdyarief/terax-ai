@@ -1,6 +1,7 @@
-//! The cards of a Space, after upstream Terax 1.0.1. Tabs stay in `Space::tabs`;
+//! The cards of a main tab, after upstream Terax 1.0.1. Tabs stay in `Space::tabs`;
 //! this tree only says which card shows them, and is repaired from that list.
 
+use super::groups::TabGroup;
 use super::pane::{equal_ratios, normalized_ratios, PaneDirection, SplitDir};
 use super::*;
 use specta_typescript::Number;
@@ -55,6 +56,26 @@ impl WorkspaceLayout {
             return Some(ratios);
         }
         children.iter_mut().find_map(|c| c.ratios_mut(split))
+    }
+
+    pub(super) fn first_card_mut(&mut self) -> Option<&mut Card> {
+        match self {
+            Self::Card(card) => Some(card),
+            Self::Split { children, .. } => children.first_mut()?.first_card_mut(),
+        }
+    }
+
+    pub(super) fn same_card(&self, tab: TabId, other: TabId) -> bool {
+        self.cards().iter().any(|c| c.tabs.contains(&tab) && c.tabs.contains(&other))
+    }
+
+    /// Moves `tab` to the card of `target`.
+    pub(super) fn with_tab_beside(self, tab: TabId, target: TabId) -> Option<Self> {
+        let mut layout = self.retain(&|id| id != tab)?;
+        if let Some(card) = layout.card_mut(target) {
+            card.tabs.push(tab);
+        }
+        Some(layout)
     }
 
     fn max_split_id(&self) -> u32 {
@@ -124,9 +145,14 @@ impl WorkspaceLayout {
 
 impl Space {
     /// The tree with every tab in `tabs` in exactly one card, or `None` for a
-    /// single card. `active` is the tab in front, which a browser page chooses itself.
-    pub fn card_layout(&self, tabs: &[TabId], active: Option<TabId>) -> Option<WorkspaceLayout> {
-        let mut layout = self.cards.clone()?.retain(&|id| tabs.contains(&id))?;
+    /// single card. `active` is the tab in front.
+    pub(super) fn repair_cards(
+        &self,
+        layout: WorkspaceLayout,
+        tabs: &[TabId],
+        active: Option<TabId>,
+    ) -> Option<WorkspaceLayout> {
+        let mut layout = layout.retain(&|id| tabs.contains(&id))?;
         let known: HashSet<_> = layout.cards().iter().flat_map(|c| c.tabs.clone()).collect();
         // A new tab joins the card used last.
         let home = self
@@ -139,13 +165,6 @@ impl Space {
         layout.card_mut(home)?.tabs.extend(joined);
         self.settle(&mut layout, tabs, active);
         matches!(layout, WorkspaceLayout::Split { .. }).then_some(layout)
-    }
-
-    /// Whether one strip shows both tabs.
-    pub(super) fn same_card(&self, tab: TabId, other: TabId) -> bool {
-        self.cards.as_ref().is_none_or(|layout| {
-            layout.cards().iter().any(|c| c.tabs.contains(&tab) && c.tabs.contains(&other))
-        })
     }
 
     /// A page chooses its tab without changing the one the desktop shows.
@@ -172,46 +191,10 @@ impl Space {
         }
     }
 
-    fn tab_ids(&self) -> Vec<TabId> {
-        self.tabs.iter().map(|tab| tab.id).collect()
-    }
-
-    pub(super) fn sync_cards(&mut self) {
-        if self.cards.is_none() {
-            return;
-        }
-        self.cards = self.card_layout(&self.tab_ids(), self.active_tab_id);
-        // Tabs in front of another card are on screen with the active one. A Space
-        // that is not shown yet keeps its shells asleep.
-        if !self.tabs.iter().any(|tab| Some(tab.id) == self.active_tab_id && !tab.cold) {
-            return;
-        }
-        for card in self.cards.iter().flat_map(WorkspaceLayout::cards) {
-            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == card.active_tab_id) {
-                tab.cold = false;
-            }
-        }
-    }
-
-    /// Puts `tab` in the card of `target`, both in this Space.
-    pub(super) fn join_card(&mut self, tab: TabId, target: TabId) {
-        let Some(layout) = self.cards.take() else {
-            return;
-        };
-        if let Some(mut layout) = layout.retain(&|id| id != tab) {
-            if let Some(card) = layout.card_mut(target) {
-                card.tabs.push(tab);
-            }
-            self.cards = Some(layout);
-        }
-    }
-
     fn split_card(&mut self, tab: TabId, target: TabId, edge: PaneDirection) -> Result<(), WorkspaceError> {
-        let ids = self.tab_ids();
-        let layout = self.card_layout(&ids, self.active_tab_id).unwrap_or(WorkspaceLayout::Card(Card {
-            active_tab_id: self.active_tab_id.unwrap_or(target),
-            tabs: ids,
-        }));
+        let mut group =
+            self.group(target).cloned().unwrap_or_else(|| TabGroup::of(vec![target], target));
+        let layout = WorkspaceLayout::from(&group);
         // Its own card moves whole, so the anchor must be a tab that stays.
         let anchor = layout
             .cards()
@@ -219,40 +202,41 @@ impl Space {
             .find(|card| card.tabs.contains(&target))
             .and_then(|card| card.tabs.iter().copied().find(|id| *id != tab))
             .ok_or(WorkspaceError::InvalidValue)?;
-        let id = layout.max_split_id().checked_add(1).ok_or(WorkspaceError::IdExhausted)?;
+        // `ResizeCards` names a split by its id alone, so it is unique in the Space.
+        let highest = self.tab_groups.iter().filter_map(|g| g.layout.as_ref());
+        let highest = highest.map(WorkspaceLayout::max_split_id).max().unwrap_or(0);
+        let id = highest.checked_add(1).ok_or(WorkspaceError::IdExhausted)?;
         let mut layout = layout.retain(&|id| id != tab).ok_or(WorkspaceError::InvalidValue)?;
         if layout.cards().len() >= MAX_CARDS {
             return Err(WorkspaceError::InvalidValue);
         }
         layout.insert(anchor, id, Card { tabs: vec![tab], active_tab_id: tab }, edge);
-        self.cards = Some(layout);
-        Ok(())
-    }
-
-    /// Tab ids become positions among the saved tabs, as `activeTabIndex` is.
-    pub(super) fn saved_cards(&self, saved: &[TabId]) -> Option<WorkspaceLayout> {
-        let mut layout = self.card_layout(saved, None)?;
-        layout.map_ids(&|id| saved.iter().position(|tab| *tab == id).unwrap_or(0) as u32);
-        Some(layout)
-    }
-
-    /// A tree this build cannot use is ignored: the tabs then share one card.
-    pub(super) fn load_cards(&mut self, value: serde_json::Value) {
-        let Ok(mut layout) = serde_json::from_value::<WorkspaceLayout>(value) else {
-            return;
-        };
-        let ids = self.tab_ids();
-        layout.map_ids(&|index| ids.get(index as usize).copied().unwrap_or(0));
-        let mut seen = HashSet::new();
-        if layout.valid(&mut seen, &mut HashSet::new()) && layout.cards().len() <= MAX_CARDS {
-            self.cards = Some(layout);
-            self.cards = self.card_layout(&ids, self.active_tab_id);
+        group.layout = Some(layout);
+        if !group.tabs.contains(&tab) {
+            group.tabs.push(tab);
         }
+        self.tab_groups.retain(|other| !other.tabs.contains(&target));
+        self.leave_group(tab);
+        self.tab_groups.push(group);
+        Ok(())
     }
 }
 
 impl WorkspaceLayout {
-    fn map_ids(&mut self, to: &impl Fn(u32) -> u32) {
+    /// A saved tree, with positions among the tabs. One this build cannot use is
+    /// ignored: the tabs then share one card.
+    pub(super) fn load(saved: &serde_json::Value, ids: &[TabId], splits: &mut HashSet<u32>) -> Option<Self> {
+        let mut layout = Self::deserialize(saved).ok()?;
+        layout.map_ids(&|index| ids.get(index as usize).copied().unwrap_or(0));
+        let mut with_these = splits.clone();
+        if !layout.valid(&mut HashSet::new(), &mut with_these) || layout.cards().len() > MAX_CARDS {
+            return None;
+        }
+        *splits = with_these;
+        Some(layout)
+    }
+
+    pub(super) fn map_ids(&mut self, to: &impl Fn(u32) -> u32) {
         match self {
             Self::Card(card) => {
                 card.tabs.iter_mut().for_each(|id| *id = to(*id));
@@ -262,7 +246,7 @@ impl WorkspaceLayout {
         }
     }
 
-    fn valid(&self, tabs: &mut HashSet<TabId>, splits: &mut HashSet<u32>) -> bool {
+    pub(super) fn valid(&self, tabs: &mut HashSet<TabId>, splits: &mut HashSet<u32>) -> bool {
         match self {
             Self::Card(card) => card.tabs.iter().all(|id| tabs.insert(*id)),
             Self::Split { id, children, ratios, .. } => {
@@ -276,10 +260,6 @@ impl WorkspaceLayout {
 }
 
 impl Workspace {
-    pub(super) fn sync_cards(&mut self) {
-        self.spaces.iter_mut().for_each(Space::sync_cards);
-    }
-
     pub(super) fn split_card(
         &mut self,
         tab: TabId,
@@ -301,9 +281,10 @@ impl Workspace {
     ) -> Result<(), WorkspaceError> {
         let space = self.space_index(space_id)?;
         let current = self.spaces[space]
-            .cards
-            .as_mut()
-            .and_then(|layout| layout.ratios_mut(split))
+            .tab_groups
+            .iter_mut()
+            .filter_map(|group| group.layout.as_mut())
+            .find_map(|layout| layout.ratios_mut(split))
             .ok_or(WorkspaceError::InvalidValue)?;
         *current = normalized_ratios(ratios, current.len()).ok_or(WorkspaceError::InvalidValue)?;
         Ok(())
