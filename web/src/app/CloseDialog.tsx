@@ -13,6 +13,7 @@ type TabTitle = { id: number; title: string };
 type Props = {
   plan: ClosePlan | null;
   tabs: readonly TabTitle[];
+  spaces?: readonly { id: string; name: string }[];
   onConfirm: (optOut: boolean) => Promise<void>;
   onCancel: () => void;
 };
@@ -35,7 +36,12 @@ function appCloseMessage(plan: ClosePlan, hosted: boolean): string {
   return process;
 }
 
-function describe(plan: ClosePlan, tabs: readonly TabTitle[], hosted: boolean) {
+function describe(
+  plan: ClosePlan,
+  tabs: readonly TabTitle[],
+  hosted: boolean,
+  spaces: Props["spaces"],
+) {
   const dirty = plan.dirtyTabIds.length;
   const busy = plan.busyLeafIds.length;
   const target = plan.target.kind;
@@ -47,6 +53,16 @@ function describe(plan: ClosePlan, tabs: readonly TabTitle[], hosted: boolean) {
       : `${dirty} files have unsaved changes`;
   const close = { action: "Close Anyway" };
 
+  if (plan.target.kind === "space") {
+    const { spaceId } = plan.target;
+    const open = plan.closeTabIds.length;
+    const space = spaces?.find((s) => s.id === spaceId)?.name ?? "This space";
+    return {
+      title: "Delete Space?",
+      action: "Delete",
+      message: `"${space}" has ${open === 1 ? "1 open tab" : `${open} open tabs`}. Deleting it closes ${open === 1 ? "it" : "them"} and ends what runs there.${dirty ? ` ${unsaved[0].toUpperCase()}${unsaved.slice(1)}.` : ""}`,
+    };
+  }
   if (target === "window") {
     return {
       title: "Quit Terax?",
@@ -139,7 +155,7 @@ export function Prompt(props: Omit<Props, "plan"> & { plan: ClosePlan }) {
     | { value?: { terminalHost?: boolean } }
     | undefined;
   const terminalHost = () => topic?.value?.terminalHost ?? false;
-  const description = () => describe(props.plan, props.tabs, terminalHost());
+  const description = () => describe(props.plan, props.tabs, terminalHost(), props.spaces);
   const eligible = () => canOptOutOfClosePrompt(props.plan);
   const canStopHosted = () =>
     !isRemoteRuntime() &&
@@ -214,6 +230,7 @@ export function CloseDialog(props: Props) {
         <Prompt
           plan={plan}
           tabs={props.tabs}
+          spaces={props.spaces}
           onConfirm={props.onConfirm}
           onCancel={props.onCancel}
         />

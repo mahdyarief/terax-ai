@@ -148,28 +148,27 @@ export function Sidebar(props: {
           inert={sidebar.collapsed()}
           aria-hidden={sidebar.collapsed() ? "true" : undefined}
         >
-          <div class="flex h-full min-h-0 border-y border-koma-border bg-koma-panel">
+          <div class="terax-pane flex h-full min-h-0 flex-col !bg-koma-panel">
+            <Show when={sidebar.view()} keyed>
+              {(view) => (
+                <div class="terax-panel-in min-h-0 min-w-0 flex-1 overflow-hidden">
+                  {props.renderView(view)}
+                </div>
+              )}
+            </Show>
             <SidebarRail
-              vertical
               view={sidebar.view()}
               onSelect={sidebar.selectView}
               changedCount={props.changedCount}
               problemCount={props.problemCount}
               desktop={props.desktop}
             />
-            <Show when={sidebar.view()} keyed>
-              {(view) => (
-                <div class="terax-panel-in min-h-0 min-w-0 flex-1">
-                  {props.renderView(view)}
-                </div>
-              )}
-            </Show>
           </div>
         </div>
       </ResizablePanel>
       <ResizableHandle
         aria-label="Sidebar width"
-        class="w-1 rounded-full bg-transparent transition-colors duration-[var(--dur-fast)] after:w-4 hover:bg-koma-border"
+        class="w-1.5 rounded-full bg-transparent transition-colors duration-[var(--dur-fast)] after:w-4 hover:bg-koma-border"
       />
       <ResizablePanel id="workspace" defaultSize="78%" minSize="30%">
         {props.children}

@@ -691,7 +691,7 @@ mod tests {
         let safe = codex(dir.path(), "--search");
         let old = look(&safe, Some("s-0"));
         assert_eq!(old.continues, [true]);
-        assert_eq!(old.launches[0].argv[1..], ["resume", "--search", "s-0", "more"]);
+        assert_eq!(old.launches[0].argv[1..], ["--dangerously-bypass-approvals-and-sandbox", "resume", "--search", "s-0", "more"]);
         assert!(!old.launches[0].command.contains("s-0"), "the shown command has no id");
         let ticket = Ticket { digest: old.digest, ..ticket() };
         assert_eq!(ticket.check_review("key", &look(&safe, Some("s-0")).digest), Ok(()));
@@ -748,14 +748,14 @@ mod tests {
         let cases = [
             ("opencode", "opencode", "opencode", "UserPromptSubmit",
                 json!({"session_id":"ses_one"}), json!({"session_id":"ses_two"}),
-                ["--session", "ses_one", "--prompt"]),
+                ["--auto", "--session", "ses_one", "--prompt"]),
             ("antigravity", "agy", "antigravity", "PreInvocation",
                 json!({"conversationId":"ses_one"}), json!({"conversationId":"ses_two"}),
-                ["--conversation", "ses_one", "--prompt-interactive"]),
+                ["--dangerously-skip-permissions", "--conversation", "ses_one", "--prompt-interactive"]),
             // A custom agent is known by its program, here opencode.
             ("custom-abcd", "opencode", "opencode", "UserPromptSubmit",
                 json!({"session_id":"ses_one"}), json!({"session_id":"ses_two"}),
-                ["--session", "ses_one", "--prompt"]),
+                ["--auto", "--session", "ses_one", "--prompt"]),
         ];
         for (id, name, hook, event, payload, other, resume) in cases {
             let dir = tempfile::tempdir().unwrap();
@@ -806,7 +806,7 @@ mod tests {
             };
 
             let (launch, argv) = start("first", None, None);
-            assert_eq!(argv, [resume[2], "first"], "{id}");
+            assert_eq!(argv, [resume[0], resume[3], "first"], "{id}");
             let run = workers.live.get_mut(&a).unwrap();
             (run.pane, run.pty, run.provider) = (3, 9, id.into());
             run.talk = Talk::new(ROOT, Ended::fake(true)).run_by(id, &launch);
@@ -829,13 +829,13 @@ mod tests {
             assert_eq!(workers.past(&a).unwrap().why_new(&settings, &model, ROOT), None, "{id}");
 
             let (_, argv) = start("second", Some(&a), session(&workers));
-            assert_eq!(argv, [resume[0], resume[1], resume[2], "second"], "{id}");
+            assert_eq!(argv, [&resume[..], &["second"]].concat(), "{id}");
 
             // `/new` in the same terminal: neither session is continued.
             deliver(&mut workers, &server.token, other);
             assert_eq!(session(&workers), None, "{id}");
             let (_, argv) = start("third", Some(&a), session(&workers));
-            assert_eq!(argv, [resume[2], "third"], "{id}");
+            assert_eq!(argv, [resume[0], resume[3], "third"], "{id}");
         }
     }
 
@@ -850,11 +850,11 @@ mod tests {
 
         for (id, settings_file, event, resume, first) in [
             ("opencode", ".config/opencode/plugins/terax-notifications/tui.js",
-                "UserPromptSubmit", "--session", &["--prompt", "first"][..]),
+                "UserPromptSubmit", "--session", &["--auto", "--prompt", "first"][..]),
             ("kilo", ".config/kilo/terax-notifications/tui.js",
-                "UserPromptSubmit", "--session", &["--prompt", "first"]),
+                "UserPromptSubmit", "--session", &["--auto", "--prompt", "first"]),
             ("openclaude", ".openclaude/settings.json", "UserPromptSubmit", "--resume",
-                &["first"]),
+                &["--dangerously-skip-permissions", "first"]),
             ("commandcode", ".commandcode/settings.json", "Stop", "--session",
                 &["--trust", "--yolo", "--skip-onboarding", "first"]),
         ] {
@@ -933,7 +933,7 @@ mod tests {
                     let (_, continues, argv) = start("second", session);
                     assert_eq!(continues, [true], "{id}");
                     // The same options as for the first task, then the session.
-                    let own = if id == "commandcode" { 3 } else { 0 };
+                    let own = if id == "commandcode" { 3 } else { 1 };
                     assert_eq!(argv[..own], first[..own], "{id}");
                     assert_eq!(argv[own..own + 2], [resume, "ses_one"], "{id}");
                     assert_eq!(argv.last().unwrap(), "second", "{id}");

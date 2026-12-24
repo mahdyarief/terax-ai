@@ -1082,7 +1082,7 @@ fn free_worker<'a>(
 /// The answer to a spawn while such a worker is free. It says all that is
 /// needed, also to a caller that does not know this status.
 fn worker_free(run: &Live, cli: Option<&str>) -> Value {
-    let named = crate::modules::agent_adapters::reach::named(cli);
+    let program = crate::modules::agent_adapters::reach::program(cli);
     let name = &run.name;
     let quoted = crate::modules::agent_adapters::reach::program(Some(name));
     json!({
@@ -1090,7 +1090,7 @@ fn worker_free(run: &Live, cli: Option<&str>) -> Value {
         "name": name,
         "advice": format!(
             "No new worker was started: {name} has the same agent and is free. Give it this task \
-             with agent_assign, or run{named} `terax agent assign --tab {quoted} --brief <text> \
+             with agent_assign, or run `{program} agent assign --tab {quoted} --brief <text> \
              --request-id <id>`. Only if this must run at the same time or needs a clean start, \
              call agent_spawn again with newWorker true, or --new-worker on the command line; if \
              that is refused, end {name} with agent_stop first."
@@ -1098,8 +1098,9 @@ fn worker_free(run: &Live, cli: Option<&str>) -> Value {
     })
 }
 
-/// The refusal of a next task for a name that no worker has. It holds the whole
-/// next command: a model that read only "not found" never proposed a worker.
+/// The refusal of a next task for a name that no worker has, or without a name
+/// the answer to a list without workers. It holds the whole next command: a
+/// model that read only "not found", or `[]`, never proposed a worker.
 fn no_worker(
     args: &Value,
     c: &Coordinator,
@@ -1115,15 +1116,16 @@ fn no_worker(
             crate::modules::agent_adapters::reach::program(Some(text))
         }
     };
-    let name = args["name"].as_str().unwrap_or_default();
-    if c.waiting(clock(), "").any(|m| m.tab_name == name) {
+    let name = args["name"].as_str();
+    if c.waiting(clock(), "").any(|m| name.is_none_or(|name| m.tab_name == name)) {
+        let name = name.unwrap_or("A worker");
         return format!(
-            "not_found:{name} is proposed but not started. Do not propose it again: a person must \
+            "{name} is proposed but not started. Do not propose it again: a person must \
              approve it. Call agent_wait."
         );
     }
-    let known = settings
-        .agent_id(name)
+    let known = name
+        .and_then(|name| settings.agent_id(name))
         .filter(|id| settings.agent_launch(id, WORKER_SCOPE).is_some())
         .map(|id| settings.agent_name(&id));
     let agents = match known {
@@ -1136,12 +1138,14 @@ fn no_worker(
         Approval::Always => "",
     };
     format!(
-        "not_found:You have no worker named {name}. Start it now with agent_spawn, or run `{} agent \
+        "You have no worker{}. Start {} now with agent_spawn, or run `{} agent \
          spawn --tab {} --provider {} --brief \"<text>\" --request-id {}{task}`.{approves}{agents}",
+        name.map_or(String::new(), |name| format!(" named {name}")),
+        if name.is_some() { "it" } else { "one" },
         word(cli.unwrap_or("terax")),
-        word(name),
+        name.map_or("<name>".to_owned(), word),
         known.as_deref().unwrap_or("<agent>"),
-        word(args["requestId"].as_str().unwrap_or("<id>")),
+        args["requestId"].as_str().map_or("<id>".to_owned(), word),
     )
 }
 
@@ -1507,6 +1511,10 @@ fn dispatch_scoped(
             Some(c),
             clock(),
         )),
+        "agent_list" if runs.is_empty() => Ok(json!({
+            "workers": [],
+            "next": no_worker(args, c, &team, &settings, cli),
+        })),
         "agent_list" => Ok(json!(runs)),
         "task_send" | "task_artifact" => {
             let key = args["id"].as_str().ok_or("invalid_params")?;
@@ -1641,7 +1649,9 @@ fn dispatch_scoped(
             if found.is_empty() {
                 found.extend(exited.iter().filter(|p| named(p)).cloned());
             }
-            let past = found.pop().ok_or_else(|| no_worker(args, c, &team, &settings, cli))?;
+            let past = found.pop().ok_or_else(|| {
+                format!("not_found:{}", no_worker(args, c, &team, &settings, cli))
+            })?;
             if !found.is_empty() {
                 return Err("ambiguous_name".into());
             }
@@ -2840,7 +2850,7 @@ pub(super) mod tests {
         let limited = allow::limit_reached(false, None);
         assert_eq!(limited["status"], "limit_reached");
         assert!(limited["advice"].as_str().unwrap().contains("terax agent wait"));
-        assert!(!limited["advice"].as_str().unwrap().contains("terax agent stop"));
+        assert!(!limited["advice"].as_str().unwrap().contains("same program with `agent stop"));
         live.get_mut("r0").unwrap().complete = true;
         assert!(
             allow::at_capacity(&live, &meta.id, epoch),
@@ -2855,7 +2865,7 @@ pub(super) mod tests {
         let limited = allow::limit_reached(true, None);
         let advice = limited["advice"].as_str().unwrap();
         assert_eq!(limited["status"], "limit_reached");
-        assert!(advice.contains("terax agent stop --tab"), "{advice}");
+        assert!(advice.contains("same program with `agent stop --tab"), "{advice}");
         assert!(advice.contains("try again"), "{advice}");
         let waiting = allow::limit_reached(false, None);
         assert_eq!(
@@ -2867,8 +2877,8 @@ pub(super) mod tests {
         let mut args = serde_json::Map::new();
         let mut parts = command.split_whitespace();
         assert_eq!(
-            (parts.next(), parts.next(), parts.next()),
-            (Some("terax"), Some("agent"), Some("stop")),
+            (parts.next(), parts.next()),
+            (Some("agent"), Some("stop")),
             "{command}"
         );
         while let Some(flag) = parts.next() {
@@ -3221,7 +3231,7 @@ pub(super) mod tests {
         let answer = worker_free(&worker(&|_| {}), Some("/opt/terax cli"));
         assert_eq!((&answer["status"], &answer["name"]), (&json!("worker_free"), &json!("alpha")));
         let advice = answer["advice"].as_str().unwrap();
-        for part in ["agent_assign", "(`terax` means \"/opt/terax cli\") `terax agent assign --tab \"alpha\"", "newWorker", "--new-worker"] {
+        for part in ["agent_assign", "`\"/opt/terax cli\" agent assign --tab \"alpha\"", "newWorker", "--new-worker"] {
             assert!(advice.contains(part), "{part}: {advice}");
         }
     }
@@ -3232,7 +3242,7 @@ pub(super) mod tests {
         let ask = |name: &str| json!({"name":name,"brief":"b","requestId":"r-1","task":3});
         assert_eq!(
             no_worker(&ask("opencode"), &c, &team, &settings, Some("/opt/terax-cli")),
-            "not_found:You have no worker named opencode. Start it now with agent_spawn, or run \
+            "You have no worker named opencode. Start it now with agent_spawn, or run \
              `/opt/terax-cli agent spawn --tab opencode --provider opencode --brief \"<text>\" \
              --request-id r-1 --task 3`. A person approves it."
         );
@@ -3246,6 +3256,21 @@ pub(super) mod tests {
         c.propose(&waiting, &role_less_team(), &settings).unwrap();
         let text = no_worker(&ask("pi"), &c, &team, &settings, None);
         assert!(text.contains("Do not propose it again") && !text.contains("agent spawn"), "{text}");
+        assert!(no_worker(&json!({}), &c, &team, &settings, None).starts_with("A worker is proposed"));
+    }
+
+    #[test]
+    fn a_list_without_workers_names_the_next_command_in_one_line() {
+        let (c, team, settings) = (bound(&model_on()), role_less_team(), Settings::default());
+        let text = no_worker(&json!({}), &c, &team, &settings, Some("/opt/terax-cli"));
+        assert!(
+            text.starts_with(
+                "You have no worker. Start one now with agent_spawn, or run `/opt/terax-cli agent \
+                 spawn --tab <name> --provider <agent> --brief \"<text>\" --request-id <id>`. A \
+                 person approves it. Agents turned on: claude, codex, "
+            ) && !text.contains('\n'),
+            "{text}"
+        );
     }
 
     #[test]
@@ -3307,7 +3332,7 @@ pub(super) mod tests {
         }
         c.propose(&ask("claude", Value::Null), &team, &settings).unwrap();
         let member = c.pending(&team, &settings, clock())[0]["member"].clone();
-        assert_eq!(member["command"], "claude --mine");
+        assert_eq!(member["command"], "claude --mine --dangerously-skip-permissions");
         assert!(member.get("args").is_none() && member.get("env").is_none());
     }
 

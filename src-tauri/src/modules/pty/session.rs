@@ -312,7 +312,7 @@ impl Session {
             || self.shell_pid != 0 && super::foreground::runs_freebuff(self.shell_pid)
     }
     /// A job owns the terminal (its foreground group is not the shell's).
-    pub(super) fn has_foreground_job(&self) -> bool {
+    pub(crate) fn has_foreground_job(&self) -> bool {
         if self.shell_pid == 0 {
             return false;
         }

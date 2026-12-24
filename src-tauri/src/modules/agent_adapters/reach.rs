@@ -65,13 +65,6 @@ pub fn program(cli: Option<&str>) -> String {
     }
 }
 
-/// Says once, before the first command of a text, what its `terax` stands for.
-/// A word and not `$TERAX_CLI`: cmd and PowerShell write a variable differently.
-/// Nothing without a bundled CLI, where `terax` is the program itself.
-pub fn named(cli: Option<&str>) -> String {
-    cli.map_or(String::new(), |_| format!(" (`terax` means {})", program(cli)))
-}
-
 /// The launch arguments that make `agent` reach Terax through the MCP server,
 /// directly after the program. `None` for anything that gets no arguments.
 pub fn tools(id: &str, agent: &ResolvedAgent, cli: Option<&str>) -> Option<Vec<String>> {
@@ -153,28 +146,26 @@ pub fn fixed_start(reach: Reach<'_>) -> String {
              agent assign --tab <name> --brief \"<text>\" --request-id <id>, agent wait, agent list, task create --title \"<title>\" --request-id <id>, task update \
              --task <n> --revision <r>, task complete, and terminals."
         ),
-        Reach::Cli(cli) => {
-            let named = cli.map_or(String::new(), |_| format!(" Below, `terax` means {program}."));
-            format!(
-                "You coordinate CLI workers in this Terax Space.{named} Options in [ ] are \
-                 optional; <id> is a new id you choose.\n{START_RULES}\n\
-                 1. Plan first: `terax task create --title \"<title>\" --request-id <id>`, one per \
-                 part; a small job is one task. Its number is <n> below.\n\
-                 2. No worker yet: propose one: `terax agent spawn --tab <name> \
-                 --provider <agent> --brief \"<text>\" --request-id <id> [--title \"<title>\"] \
-                 [--task <n>]`, one call each; a person approves.\n\
-                 3. Later work goes first to a free worker of the wanted agent: `terax agent \
-                 assign --tab <name> --brief \"<text>\" --request-id <id> [--task <n>]`. Propose \
-                 another only if none is free, parts must run at the same time, it needs a clean \
-                 start, or the person asks for one.\n\
-                 4. Run `terax agent wait` with the last cursor; do not end your turn before every \
-                 worker has reported.\n\
-                 5. Read results with `terax agent list`, tasks with `terax task list`, other tabs \
-                 with `terax terminals`. Update status with `terax task update --task <n> --revision \
-                 <r>`; use `needs_you` and a note if the person must answer. Close with `terax task \
-                 complete`."
-            )
-        }
+        Reach::Cli(_) => format!(
+            "You coordinate CLI workers in this Terax Space. Step 1 shows a whole command; the \
+             other commands are for the same program. Options in [ ] are \
+             optional; <id> is a new id you choose.\n{START_RULES}\n\
+             1. Plan first: `{program} task create --title \"<title>\" --request-id <id>`, one per \
+             part; a small job is one task. Its number is <n> below.\n\
+             2. No worker yet: propose one: `agent spawn --tab <name> \
+             --provider <agent> --brief \"<text>\" --request-id <id> [--title \"<title>\"] \
+             [--task <n>]`, one call each; a person approves.\n\
+             3. Later work goes first to a free worker of the wanted agent: `agent \
+             assign --tab <name> --brief \"<text>\" --request-id <id> [--task <n>]`. Propose \
+             another only if none is free, parts must run at the same time, it needs a clean \
+             start, or the person asks for one.\n\
+             4. Run `agent wait` with the last cursor; do not end your turn before every \
+             worker has reported.\n\
+             5. Read results with `agent list`, tasks with `task list`, other tabs \
+             with `terminals`. Update status with `task update --task <n> --revision \
+             <r>`; use `needs_you` and a note if the person must answer. Close with `task \
+             complete`."
+        ),
     }
 }
 
@@ -188,11 +179,11 @@ pub fn report_line(reach: Reach<'_>) -> String {
              Without them, run the program {program} with task report --message \
              \"<short result>\" [--artifact <file>] [--state <state>], and task inbox."
         ),
-        Reach::Cli(cli) => format!(
-            "{REPORT_START} run{}: `terax task report --message \"<short result>\" [--artifact \
+        // The whole command: a model that read a stand-in word ran that word.
+        Reach::Cli(_) => format!(
+            "{REPORT_START} run: `{program} task report --message \"<short result>\" [--artifact \
              <file>] [--state done|question|failed]`; <file> must be in the workspace folder; only \
-             done moves the task on. Read messages with `terax task inbox`.",
-            named(cli)
+             done moves the task on. Read messages: the same program with `task inbox`."
         ),
     }
 }
@@ -200,13 +191,14 @@ pub fn report_line(reach: Reach<'_>) -> String {
 /// For a task a person pastes: the first call shows Terax that it arrived.
 pub fn pasted_report_line(reach: Reach<'_>) -> String {
     format!(
-        "{} Run that last command once before you start, so Terax sees that you have the task.",
+        "{} Read them once before you start, so Terax sees that you have the task.",
         report_line(reach)
     )
 }
 
 /// Whether a whole line is the report line this module appends, or one an
-/// earlier version did: with the path in each command, or a bare `terax`.
+/// earlier version did: with the path in each command, with a stand-in word
+/// for it, or a bare `terax`.
 fn own_report_line(line: &str) -> bool {
     let Some(rest) = line.strip_prefix(REPORT_START) else {
         return false;
@@ -223,7 +215,8 @@ fn own_report_line(line: &str) -> bool {
     let Some((program, tail)) = parts else {
         return false;
     };
-    let known_program = matches!(program, "terax" | "`terax")
+    let program = program.strip_prefix('`').unwrap_or(program);
+    let known_program = program == "terax"
         || (program.starts_with('"')
             && program.ends_with('"')
             && serde_json::from_str::<String>(program).is_ok());
@@ -417,8 +410,8 @@ mod tests {
     fn the_line_of_a_pasted_task_is_replaced_like_any_other() {
         let mut brief = "do it".to_owned();
         set_report_line(&mut brief, &pasted_report_line(Reach::Cli(Some("/old/terax-cli"))));
-        assert!(brief.contains("(`terax` means \"/old/terax-cli\")"));
-        assert!(brief.contains("`terax task inbox`. Run that last command once"));
+        assert!(brief.contains("run: `\"/old/terax-cli\" task report"));
+        assert!(brief.contains("`task inbox`. Read them once before you start"));
         let new = pasted_report_line(Reach::Cli(Some("/new/terax-cli")));
         set_report_line(&mut brief, &new);
         assert_eq!(brief, format!("do it\n\n{new}"));
@@ -455,22 +448,21 @@ mod tests {
         assert!(tools_text.contains(&format!("run the program {quoted} with agent spawn")));
         let cli_text = fixed_start(cli_reach);
         assert!(!cli_text.contains("MCP server"));
-        assert!(cli_text.contains(&format!("Below, `terax` means {quoted}. ")));
-        for text in [&cli_text, &fixed_start(bare)] {
-            assert!(text.contains("`terax agent spawn --tab") && text.contains("`terax terminals`"));
+        for (text, program) in [(&cli_text, quoted.as_str()), (&fixed_start(bare), "terax")] {
+            assert!(text.contains(&format!("`{program} task create --title")), "{text}");
+            assert!(text.contains("`agent spawn --tab") && text.contains("`terminals`"));
         }
-        assert!(!fixed_start(bare).contains("means"));
         let report_tools = report_line(tools_reach);
         assert!(report_tools.starts_with(REPORT_START));
         assert!(report_tools.contains("tool task_report"));
         assert!(report_tools.contains(&format!("run the program {quoted} with task report")));
         let report_cli = report_line(cli_reach);
         assert!(report_cli.starts_with(REPORT_START));
-        assert!(report_cli.contains(&format!("run (`terax` means {quoted}): `terax task report")));
-        assert!(report_cli.contains("Read messages with `terax task inbox`."));
+        assert!(report_cli.contains(&format!("run: `{quoted} task report --message")));
+        assert!(report_cli.contains("Read messages: the same program with `task inbox`."));
         assert_eq!(
             report_line(bare),
-            "When you finish, or need an answer, run: `terax task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed]`; <file> must be in the workspace folder; only done moves the task on. Read messages with `terax task inbox`."
+            "When you finish, or need an answer, run: `terax task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed]`; <file> must be in the workspace folder; only done moves the task on. Read messages: the same program with `task inbox`."
         );
         for line in [report_line(tools_reach), report_line(cli_reach)] {
             assert!(line.contains("state done|question|failed"), "{line}");
@@ -495,9 +487,7 @@ mod tests {
         }
         for text in texts {
             assert_eq!(text.matches(path).count(), 1, "{text}");
-            if let Some(command) = text.find("`terax ") {
-                assert!(text.find(path).unwrap() < command, "{text}");
-            }
+            assert!(!text.contains("`terax"), "no word stands for the program: {text}");
         }
     }
 
@@ -509,8 +499,9 @@ mod tests {
         let last_cli = "When you finish, or need an answer, run: terax task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed]; only done moves the task on. Read messages with: terax task inbox.";
         let last_tools = "When you finish, or need an answer, use the tool task_report with message \"<short result>\" (optional artifact and state done|question|failed; only done moves the task on), and task_inbox. If you do not have them, run the program terax with task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed], and task inbox.";
         let long_cli = "When you finish, or need an answer, run: \"/old/terax cli\" task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed]; <file> must be in the workspace folder; only done moves the task on. Read messages with: \"/old/terax cli\" task inbox.";
+        let named_cli = "When you finish, or need an answer, run (`terax` means \"/old/terax cli\"): `terax task report --message \"<short result>\" [--artifact <file>] [--state done|question|failed]`; <file> must be in the workspace folder; only done moves the task on. Read messages with `terax task inbox`.";
         let bare = report_line(Reach::Cli(None));
-        for old in [old_cli, old_tools, last_cli, last_tools, long_cli, &bare] {
+        for old in [named_cli, old_cli, old_tools, last_cli, last_tools, long_cli, &bare] {
             let mut brief = format!("do the work\n\n{old}");
             set_report_line(&mut brief, &new);
             assert_eq!(brief.matches(REPORT_START).count(), 1, "{brief}");

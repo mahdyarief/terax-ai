@@ -23,6 +23,7 @@ use super::web_remote::app::scoped;
 use super::workspace::WorkspaceEnv;
 use super::web_remote::tabs::TabSnapshot;
 use super::web_remote::WebRemoteState;
+use super::workspace_state::remote_spaces::{PageLooks, PageSpaces};
 use super::workspace_state::WorkspaceService;
 
 fn authorize_space_view(scope: &AccessScope, app_grant: bool, caller: &str, id: &str, label: &str) -> Result<(), AccessError> {
@@ -167,6 +168,8 @@ pub struct SolidAccess {
     changes: watch::Sender<u64>,
     _changes_keepalive: watch::Receiver<u64>,
     documents: crate::modules::web_remote::app::scoped::DocumentMap,
+    /// The space each page showed last, by relay label.
+    seen_spaces: Mutex<HashMap<String, String>>,
     /// Relay labels already created, so cloning sessions reuse them.
     labels: Mutex<HashMap<String, String>>,
     /// Scoped resource snapshot throttle (per device sample, per space walk).
@@ -204,6 +207,7 @@ impl SolidAccess {
             changes,
             _changes_keepalive: keepalive,
             documents: Mutex::new(HashMap::new()),
+            seen_spaces: Mutex::new(HashMap::new()),
             labels: Mutex::new(HashMap::new()),
             resources: Arc::new(Mutex::new(ResourceCache::default())),
         }
@@ -439,7 +443,13 @@ impl SolidAccess {
                     &self.app.state::<WebRemoteState>().devices(),
                     doc.selected_space.as_deref(),
                     scoped::relay_label(&self.app, scope).ok().as_deref(),
-                ),
+                )
+                .map(|mut view| {
+                    if let Some(id) = &doc.taken {
+                        view["taken"] = id.as_str().into();
+                    }
+                    view
+                }),
             _ if scoped::GLOBAL_APP_TOPICS.contains(&topic) => Ok(self
                 .app
                 .state::<StateStream>()
@@ -502,8 +512,8 @@ impl SolidAccess {
     }
 
     /// A page that shows no space would put new tabs where nothing shows them.
-    /// It takes main's spaces on a headless host, else gets one of its own,
-    /// once. Returns the grants to build its frames with.
+    /// It takes main's spaces on a headless host or those of a closed tab of
+    /// its device, else gets one of its own, once. Returns the grants to build its frames with.
     fn host_page_spaces(&self, token: &str, scope: &AccessScope) -> Result<AccessScope, AccessError> {
         let mut scope = scope.clone();
         let state = self.app.state::<WebRemoteState>();
@@ -512,17 +522,30 @@ impl SolidAccess {
             scope.space_ids = spaces;
         }
         let Ok(label) = self.relay_label_of(&scope) else { return Ok(scope) };
-        if self.documents.lock().unwrap().get(token).is_none_or(|doc| doc.leaving) {
+        let shown = match self.documents.lock().unwrap().get(token) {
+            Some(doc) if !doc.leaving => doc.shown_space.clone(),
+            _ => return Ok(scope),
+        };
+        if !state.devices().has_app(&scope.device_id) {
             return Ok(scope);
         }
-        if !state.devices().has_app(&scope.device_id)
-            || self.workspace_service().remote_host_spaces(
-                &self.app,
-                &scope,
-                &label,
-                super::web_remote::is_headless(),
-            )?
-        {
+        let closed = state
+            .relay_sessions()
+            .map(|relay| relay.closed_tabs(&scope.device_id, std::time::Instant::now()))
+            .unwrap_or_default();
+        let page = PageLooks {
+            label: &label,
+            device_id: &scope.device_id,
+            headless: super::web_remote::is_headless(),
+            closed: &closed,
+            shown: shown.as_deref(),
+        };
+        let found = self.workspace_service().remote_host_spaces(&self.app, &scope, &page, &self.seen_spaces)?;
+        let taken = if let PageSpaces::Taken(id) = &found { Some(id.clone()) } else { None };
+        if let Some(doc) = self.documents.lock().unwrap().get_mut(token) {
+            doc.taken = taken;
+        }
+        if found != PageSpaces::None {
             return Ok(scope);
         }
         let Some(home) = dirs::home_dir() else { return Ok(scope) };
@@ -541,6 +564,11 @@ impl SolidAccess {
         }
         scope.space_ids.insert(id);
         Ok(scope)
+    }
+
+    /// The page goes on with the space its workspace frame names instead.
+    fn space_deleted(&self, topic: &str) -> bool {
+        topic.strip_prefix("space:").is_some_and(|id| self.workspace_service().is_deleted(id))
     }
 
     fn relay_label_of(&self, scope: &AccessScope) -> Result<String, AccessError> {
@@ -662,6 +690,7 @@ impl SolidAccess {
             "host_reattach_detached" => self.host_reattach_detached(scope, args),
             "mcp_config_read" => self.mcp_config_read(scope, args).await,
             "mcp_config_save" => self.mcp_config_save(scope, args).await,
+            "agent_install" => self.agent_install(scope, args),
             "agent_decision_respond" => {
                 self.scoped_doc_tokens(scope)?;
                 let label = self.relay_label_of(scope)?;
@@ -702,6 +731,8 @@ impl SolidAccess {
                     .map_err(|_| AccessError::invalid_request("invalid base"))?;
                 let tokens = self.scoped_doc_tokens(scope)?;
                 self.workspace_service().remote_transfer(&self.app, scope, id, label, &base)?;
+                // The person moved it, so the page that had it needs no question.
+                self.seen_spaces.lock().unwrap().retain(|_, seen| seen != id);
                 let mut docs = self.documents.lock().unwrap();
                 for token in tokens {
                     if let Some(doc) = docs.get_mut(&token) {
@@ -884,7 +915,10 @@ impl SolidAccess {
                     {
                         serde_json::Value::Null
                     }
-                    Err(err) if err.code == "not_found" && names_other_space(topic, doc) => {
+                    Err(err)
+                        if err.code == "not_found"
+                            && (names_other_space(topic, doc) || access.space_deleted(topic)) =>
+                    {
                         serde_json::Value::Null
                     }
                     Err(err) => return Err(err),
@@ -997,6 +1031,55 @@ impl SolidAccess {
 
     /// Live documents bound to scope (exact session + device + document + epoch when present).
     /// Used by token-less workspace/explorer commands (contract wire payload has no token).
+    /// The Space this page shows: the one it picked, else the active one.
+    fn shown_space(&self, scope: &AccessScope, tokens: &[String]) -> Result<String, AccessError> {
+        let selected = {
+            let docs = self.documents.lock().unwrap();
+            tokens.iter().find_map(|t| docs.get(t).and_then(|d| d.selected_space.clone()))
+        };
+        if let Some(space) = selected {
+            return Ok(space);
+        }
+        self.workspace_service()
+            .remote_workspace_view(
+                scope,
+                &self.app.state::<WebRemoteState>().devices(),
+                None,
+                scoped::relay_label(&self.app, scope).ok().as_deref(),
+            )
+            .ok()
+            .and_then(|view| view.get("activeId").and_then(|v| v.as_str()).map(str::to_string))
+            .ok_or_else(|| AccessError::not_found("no active space"))
+    }
+
+    /// The Install button of `/app/`: a tab in the Space this page shows.
+    fn agent_install(
+        &self,
+        scope: &AccessScope,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AccessError> {
+        let refused = |error: String| AccessError::invalid_request(&error);
+        let tokens = self.scoped_doc_tokens(scope)?;
+        let space_id = self.shown_space(scope, &tokens)?;
+        if !scope.space_ids.contains(&space_id) {
+            return Err(AccessError::not_found("space not granted"));
+        }
+        let service = self.workspace_service();
+        let env = service.space_root_env(&space_id).unwrap_or_default().1;
+        let install =
+            super::agent_install::Install::claim(args["agent"].as_str().unwrap_or(""), &env)
+                .map_err(refused)?;
+        let (stamp, _) = service.pane_snapshot().map_err(|error| refused(error.message))?;
+        let tab = super::agent_install::tab();
+        let tab_id = service
+            .remote_open_scoped_tab(&self.app, &space_id, tab, true, &stamp)?
+            .ok_or_else(|| refused("No tab was opened.".into()))?;
+        self.open_vacant_leaf(&service, &space_id, tab_id, false);
+        self.select_for_scope(scope, &space_id, tab_id)?;
+        install.run(self.app.clone(), space_id, tab_id);
+        Ok(serde_json::Value::Null)
+    }
+
     fn scoped_doc_tokens(&self, scope: &AccessScope) -> Result<Vec<String>, AccessError> {
         let docs = self.documents.lock().unwrap();
         let toks: Vec<String> = docs
@@ -1163,55 +1246,38 @@ impl SolidAccess {
                     .and_then(|v| v.as_u64())
                     .ok_or_else(|| AccessError::invalid_request("missing tabId"))? as u32;
                 let tokens = self.scoped_doc_tokens(scope)?;
-                let selected = {
-                    let docs = self.documents.lock().unwrap();
-                    tokens
-                        .iter()
-                        .find_map(|t| docs.get(t).and_then(|d| d.selected_space.clone()))
-                };
-                let fallback = if selected.is_none() {
-                    self.workspace_service()
-                        .remote_workspace_view(
-                            scope,
-                            &self.app.state::<WebRemoteState>().devices(),
-                            None,
-                            scoped::relay_label(&self.app, scope).ok().as_deref(),
-                        )
-                        .ok()
-                        .and_then(|view| {
-                            view.get("activeId")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string)
-                        })
-                } else {
-                    None
-                };
-                let owned_space = selected
-                    .clone()
-                    .or(fallback)
-                    .ok_or_else(|| AccessError::not_found("no active space"))?;
+                let owned_space = self.shown_space(scope, &tokens)?;
                 let view = self
                     .workspace_service()
-                    .remote_space_view(scope, &owned_space, None)?;
-                let listed = view
-                    .get("tabs")
-                    .and_then(|v| v.as_array())
-                    .and_then(|tabs| {
-                        tabs.iter()
-                            .find(|t| t.get("id").and_then(|x| x.as_u64()) == Some(tab_id as u64))
-                    })
-                    .cloned()
-                    .ok_or_else(|| self.workspace_service().remote_missing_tab(tab_id))?;
+                    .remote_space_view(scope, &owned_space, Some(tab_id))?;
+                let tabs = view["tabs"].as_array().cloned().unwrap_or_default();
+                let id_of = |tab: &serde_json::Value| {
+                    tab["id"].as_u64().and_then(|id| u32::try_from(id).ok())
+                };
+                if !tabs.iter().any(|tab| id_of(tab) == Some(tab_id)) {
+                    return Err(self.workspace_service().remote_missing_tab(tab_id));
+                }
+                self.workspace_service().remote_use_card(&owned_space, tab_id)?;
+                let mut front = vec![tab_id];
+                if let Ok(cards) = serde_json::from_value::<terax_state::workspace::cards::WorkspaceLayout>(
+                    view["cards"].clone(),
+                ) {
+                    front.extend(cards.front().into_iter().filter(|id| *id != tab_id));
+                }
                 // A restored pane in a space no window shows stays new; the
                 // browser looking at it opens it, as React's browser app did.
-                if listed.get("kind").and_then(|v| v.as_str()) == Some("terminal") {
+                // So does every other card in view.
+                for listed in tabs.iter().filter(|tab| id_of(tab).is_some_and(|id| front.contains(&id))) {
+                    if listed["kind"] != "terminal" {
+                        continue;
+                    }
                     let shell = listed.get("shell").and_then(|v| v.as_str()).map(str::to_string);
                     let blocks = listed.get("blocks").and_then(|v| v.as_bool()) == Some(true);
                     let cwd = listed.get("cwd").and_then(|v| v.as_str()).map(str::to_string);
                     self.open_vacant_leaves(
                         &self.workspace_service(),
                         &owned_space,
-                        tab_id,
+                        id_of(listed).unwrap_or(tab_id),
                         blocks,
                         None,
                         (shell, cwd),
@@ -1511,7 +1577,7 @@ impl SolidAccess {
                 }
                 let result = self
                     .workspace_service()
-                    .remote_remove_space(&self.app, scope, space_id, &stamp)?;
+                    .remote_remove_space(&self.app, scope, space_id, command["confirmed"] == true, &stamp)?;
                 return Ok(result);
             }
             "reorderTabByGap" => {
@@ -1561,6 +1627,38 @@ impl SolidAccess {
                 };
                 self.workspace_service()
                     .remote_place_tab(&self.app, scope, tab_id, target_tab_id, edge, &stamp)?;
+            }
+            "splitCard" => {
+                let parsed: terax_state::workspace::WorkspaceCommand =
+                    serde_json::from_value(command.clone())
+                        .map_err(|_| AccessError::invalid_request("invalid splitCard"))?;
+                let terax_state::workspace::WorkspaceCommand::SplitCard {
+                    tab_id,
+                    target_tab_id,
+                    edge,
+                } = parsed
+                else {
+                    return Err(AccessError::invalid_request("invalid splitCard"));
+                };
+                self.workspace_service()
+                    .remote_split_card(&self.app, scope, tab_id, target_tab_id, edge, &stamp)?;
+            }
+            "resizeCards" => {
+                let parsed: terax_state::workspace::WorkspaceCommand =
+                    serde_json::from_value(command.clone())
+                        .map_err(|_| AccessError::invalid_request("invalid resizeCards"))?;
+                let terax_state::workspace::WorkspaceCommand::ResizeCards { space_id, .. } = &parsed
+                else {
+                    return Err(AccessError::invalid_request("invalid resizeCards"));
+                };
+                // Refuses a Space this page may not see.
+                let view = self.workspace_service().remote_space_view(scope, space_id, None)?;
+                let tab_id = view["activeTabId"]
+                    .as_u64()
+                    .and_then(|id| u32::try_from(id).ok())
+                    .ok_or_else(|| AccessError::not_found("No such space."))?;
+                self.workspace_service()
+                    .remote_edit_tab(&self.app, scope, tab_id, parsed, &stamp)?;
             }
             "setEditorDirty" | "setPreviewUrl" | "setMarkdownView" | "setOverrideLanguage"
             | "pinTab" | "renameTab" => {
@@ -3158,7 +3256,8 @@ pub(crate) fn null_on_topic_error(topic: &str) -> bool {
     topic.starts_with("explorer:") || topic.starts_with("git:")
 }
 
-/// A listed space may go away without ending the page; the one it shows may not.
+/// A listed space may go away without ending the page; the one it shows only
+/// when it was deleted.
 fn names_other_space(topic: &str, doc: &scoped::RemoteDocument) -> bool {
     topic.strip_prefix("space:").is_some_and(|id| {
         doc.shown_space.as_deref().is_some_and(|shown| shown != id)

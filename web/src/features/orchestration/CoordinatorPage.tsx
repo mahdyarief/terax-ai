@@ -444,6 +444,7 @@ export default function CoordinatorPage(props: {
             session.catalog()?.lastProvider ??
             session.config()?.coordinator?.provider
           }
+          added={session.catalog()?.added}
           busy={session.busy()}
           start={props.start}
           adopt={props.adopt}

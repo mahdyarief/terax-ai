@@ -96,6 +96,10 @@ pub struct Task {
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_run: Option<String>,
+    /// A proposal for this task waits for the person. Kept in the file, as the
+    /// proposal itself does not survive a restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proposed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -403,6 +407,7 @@ pub fn create(
         created_at: now,
         updated_at: now,
         reported_run: None,
+        proposed: false,
     };
     list.tasks.push(task.clone());
     Ok(task)
@@ -702,6 +707,29 @@ pub fn after_restart(list: &mut TaskList, live_runs: &[String], now: u64) -> usi
     changed
 }
 
+/// Marks the tasks in `open`, which have a proposal waiting. A task whose
+/// proposal is gone while the coordinator's Needs you still stands was never
+/// answered, so it stops asking. Returns whether anything changed.
+pub fn follow_proposals(list: &mut TaskList, open: &[u32], now: u64) -> bool {
+    let mut changed = false;
+    for task in &mut list.tasks {
+        let proposed = open.contains(&task.id);
+        if task.proposed == proposed {
+            continue;
+        }
+        task.proposed = proposed;
+        changed = true;
+        if !proposed && task.status == Status::NeedsYou && task.set_by == SetBy::Agent {
+            task.status = Status::Waiting;
+            task.note = "Approval request expired".to_owned();
+            task.set_by = SetBy::Terax;
+            task.revision = task.revision.saturating_add(1);
+            task.updated_at = now;
+        }
+    }
+    changed
+}
+
 /// Each run without a task gets one. Running twice adds nothing.
 pub fn import_runs(list: &mut TaskList, records: &[RunRecord], now: u64) -> usize {
     let mut known: std::collections::HashSet<String> = list
@@ -737,6 +765,7 @@ pub fn import_runs(list: &mut TaskList, records: &[RunRecord], now: u64) -> usiz
             created_at: at,
             updated_at: at,
             reported_run: None,
+            proposed: false,
         });
         added += 1;
     }

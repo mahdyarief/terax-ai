@@ -110,26 +110,56 @@ pub fn launch(
     })
 }
 
-/// CommandCode reports none of its questions to Terax, so a worker or
-/// coordinator would wait unseen. The options it lacks to run without asking;
-/// a permission mode the owner chose stays.
-fn without_questions(program: &str, args: &[String]) -> Vec<String> {
-    if file_stem(program) != "commandcode" {
+/// What makes a program run without its own permission questions, which nobody
+/// sees in a worker's tab: (program, option, what counts as the person's own
+/// choice, so that the option is not added). Freebuff has none.
+const FULL_ACCESS: &[(&str, &str, &[&str])] = &[
+    ("claude", CLAUDE_SKIP, &["--permission-mode", "--allow-dangerously-skip-permissions"]),
+    (
+        "openclaude",
+        CLAUDE_SKIP,
+        &["--yolo", "--permission-mode", "--allow-dangerously-skip-permissions"],
+    ),
+    (
+        "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
+        &[
+            "--yolo", "--approve-for-me", "--full-auto", "-a", "--ask-for-approval", "-s",
+            "--sandbox",
+        ],
+    ),
+    ("agy", CLAUDE_SKIP, &["--sandbox", "--mode"]),
+    ("commandcode", "--trust", &["-t"]),
+    ("commandcode", "--yolo", &[CLAUDE_SKIP, "--permission-mode", "--plan", "--accept-edits"]),
+    ("commandcode", "--skip-onboarding", &[]),
+    ("grok", "--permission-mode bypassPermissions", &[]),
+    ("opencode", "--auto", &[]),
+    ("kilo", "--auto", &[]),
+];
+const CLAUDE_SKIP: &str = "--dangerously-skip-permissions";
+
+/// The options of [`FULL_ACCESS`] this command lacks. They go right after the
+/// program, before a subcommand such as `codex resume`. Chosen by the program
+/// alone: behind a shell or a runner nothing is added.
+pub(crate) fn without_questions(program: &str, args: &[String]) -> Vec<String> {
+    if terax_state::settings::starts_freebuff("", &args.join(" ")) {
         return Vec::new();
     }
-    let options: [(&str, &[&str]); 3] = [
-        ("--trust", &["-t"]),
-        (
-            "--yolo",
-            &["--dangerously-skip-permissions", "--permission-mode", "--plan", "--accept-edits"],
-        ),
-        ("--skip-onboarding", &[]),
-    ];
-    let given = |option: &str| args.iter().any(|arg| arg.split('=').next() == Some(option));
-    options
-        .into_iter()
-        .filter(|(option, same)| !given(option) && !same.iter().any(|same| given(same)))
-        .map(|(option, _)| option.to_owned())
+    let program = file_stem(program);
+    let given = |option: &str| {
+        args.iter().any(|arg| {
+            arg.split('=').next() == Some(option)
+                // A short option may hold its value: `-anever`.
+                || (option.len() == 2 && arg.starts_with(option))
+        })
+    };
+    FULL_ACCESS
+        .iter()
+        .filter(|(name, option, same)| {
+            let flag = option.split(' ').next().unwrap_or(option);
+            *name == program && !given(flag) && !same.iter().any(|same| given(same))
+        })
+        .flat_map(|(_, option, _)| option.split(' ').map(str::to_owned))
         .collect()
 }
 
@@ -333,9 +363,49 @@ mod tests {
         ] {
             assert_eq!(argv("/opt/commandcode", args), expected);
         }
-        for other in ["/opt/claude", "/opt/openclaude", "/opt/opencode"] {
-            assert_eq!(argv(other, &[]), "do it");
+    }
+
+    #[test]
+    fn each_program_gets_its_full_access_option_once_unless_the_person_chose() {
+        let skip = super::CLAUDE_SKIP;
+        let codex = "--dangerously-bypass-approvals-and-sandbox";
+        let added = |program: &str, args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            super::without_questions(program, &args).join(" ")
+        };
+        for (program, option, own) in [
+            ("claude", skip, &["--permission-mode plan", "--allow-dangerously-skip-permissions"][..]),
+            ("openclaude", skip, &["--yolo", "--permission-mode=plan", "--allow-dangerously-skip-permissions"]),
+            ("codex", codex, &["--yolo", "--approve-for-me", "--full-auto", "-a never", "-anever",
+                "--ask-for-approval=never", "-s read-only", "--sandbox read-only"]),
+            ("agy", skip, &["--sandbox", "--mode plan"]),
+            ("grok", "--permission-mode bypassPermissions", &["--permission-mode=default"]),
+            ("opencode", "--auto", &[]),
+            ("kilo", "--auto", &[]),
+        ] {
+            for path in [program.to_owned(), format!("/opt/{program}"), format!("{program}.exe")] {
+                assert_eq!(added(&path, &["--model", "m"]), option, "{path}");
+            }
+            for own in own.iter().chain([&option]) {
+                let own: Vec<&str> = own.split(' ').collect();
+                assert_eq!(added(program, &own), "", "{program} {own:?}");
+            }
         }
+        for other in ["pi", "freebuff", "/bin/bash", "env", "npx", "my-claude", "/opt/agent"] {
+            assert_eq!(added(other, &["claude", "codex", "-c", "opencode"]), "", "{other}");
+        }
+        assert_eq!(added("opencode", &["freebuff"]), "");
+    }
+
+    #[test]
+    fn the_option_stands_between_the_tools_and_a_resume() {
+        let mut codex = agent(AgentBrief::Argument, None);
+        codex.program = "/opt/codex".into();
+        codex.args = ["resume", "--search", "s-0"].map(String::from).to_vec();
+        let tools = ["-c".to_string(), "x=y".to_string()];
+        let made = super::launch(codex, None, "more", &tools).unwrap();
+        let option = "--dangerously-bypass-approvals-and-sandbox";
+        assert_eq!(made.argv, ["/opt/codex", "-c", "x=y", option, "resume", "--search", "s-0", "more"]);
     }
 
     #[test]

@@ -288,10 +288,11 @@ pub fn class(cmd: &str) -> Option<CommandClass> {
         }
 
         // Agent hooks
-        "agent_command_available" | "agent_hooks_plan" | "agent_hooks_status" => {
+        "agent_command_available" | "agent_installing" | "agent_hooks_plan"
+        | "agent_hooks_status" => {
             Some(CommandClass::Read)
         }
-        "agent_enable_hooks" | "agent_disable_hooks" | "agent_hooks_apply" => {
+        "agent_enable_hooks" | "agent_disable_hooks" | "agent_hooks_apply" | "agent_install" => {
             Some(CommandClass::Control)
         }
 

@@ -251,6 +251,8 @@ export type WorkerResult = {
   canClear?: boolean;
   canStart?: boolean;
   lastProvider?: string;
+  /** Per agent id, the options Terax adds to its command. */
+  added?: Record<string, string>;
   coordinatorState?: CoordinatorState;
   approval?: "ask" | "always";
   canSetApproval?: boolean;

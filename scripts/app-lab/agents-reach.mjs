@@ -601,6 +601,8 @@ async function mainFlow(options, newHost, run) {
     events.filter((e) => e.event === "prompt_required").map((e) => e.tool).join(","));
   check("main: wrong-terax never ran", !run.marker());
   check("main: the foreign control server received nothing", run.foreignCalls().length === 0, JSON.stringify(run.foreignCalls()));
+  const starts = events.filter((e) => e.event === "started");
+  check("main: each start has its full-access option", starts.length > 0 && starts.every((e) => e.fullAccess), starts.map((e) => `${e.agent}=${e.fullAccess}`).join(","));
   check("main: no page errors", run.pageErrors.length === 0, run.pageErrors.slice(0, 2).join(" | "));
 }
 

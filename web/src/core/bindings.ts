@@ -112,6 +112,9 @@ export const commands = {
 	 *  told. A server over SSH is never asked: its PATH is the server's.
 	 */
 	agentCommandAvailable: (command: string, distro: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean | null>("agent_command_available", { command, distro }, options),
+	/**  Desktop windows; `/app/` comes through `remote_access`. */
+	agentInstall: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_install", { agent }, options),
+	agentInstalling: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("agent_installing", { agent }, options),
 	ptyListShells: (options?: InvokeOptions) => __TAURI_INVOKE<ShellInfo[]>("pty_list_shells", undefined, options),
 	hostStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_status", undefined, options),
 	hostSetEnabled: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Status_Serialize>("host_set_enabled", { enabled }, options),
@@ -713,6 +716,8 @@ export type BuiltinAgent_Deserialize = {
 	modelFlag?: string | null,
 	/**  The command in a WSL or SSH workspace, when this computer has its own. */
 	elsewhere?: string | null,
+	/**  What the Install button runs in a terminal tab; absent: no button. */
+	install?: string | null,
 };
 
 export type BuiltinAgent_Serialize = {
@@ -722,6 +727,13 @@ export type BuiltinAgent_Serialize = {
 	modelFlag: string | null,
 	/**  The command in a WSL or SSH workspace, when this computer has its own. */
 	elsewhere?: string,
+	/**  What the Install button runs in a terminal tab; absent: no button. */
+	install?: string,
+};
+
+export type Card = {
+	tabs: number[],
+	activeTabId: number,
 };
 
 export type CardLayout = CardLayout_Serialize | CardLayout_Deserialize;
@@ -3262,12 +3274,14 @@ export type SpaceView_Deserialize = {
 	tabs: Tab_Deserialize[],
 	activeTabId?: number | null,
 	tabMru: number[],
+	cards?: WorkspaceLayout | null,
 };
 
 export type SpaceView_Serialize = {
 	tabs: Tab_Serialize[],
 	activeTabId: number | null,
 	tabMru: number[],
+	cards?: WorkspaceLayout,
 };
 
 export type SplitDir = "row" | "col";
@@ -3813,9 +3827,13 @@ export type WaitingReason = "permission" | "input" | "idle" | "elicitation" | "a
 
 export type WorkspaceCommand = WorkspaceCommand_Serialize | WorkspaceCommand_Deserialize;
 
-export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root?: string | null } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "setSpaceView"; spaceId: string; view?: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
+export type WorkspaceCommand_Deserialize = { kind: "createSpace"; name: string; root?: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root?: string | null } | { kind: "setSpaceColor"; spaceId: string; color?: number | null } | { kind: "setSpaceView"; spaceId: string; view?: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Deserialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } |
+/**  A new card with `tab_id`, beside the card of `target_tab_id`. */
+{ kind: "splitCard"; tabId: number; targetTabId: number; edge: PaneDirection } | { kind: "resizeCards"; spaceId: string; splitId: number; ratios: (number | null)[] } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language?: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env?: WorkspaceEnv; from: string; to: string };
 
-export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root: string | null } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "setSpaceView"; spaceId: string; view: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
+export type WorkspaceCommand_Serialize = { kind: "createSpace"; name: string; root: string | null; env: WorkspaceEnv } | { kind: "renameSpace"; spaceId: string; name: string } | { kind: "setOrchestration"; spaceId: string; enabled: boolean; expectedRevision: number; activationEpoch: number } | { kind: "setSpaceRoot"; spaceId: string; root: string | null } | { kind: "setSpaceColor"; spaceId: string; color: number | null } | { kind: "setSpaceView"; spaceId: string; view: string | null } | { kind: "reorderSpaces"; orderedIds: string[] } | { kind: "switchSpace"; spaceId: string } | { kind: "cycleSpace"; step: Step } | { kind: "openTab"; spaceId: string; tab: OpenTab_Serialize; activate: boolean } | { kind: "focusTab"; tabId: number } | { kind: "focusTabByIndex"; spaceId: string; index: number } | { kind: "reorderTabByGap"; tabId: number; gap: number } | { kind: "moveTab"; tabId: number; targetSpaceId: string } | { kind: "placeTab"; tabId: number; targetTabId: number; edge: TabEdge } |
+/**  A new card with `tab_id`, beside the card of `target_tab_id`. */
+{ kind: "splitCard"; tabId: number; targetTabId: number; edge: PaneDirection } | { kind: "resizeCards"; spaceId: string; splitId: number; ratios: (number | null)[] } | { kind: "renameTab"; tabId: number; title: string } | { kind: "pinTab"; tabId: number } | { kind: "setEditorDirty"; tabId: number; dirty: boolean } | { kind: "setOverrideLanguage"; tabId: number; language: string | null } | { kind: "setMarkdownView"; tabId: number; rendered: boolean } | { kind: "setPreviewUrl"; tabId: number; url: string } | { kind: "retargetPath"; env: WorkspaceEnv; from: string; to: string };
 
 export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string } |
 /**
@@ -3823,6 +3841,10 @@ export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string } |
  *  to anything on this machine, and only `backend_for` reaches them.
  */
 { kind: "ssh"; host: SshHost };
+
+export type WorkspaceLayout = {
+	kind: "card",
+} & Card | { kind: "split"; id: number; dir: SplitDir; children: WorkspaceLayout[]; ratios: number[] };
 
 export type WorkspaceView = WorkspaceView_Serialize | WorkspaceView_Deserialize;
 

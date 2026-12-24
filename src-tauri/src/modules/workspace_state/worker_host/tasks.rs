@@ -912,6 +912,12 @@ impl TaskLists {
         changed
     }
 
+    pub(super) fn follow_proposals(&mut self, space: &str, open: &[u32], now: u64) {
+        if let Some(s) = self.spaces.get_mut(space) {
+            s.dirty |= task_list::follow_proposals(&mut s.list, open, now);
+        }
+    }
+
     pub(super) fn clear_closed(&mut self, space: &str) -> usize {
         let Some(s) = self.spaces.get_mut(space) else {
             return 0;

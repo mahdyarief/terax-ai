@@ -251,3 +251,41 @@ it("explains how to switch workspaces after a dirty editor rejection", () => {
     notify.mockRestore();
   }
 });
+
+it("asks before it deletes a space with tabs and deletes an empty one at once", async () => {
+  const target = { kind: "space", spaceId: "a" } as const;
+  const plan = { ...busyPlan, target, closeWindow: false };
+  vi.mocked(commands.workspaceClosePlan).mockResolvedValueOnce({
+    ...plan,
+    closeTabIds: [7, 9],
+  });
+  let controller!: ReturnType<typeof createCloseController>;
+  render(() => {
+    controller = createCloseController(vi.fn());
+    return (
+      <CloseDialog
+        plan={controller.pending()}
+        tabs={[]}
+        spaces={[{ id: "a", name: "Work" }]}
+        onConfirm={controller.confirm}
+        onCancel={controller.cancel}
+      />
+    );
+  });
+  await controller.request(target);
+  flush();
+  const ask = await screen.findByRole("alertdialog", { name: "Delete Space?" });
+  expect(ask.textContent).toContain('"Work" has 2 open tabs.');
+  expect(commands.workspaceClose).not.toHaveBeenCalled();
+  controller.cancel();
+  flush();
+
+  vi.mocked(commands.workspaceClosePlan).mockResolvedValueOnce({
+    ...plan,
+    closeTabIds: [],
+  });
+  await controller.request(target);
+  flush();
+  expect(commands.workspaceClose).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});

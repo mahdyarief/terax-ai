@@ -51,9 +51,19 @@ impl Workspace {
     /// Shows main's spaces in a browser page. Only for a headless host, where
     /// nobody sees main: tabs stay in their space, main keeps its selection.
     pub fn host_main_spaces(&mut self, label: &str, allowed: impl Fn(&str) -> bool) -> Vec<SpaceId> {
+        self.host_spaces_of("main", label, allowed)
+    }
+
+    /// Shows the spaces of `from`, which nobody looks at any more, in a page.
+    pub fn host_spaces_of(
+        &mut self,
+        from: &str,
+        label: &str,
+        allowed: impl Fn(&str) -> bool,
+    ) -> Vec<SpaceId> {
         let mut ids = Vec::new();
         for space in &mut self.spaces {
-            if space.meta.window() == "main" && allowed(&space.meta.id) {
+            if space.meta.window() == from && allowed(&space.meta.id) {
                 space.meta.view = Some(label.to_owned());
                 space.meta.host_window_label = None;
                 ids.push(space.meta.id.clone());
@@ -177,6 +187,7 @@ impl Workspace {
         } else if let Some(tab) = space.active_tab_id {
             space.select_tab(tab);
         }
+        self.sync_cards();
         Ok((affected, stayed))
     }
 

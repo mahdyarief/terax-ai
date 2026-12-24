@@ -239,3 +239,31 @@ it("closes the menu and asks before switching to a space hosted elsewhere", asyn
   fireEvent.click(within(dialog).getByText("No"));
   expect(commands.workspaceCommand).not.toHaveBeenCalled();
 });
+
+it("lets the person choose when another tab took this page's space", async () => {
+  const view = { ...space("a", "First"), view: "remote-0000000000000001-0000000b" };
+  render(() => (
+    <SpaceSwitcher
+      open={false}
+      onOpenChange={() => {}}
+      spaces={[view]}
+      windowLabel="remote-0000000000000001-0000000a"
+      moveRequest="a"
+      takenSpace="a"
+      activeId="a"
+      onClose={() => {}}
+    />
+  ));
+  const ask = await screen.findByRole("alertdialog", {
+    name: "First is open in another tab on this browser",
+  });
+  expect(commands.workspaceCommand).not.toHaveBeenCalled();
+  within(ask).getByRole("button", { name: "Yes, move here" });
+  fireEvent.click(within(ask).getByRole("button", { name: "New space" }));
+  expect(commands.workspaceCommand).toHaveBeenCalledExactlyOnceWith({
+    kind: "createSpace",
+    name: "Space 2",
+    root: "/work",
+    env: { kind: "local" },
+  });
+});

@@ -16,6 +16,7 @@ import {
   builtinAgent,
   canChangeAgents,
   checkAgentCommand,
+  InstallAgent,
   commandForWorkspace,
   connectAgentSettings,
   enabledAgentProfiles,
@@ -105,6 +106,8 @@ export function AgentLauncher(props: {
     return a ? builtinAgent(agentSettings(), a.id)?.command : undefined;
   };
   const [found, setFound] = createSignal<boolean | null>(null);
+  const canInstall = () =>
+    !readOnly() && (props.env ?? { kind: "local" }).kind === "local";
   createEffect(
     () => {
       const v = validation();
@@ -267,9 +270,7 @@ export function AgentLauncher(props: {
           </div>
         </div>
       </div>
-      <Show
-        when={agentSettings().builtins.length > 0 && agents().length === 0}
-      >
+      <Show when={agentSettings().builtins.length > 0 && agents().length === 0}>
         <div class="mt-1 border-t border-border/60 px-1 pt-3 text-xs text-muted-foreground">
           No agents are turned on. Turn one on, or add your own, in Settings.
         </div>
@@ -400,7 +401,23 @@ export function AgentLauncher(props: {
           >
             <Show
               when={found() !== false}
-              fallback={`Not found on PATH (${workspaceLabel(props.env)}). An alias still works.`}
+              fallback={
+                <span class="flex items-start justify-between gap-2">
+                  <span>
+                    Not found on PATH ({workspaceLabel(props.env)}). An alias
+                    still works.
+                  </span>
+                  <Show when={canInstall() ? agent() : null}>
+                    {(a) => (
+                      <InstallAgent
+                        agent={a()}
+                        command={value()}
+                        onChecked={setFound}
+                      />
+                    )}
+                  </Show>
+                </span>
+              }
             >
               <Show
                 when={!scoped()}

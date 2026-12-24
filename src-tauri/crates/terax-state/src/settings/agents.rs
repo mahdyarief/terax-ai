@@ -48,6 +48,25 @@ pub struct BuiltinAgent {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub elsewhere: Option<String>,
+    /// What the Install button runs in a terminal tab; absent: no button.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub install: Option<String>,
+}
+
+/// The npm package of an agent, only where its source was verified.
+fn npm_package(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "claude" => "@anthropic-ai/claude-code",
+        "codex" => "@openai/codex",
+        "opencode" => "@opencode/cli",
+        "kilo" => "@kilocode/cli",
+        "openclaude" => "@rayss-dev/openclaude",
+        "commandcode" => "command-code",
+        "freebuff" => "freebuff",
+        "pi" => "@earendil-works/pi-coding-agent",
+        _ => return None,
+    })
 }
 
 fn builtin(id: &str, command: &str, brief: AgentBrief, model_flag: Option<&str>) -> BuiltinAgent {
@@ -57,6 +76,7 @@ fn builtin(id: &str, command: &str, brief: AgentBrief, model_flag: Option<&str>)
         brief,
         model_flag: model_flag.map(Into::into),
         elsewhere: None,
+        install: npm_package(id).map(|package| format!("npm install -g {package}")),
     }
 }
 

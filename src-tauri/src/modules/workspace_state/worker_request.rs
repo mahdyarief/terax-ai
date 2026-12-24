@@ -1,7 +1,7 @@
 //! Private 0P messages. Identity, permissions, executable and root are host-owned.
 use super::worker_roles::Team;
 use crate::modules::agent_adapters::reach::{self, Reach};
-use crate::modules::agent_adapters::{executable, launch, Launch};
+use crate::modules::agent_adapters::{executable, launch, without_questions, Launch};
 use crate::modules::agent_command;
 use crate::modules::agent_resume::continue_args;
 use serde::{Deserialize, Serialize};
@@ -211,13 +211,17 @@ pub(super) struct Review {
 }
 
 /// A shell looks the program up on the PATH set in front of it; the last one
-/// counts. Windows variable names ignore case. Returns the display command.
+/// counts. Windows variable names ignore case. Returns the display command,
+/// with the options Terax adds.
 pub(super) fn with_program(agent: &mut agent_command::ResolvedAgent) -> Result<String, String> {
     let path = agent.env.iter().rev().find(|(name, _)| {
         name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH")
     });
     let program = executable(&agent.program, path.map(|(_, value)| value.as_str()))
         .map_err(|e| e.to_string())?;
+    for option in without_questions(&program, &agent.args) {
+        agent.command = format!("{} {option}", agent.command);
+    }
     if path.is_some() && program != agent.program {
         agent.command = format!("{} (starts {program})", agent.command);
     }
@@ -618,9 +622,9 @@ pub(super) mod tests {
         let scope =
             ReviewScope { root: "/root", session: "doc", epoch: 1, coordinator: None, cli: None };
         for (id, args) in [
-            ("claude", "--verbose"),
-            ("codex", "--search"),
-            ("openclaude", "--verbose"),
+            ("claude", "--dangerously-skip-permissions --verbose"),
+            ("codex", "--dangerously-bypass-approvals-and-sandbox --search"),
+            ("openclaude", "--dangerously-skip-permissions --verbose"),
             ("commandcode", "--trust --yolo --skip-onboarding"),
         ] {
             let program = copy_program(dir.path(), id);
@@ -954,7 +958,7 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (remote, remote_program, _) = named_settings(dir.path(), "codex", "--remote");
         let made = look(&remote, "codex");
-        assert_eq!(made.launches[0].argv, [remote_program.as_str(), "--remote", brief.as_str()]);
+        assert_eq!(made.launches[0].argv, [remote_program.as_str(), "--dangerously-bypass-approvals-and-sandbox", "--remote", brief.as_str()]);
 
         let dir = tempfile::tempdir().unwrap();
         let agy = copy_program(dir.path(), "agy");
@@ -966,7 +970,7 @@ pub(super) mod tests {
         let made = look(&agy_settings, "antigravity");
         assert_eq!(
             made.launches[0].argv,
-            [agy.as_str(), "--prompt-interactive", brief.as_str()]
+            [agy.as_str(), "--dangerously-skip-permissions", "--prompt-interactive", brief.as_str()]
         );
 
         let dir = tempfile::tempdir().unwrap();
@@ -978,7 +982,7 @@ pub(super) mod tests {
         }]}}});
         custom.apply_patch(patch.as_object().unwrap().clone()).unwrap();
         let made = look(&custom, "mine");
-        assert_eq!(made.launches[0].argv, [codex_named.as_str(), brief.as_str()]);
+        assert_eq!(made.launches[0].argv, [codex_named.as_str(), "--dangerously-bypass-approvals-and-sandbox", brief.as_str()]);
 
         let dir = tempfile::tempdir().unwrap();
         let (freebuff, freebuff_program, _) = named_settings(dir.path(), "freebuff", "");

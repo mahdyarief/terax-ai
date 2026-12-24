@@ -788,6 +788,20 @@ impl Workers {
         self.tasklists.coordinator_ended(space, &live_runs, now)
     }
 
+    /// A proposal a person is reviewing or that is starting still counts.
+    fn follow_proposals(&mut self, space: &str, now: u64) {
+        let open: Vec<u32> = self
+            .coordinators
+            .get(space)
+            .filter(|c| c.live)
+            .into_iter()
+            .flat_map(|c| c.proposals.values())
+            .filter(|p| p.until > now)
+            .filter_map(|p| p.member.as_ref().or(p.claimed_member.as_ref())?.task)
+            .collect();
+        self.tasklists.follow_proposals(space, &open, now);
+    }
+
     fn close_task_side_effects(&mut self, space: &str, task: u32, now: u64) {
         if let Some(c) = self.coordinators.get_mut(space) {
             c.proposals.retain(|_, p| {
@@ -1117,6 +1131,7 @@ impl Workers {
             }
             self.coordinator_ended(&view.scope.space_id, clock());
         }
+        self.follow_proposals(&view.scope.space_id, clock());
         self.forget_exited(&view.scope.space_id, view.activation_epoch);
     }
 
@@ -5044,7 +5059,7 @@ pub(super) mod tests {
             AutoResult::LimitReached(value) => {
                 assert_eq!(value["status"], "limit_reached");
                 let advice = value["advice"].as_str().unwrap();
-                assert!(advice.contains("terax agent stop --tab"), "{advice}");
+                assert!(advice.contains("same program with `agent stop --tab"), "{advice}");
             }
             _ => panic!("expected limit_reached"),
         }
@@ -7002,6 +7017,74 @@ pub(super) mod tests {
         assert_eq!(task.note, "Declined");
         assert_eq!(task.set_by, SetBy::Person);
         assert_eq!(task.person_revision, 1);
+    }
+
+    #[test]
+    fn a_task_stops_asking_once_its_proposal_is_gone_without_an_answer() {
+        use super::super::task_list::{Change, SetBy, Status, WorkerView};
+        let (mut host, _scope, space, path, _dir) = task_host();
+        let team = delegation::tests::role_less_team();
+        let settings = super::super::worker_request::tests::settings("--safe");
+        let now = clock();
+        let needs_you = |note: &str| Change {
+            status: Some(Status::NeedsYou),
+            note: Some(note.into()),
+            ..Default::default()
+        };
+        let mut ids = Vec::new();
+        for title in ["Proposed", "Question", "Person", "Declined"] {
+            let task = host.tasklists.create(&space, title, "", now).unwrap();
+            ids.push(task.id);
+            if title != "Question" {
+                let args = json!({"name":title,"provider":"claude","brief":"Fix","requestId":title,"task":task.id});
+                host.coordinators
+                    .entry(space.clone())
+                    .or_insert_with(|| delegation::tests::coordinator(1, true, 2))
+                    .propose(&args, &team, &settings)
+                    .unwrap();
+            }
+            if title == "Person" {
+                host.tasklists
+                    .update_person(&space, task.id, task.revision, needs_you("Mine"), now)
+                    .unwrap();
+            } else {
+                host.tasklists
+                    .agent_update(&space, 7, task.id, task.revision, needs_you("Asks"), WorkerView::default(), now)
+                    .unwrap();
+            }
+        }
+        let shown = |host: &Workers, id: u32| {
+            let task = host.tasklists.task(&space, id).unwrap();
+            (task.status, task.note.clone(), task.set_by)
+        };
+        host.follow_proposals(&space, now);
+        for id in &ids {
+            assert_eq!(shown(&host, *id).0, Status::NeedsYou, "still open");
+        }
+        for (path, bytes) in host.take_task_writes() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let expired = (Status::Waiting, "Approval request expired".to_owned(), SetBy::Terax);
+        let question = (Status::NeedsYou, "Asks".to_owned(), SetBy::Agent);
+        let person = (Status::NeedsYou, "Mine".to_owned(), SetBy::Person);
+
+        // A restart: no coordinator and no proposal, only the file.
+        let mut restarted = Workers::default();
+        restarted.ensure_tasklist(&space, path);
+        restarted.follow_proposals(&space, now);
+        assert_eq!(shown(&restarted, ids[0]), expired);
+        assert_eq!(shown(&restarted, ids[1]), question);
+        assert_eq!(shown(&restarted, ids[2]), person);
+
+        // The same host: one declined, the others run out.
+        host.tasklists.mark_declined(&space, &[ids[3]], now);
+        let later = now + 25 * 60 * 60 * 1000;
+        host.follow_proposals(&space, later);
+        assert_eq!(shown(&host, ids[0]), expired);
+        assert_eq!(shown(&host, ids[1]), question);
+        assert_eq!(shown(&host, ids[2]), person);
+        assert_eq!(shown(&host, ids[3]), (Status::NeedsYou, "Declined".to_owned(), SetBy::Person));
     }
 
     #[test]

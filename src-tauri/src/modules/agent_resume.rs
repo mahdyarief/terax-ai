@@ -406,7 +406,7 @@ mod tests {
         };
         assert_eq!(
             argv("opencode", opencode(&[]), None),
-            ["/opt/opencode", "--session", "ses_1", "--prompt", "next task"]
+            ["/opt/opencode", "--auto", "--session", "ses_1", "--prompt", "next task"]
         );
         assert_eq!(
             argv("opencode", opencode(&["--auto", "--log-level", "warn"]), None),
@@ -420,7 +420,8 @@ mod tests {
         let agy = |args: &[&str]| flagged("agy", args, "--prompt-interactive");
         assert_eq!(
             argv("antigravity", agy(&[]), None),
-            ["agy", "--conversation", "ses_1", "--prompt-interactive", "next task"]
+            ["agy", "--dangerously-skip-permissions", "--conversation", "ses_1",
+                "--prompt-interactive", "next task"]
         );
         assert_eq!(
             argv("antigravity", agy(&["--sandbox", "--mode=plan"]), Some("m")),
