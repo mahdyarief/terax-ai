@@ -297,7 +297,7 @@ it("shows the approval mode as ask by default and sends setApproval once", async
   expect(mode.textContent).toBe("Ask permission");
   expect(
     view.queryByText(
-      "Workers start without asking, at most 3 at once, at your cost.",
+      "Workers start without asking, at most 4 at once, at your cost.",
     ),
   ).toBeNull();
   await choose(mode, "Always allow");
@@ -305,7 +305,7 @@ it("shows the approval mode as ask by default and sends setApproval once", async
   expect(kinds(send).filter((kind) => kind === "setApproval")).toHaveLength(1);
   expect(
     view.getByText(
-      "Workers start without asking, at most 3 at once, at your cost.",
+      "Workers start without asking, at most 4 at once, at your cost.",
     ),
   ).toBeTruthy();
   expect(mode.disabled).toBe(true);
@@ -316,7 +316,7 @@ it("shows the approval mode as ask by default and sends setApproval once", async
   expect(mode.textContent).toBe("Always allow");
   expect(
     view.getByText(
-      "Workers start without asking, at most 3 at once, at your cost.",
+      "Workers start without asking, at most 4 at once, at your cost.",
     ),
   ).toBeTruthy();
   const request = send.mock.calls.find(([r]) => r.kind === "setApproval")![0];
@@ -463,7 +463,7 @@ it.each(["reserve", "approve"] as const)(
     continueWith(view, "Now the errors");
     fireEvent.click(startNext(view));
     expect((await view.findByRole("alert")).textContent).toContain(
-      "Three workers are already open",
+      "Four workers are already open",
     );
     await settle();
     expect(nextText(view).value).toBe("Now the errors");

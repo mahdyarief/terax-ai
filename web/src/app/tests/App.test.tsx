@@ -1022,7 +1022,7 @@ it("keeps an approval error readable when waiting is 0 on the desktop", async ()
   await vi.dynamicImportSettled();
   fireEvent.click(await screen.findByRole("button", { name: "Approve 1" }));
   const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain("Three workers are already open");
+  expect(alert.textContent).toContain("Four workers are already open");
   expect(waiting()).toBe(0);
   expect(screen.getByText("coordinator wants 1 worker")).toBeTruthy();
 });

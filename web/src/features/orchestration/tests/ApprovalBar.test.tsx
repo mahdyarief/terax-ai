@@ -136,22 +136,22 @@ type Mounted = Awaited<ReturnType<typeof mountBar>>;
 const kinds = (send: Mounted["send"]) =>
   send.mock.calls.map(([request]) => request.kind);
 
-it("shows a two-line proposal summary with at most three and and N more", async () => {
+it("shows a two-line proposal summary with at most four and N more", async () => {
   const initial: WorkerResult = {
     runs: [],
     canManage: true,
     coordinatorState: { state: "running", name: "coordinator" },
-    proposals: proposals(4),
+    proposals: proposals(5),
     canAllow: true,
     approval: "ask",
     canSetApproval: true,
   };
   const { view } = await mountBar({ initial });
-  expect(view.getByText("coordinator wants 3 workers")).toBeTruthy();
+  expect(view.getByText("coordinator wants 4 workers")).toBeTruthy();
   expect(
-    view.getByText("backend (Claude), tests (Codex), tests (Codex) and 1 more"),
+    view.getByText("backend (Claude), tests (Codex), tests (Codex), tests (Codex) and 1 more"),
   ).toBeTruthy();
-  expect(view.getByRole("button", { name: "Approve 3" })).toBeTruthy();
+  expect(view.getByRole("button", { name: "Approve 4" })).toBeTruthy();
   expect(view.queryByText("Do part 1\nOnly src")).toBeNull();
   fireEvent.click(view.getByRole("button", { name: "Details" }));
   flush();
@@ -340,7 +340,7 @@ it("keeps allow off by default and sends the shown limits before approving", asy
           ? {
               runs: [],
               allowed: {
-                atOnce: 3,
+                atOnce: 4,
                 total: 10,
                 used: 2,
                 providers: ["claude", "codex"],
@@ -361,7 +361,7 @@ it("keeps allow off by default and sends the shown limits before approving", asy
   }) as HTMLInputElement;
   expect(allow.checked).toBe(false);
   expect(
-    view.getByText(/3 at once, 10 in total, only in shop-api\. Ends/),
+    view.getByText(/4 at once, 10 in total, only in shop-api\. Ends/),
   ).toBeTruthy();
   expect(view.container.textContent).not.toContain("only in A");
   expect(view.getByText(/at your cost/)).toBeTruthy();
@@ -380,7 +380,7 @@ it("keeps allow off by default and sends the shown limits before approving", asy
   ).toMatchObject({
     kind: "allowSession",
     ids: ["p1", "p2"],
-    atOnce: 3,
+    atOnce: 4,
     total: 10,
   });
 });
@@ -560,7 +560,7 @@ it("holds claimed workers when reserve fails, also after the bar closed", async 
   const bar = await open();
   fireEvent.click(bar.getByRole("button", { name: "Approve 1" }));
   expect((await bar.findByRole("alert")).textContent).toContain(
-    "Three workers are already open",
+    "Four workers are already open",
   );
   expect(kinds(send)).not.toContain("approve");
   bar.unmount();
@@ -755,7 +755,7 @@ it("sends the shown commands with allowSession and approves nothing changed", as
         return {
           runs: [],
           allowed: {
-            atOnce: 3,
+            atOnce: 4,
             total: 10,
             used: 0,
             providers: ["claude"],

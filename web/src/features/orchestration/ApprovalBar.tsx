@@ -9,7 +9,7 @@ import {
   untrack,
 } from "solid-js";
 import { agentName } from "./AgentSelect";
-import { ALLOW_AT_ONCE, ALLOW_TOTAL, errorText } from "./approveGroup";
+import { ALLOW_AT_ONCE, ALLOW_TOTAL, errorText, MAX_WORKERS } from "./approveGroup";
 import StopRequests from "./StopRequests";
 import { TOOLS_NOTICE } from "./TaskRow";
 import {
@@ -58,7 +58,7 @@ function Bar(props: ApprovalBarProps) {
   const catalog = () => session.catalog();
   const proposals = () => catalog()?.proposals ?? [];
   const proposed = () => {
-    const list = proposals().slice(0, 3);
+    const list = proposals().slice(0, MAX_WORKERS);
     if (!list.length) return undefined;
     const ids = list.map((p) => p.id);
     return {
@@ -73,14 +73,14 @@ function Bar(props: ApprovalBarProps) {
   const shown = () => activeGroup()?.shown ?? [];
   const more = () => {
     const held = session.group();
-    if (!held) return Math.max(0, proposals().length - 3);
+    if (!held) return Math.max(0, proposals().length - MAX_WORKERS);
     return proposals().filter((p) => !held.ids.includes(p.id)).length;
   };
   const groupKey = () => {
     const held = session.group();
     if (held) return `g:${held.ids.join(",")}`;
     return `p:${proposals()
-      .slice(0, 3)
+      .slice(0, MAX_WORKERS)
       .map((p) => p.id)
       .join(",")}`;
   };
@@ -105,7 +105,7 @@ function Bar(props: ApprovalBarProps) {
     `${coordName()} wants ${wants()} ${wants() === 1 ? "worker" : "workers"}`;
   const agentsLine = () =>
     `${shown()
-      .slice(0, 3)
+      .slice(0, MAX_WORKERS)
       .map((member) => `${member.tabName} (${agentName(member.provider)})`)
       .join(", ")}${more() ? ` and ${more()} more` : ""}`;
   const stop = () => catalog()?.stops?.[0];

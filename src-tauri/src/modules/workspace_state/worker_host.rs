@@ -3588,14 +3588,14 @@ pub(super) mod tests {
     fn saving_settings_voids_pending_reservations_and_keeps_runs() {
         let (mut workers, _, scope, [a, b]) = two_live_workers();
         let hold = |workers: &mut Workers, key: &str, space: &str| {
-            let batch = reserve(workers, &scope, key, &["third"]).unwrap();
+            let batch = reserve(workers, &scope, key, &["third", "fourth"]).unwrap();
             let id = batch.approval_id.clone();
             workers.tickets.insert(id.clone(), Ticket { space: space.into(), batch, ..ticket() });
             id
         };
         let old = hold(&mut workers, "old", &scope.space_id);
         assert_eq!(
-            reserve(&mut workers, &scope, "full", &["fourth"]),
+            reserve(&mut workers, &scope, "full", &["fifth"]),
             Err(RegistryError::SlotLimit)
         );
         // The person's Approve names the limit, not just any conflict.
@@ -4986,7 +4986,7 @@ pub(super) mod tests {
                 .unwrap();
         }
 
-        fn can_reserve_three(&self) -> bool {
+        fn can_reserve_four(&self) -> bool {
             let now = clock();
             let scope = SpaceScope::new("boot", &self.space, "check").unwrap();
             let view = HostView {
@@ -5004,7 +5004,7 @@ pub(super) mod tests {
                         idempotency_key: "check".into(),
                         fingerprint: "check-f".into(),
                         deadline_ms: now + delegation::REVIEW_TTL_MS,
-                        members: (1..=3)
+                        members: (1..=4)
                             .map(|i| MemberSpec {
                                 tab_name: format!("check-{i}"),
                                 provider: "claude".into(),
@@ -5023,15 +5023,15 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn three_completed_open_workers_give_limit_reached_and_no_proposal() {
+    fn four_completed_open_workers_give_limit_reached_and_no_proposal() {
         let rig = AutoRig::new(Approval::Always);
-        for (i, tab) in ["a", "b", "c"].iter().enumerate() {
+        for (i, tab) in ["a", "b", "c", "d"].iter().enumerate() {
             rig.hold_slot(tab, i as u32 + 1);
         }
         let host_session = rig.host_session();
         {
             let mut host = rig.workers.lock().unwrap();
-            for (i, tab) in ["a", "b", "c"].iter().enumerate() {
+            for (i, tab) in ["a", "b", "c", "d"].iter().enumerate() {
                 let mut run = live(&rig.space);
                 run.name = (*tab).into();
                 run.coordinator = Some(2);
@@ -5042,7 +5042,7 @@ pub(super) mod tests {
                 host.live.insert(format!("done-{i}"), run);
             }
         }
-        let args = spawn_args("fourth", "fourth");
+        let args = spawn_args("fifth", "fifth");
         let start = rig.admit(&args, false, false).expect("decides before Reserve");
         let result = auto_start_with(
             &rig.workers,
@@ -5155,7 +5155,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn three_starts_failing_between_reserve_and_approve_leave_three_free_slots() {
+    fn three_starts_failing_between_reserve_and_approve_leave_every_slot_free() {
         let rig = AutoRig::new(Approval::Always);
         for i in 0..3u32 {
             let args = spawn_args(&format!("w{i}"), &format!("r{i}"));
@@ -5180,7 +5180,7 @@ pub(super) mod tests {
         let host = rig.workers.lock().unwrap();
         assert!(host.tickets.is_empty(), "failed reservations leave no ticket");
         drop(host);
-        assert!(rig.can_reserve_three(), "all three slots are free again");
+        assert!(rig.can_reserve_four(), "all four slots are free again");
     }
 
     #[test]

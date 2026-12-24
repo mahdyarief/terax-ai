@@ -178,7 +178,7 @@ pub(super) fn fingerprint(value: impl Serialize) -> Result<String, String> {
 
 fn check_batch(members: &[Member]) -> Result<(), String> {
     if !(1..=crate::modules::agent_tasks::MAX_BATCH_MEMBERS).contains(&members.len()) {
-        return Err("expected one to three workers".into());
+        return Err("expected one to four workers".into());
     }
     let mut names = std::collections::HashSet::new();
     for m in members {
@@ -449,14 +449,9 @@ pub(super) mod tests {
         };
         assert!(check_batch(&[]).is_err());
         assert!(check_batch(&[member("one")]).is_ok());
-        assert!(check_batch(&[member("one"), member("two"), member("three")]).is_ok());
-        assert!(check_batch(&[
-            member("one"),
-            member("two"),
-            member("three"),
-            member("four")
-        ])
-        .is_err());
+        let team = ["one", "two", "three", "four", "five"].map(member);
+        assert!(check_batch(&team[..4]).is_ok());
+        assert!(check_batch(&team).is_err());
         assert!(check_batch(&[member("one"), member("ONE")]).is_err());
     }
 

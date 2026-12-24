@@ -165,7 +165,7 @@ fn two_spaces_stay_isolated_with_independent_slots() {
     let over = request(
         "a-over",
         NOW + 100,
-        &[("x1", "claude"), ("x2", "claude"), ("x3", "claude")],
+        &[("x1", "claude"), ("x2", "claude"), ("x3", "claude"), ("x4", "claude")],
     );
     assert_eq!(
         registry.reserve_batch(&on_a, over),
@@ -505,7 +505,7 @@ fn retries_are_idempotent_and_unknown_blocks_respawn() {
     let extra = request(
         "retry-extra",
         NOW + 100,
-        &[("one", "claude"), ("two", "claude")],
+        &[("one", "claude"), ("two", "claude"), ("three", "claude")],
     );
     assert_eq!(
         registry.reserve_batch(&view_a, extra),
@@ -1037,7 +1037,7 @@ fn a_next_task_takes_the_slot_and_name_of_the_run_it_replaces() {
     let scope = SpaceScope::new("boot", "space", "session").unwrap();
     let view = make_view(&scope, 1, true);
     let mut registry = Registry::default();
-    let first = [("a", "codex"), ("b", "codex"), ("c", "codex")];
+    let first = [("a", "codex"), ("b", "codex"), ("c", "codex"), ("d", "codex")];
     let batch = reserve_approved(&mut registry, &view, request("one", NOW + 1_000, &first));
     let mut runs = Vec::new();
     for (n, member) in batch.members.iter().enumerate() {
@@ -1058,11 +1058,11 @@ fn a_next_task_takes_the_slot_and_name_of_the_run_it_replaces() {
         request
     };
     let full = Err(RegistryError::SlotLimit);
-    assert_eq!(registry.reserve_batch(&view, next("new", "d", None)), full);
-    assert_eq!(registry.reserve_batch(&view, next("gone", "d", Some("run-0"))), full);
+    assert_eq!(registry.reserve_batch(&view, next("new", "e", None)), full);
+    assert_eq!(registry.reserve_batch(&view, next("gone", "e", Some("run-0"))), full);
     let other = registry.reserve_batch(&view, next("other", "b", Some(&runs[0])));
     assert_eq!(other, Err(RegistryError::AmbiguousTab));
     registry.reserve_batch(&view, next("same", "a", Some(&runs[0]))).unwrap();
     // The same run cannot make room twice.
-    assert_eq!(registry.reserve_batch(&view, next("again", "d", Some(&runs[0]))), full);
+    assert_eq!(registry.reserve_batch(&view, next("again", "e", Some(&runs[0]))), full);
 }

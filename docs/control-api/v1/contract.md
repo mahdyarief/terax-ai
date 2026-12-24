@@ -115,7 +115,7 @@ before tasks is still accepted. A host without `task_list` answers
 | `task` | unsigned 32-bit task number, at least 1 |
 | Tasks | 60 open and 50 closed per Space; 30 creates and updates a minute per pane |
 | Proposals and stop requests | 16 of each waiting; 24 hours (an opened review 10 minutes) and 60 seconds |
-| Workers per Space | 3 |
+| Workers per Space | 4 |
 | Connections and waiting interface requests | 32 of each |
 | Time | the interface has 5 s; the SDK allows 2 s to connect and 7 s to send or receive |
 

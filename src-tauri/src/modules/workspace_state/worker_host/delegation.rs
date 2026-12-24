@@ -295,7 +295,7 @@ impl Coordinator {
             self.talk.seen(id);
         }
     }
-    /// Oldest first, so "the first three" is the same set on every list.
+    /// Oldest first, so "the first four" is the same set on every list.
     #[cfg(test)]
     pub(super) fn pending(&self, team: &Team, settings: &Settings, now: u64) -> Vec<Value> {
         let mut open: Vec<_> = self
@@ -2834,12 +2834,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_fourth_worker_is_refused_while_three_run() {
+    fn a_fifth_worker_is_refused_while_four_run() {
         let model = model_on();
         let meta = &model.spaces()[0].meta;
         let epoch = u64::from(meta.orchestration.unwrap().activation_epoch);
         let mut live = HashMap::new();
-        for i in 0..3 {
+        for i in 0..4 {
             let mut run = super::super::tests::live(&meta.id);
             run.coordinator = Some(2);
             run.epoch = epoch;
@@ -2870,7 +2870,7 @@ pub(super) mod tests {
         let waiting = allow::limit_reached(false, None);
         assert_eq!(
             waiting["advice"],
-            "Three workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
+            "Four workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
         );
         assert!(advice.contains("use agent_stop"));
         let command = advice.split('`').nth(3).expect("the advised command is quoted");
@@ -2908,7 +2908,7 @@ pub(super) mod tests {
         assert!(!allow::finished_own(&live, 2, "space", 5, "host-session"));
         assert_eq!(
             allow::limit_reached(false, None)["advice"],
-            "Three workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
+            "Four workers are already running. Use agent_wait, or run `terax agent wait` on the command line, and try again."
         );
     }
 

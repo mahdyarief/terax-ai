@@ -13,7 +13,7 @@ use std::fmt;
 
 pub(crate) mod mailbox;
 
-pub const MAX_ACTIVE_WORKERS_PER_SPACE: usize = 3;
+pub const MAX_ACTIVE_WORKERS_PER_SPACE: usize = 4;
 pub const MAX_BATCH_MEMBERS: usize = MAX_ACTIVE_WORKERS_PER_SPACE;
 pub const MAX_SPACES: usize = 8;
 pub const MAX_RECORDS: usize = 128;
@@ -859,7 +859,7 @@ impl Registry {
         true
     }
 
-    /// Atomically reserves up to three worker slots in one Space. The whole
+    /// Atomically reserves up to four worker slots in one Space. The whole
     /// batch is rejected if any rule fails; ids and attempt ids are assigned
     /// before any host side effect and a retry with the same key and
     /// fingerprint returns the stored reservation without duplicating slots.
