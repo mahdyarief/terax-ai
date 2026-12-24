@@ -557,6 +557,16 @@ fn added_options(settings: &Settings) -> Value {
     Value::Object(added.collect())
 }
 
+/// The list while agents are off: only what the page shows before a first start.
+pub(super) fn list_off(settings: &Settings, manage: bool, permissions: Permissions) -> Value {
+    json!({
+        "runs": [],
+        "canManage": manage,
+        "canStart": manage && permissions.allows(Permission::Approve),
+        "added": added_options(settings),
+    })
+}
+
 pub(super) fn list_extra(ctx: &ListCtx<'_>) -> Value {
     let mut value = json!({
         "canStart": ctx.manage && ctx.permissions.allows(Permission::Approve),
@@ -2236,6 +2246,20 @@ mod tests {
             Some(false)
         );
         assert_eq!(rig.host.snapshot(&view)["runs"][0]["child"], false);
+    }
+
+    #[test]
+    fn the_list_while_agents_are_off_names_the_added_options_and_nothing_of_the_space() {
+        let settings = Settings::default();
+        let off = list_off(&settings, true, full());
+        assert_eq!(off["added"], added_options(&settings));
+        assert_eq!(off["added"]["claude"], "--dangerously-skip-permissions");
+        assert_eq!(off["canStart"], true);
+        let keys: Vec<_> = off.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["added", "canManage", "canStart", "runs"]);
+        for (manage, rights) in [(false, full()), (true, Permissions::none())] {
+            assert_eq!(list_off(&settings, manage, rights)["canStart"], false);
+        }
     }
 
     #[test]
