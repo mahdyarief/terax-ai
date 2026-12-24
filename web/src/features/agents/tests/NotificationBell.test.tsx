@@ -6,7 +6,7 @@ import type {
 } from "@/core/commands";
 import { NotificationBell } from "@/features/header/NotificationBell";
 import { cleanup, render, screen } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { createSignal, createStore, flush, reconcile } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
@@ -266,3 +266,51 @@ it("leaves a muted agent out of the count and the live rows, but not its permiss
   flush();
   expect(screen.getByRole("button", { name: "Codex waiting" })).toBeDefined();
 });
+
+// As core/state.ts does it: /app reconciles a whole list, which pairs requests without
+// an id by their place, so the second takes the place of the first. The desktop gets
+// each changed agent as a new record.
+it.each(["/app", "the desktop"])(
+  "keeps the second request open to an answer after the first, on %s",
+  async (where) => {
+    native.agentDecisionRespond.mockResolvedValue(true);
+    const second = { ...permission, requestId: "request-2", inputPreview: "two" };
+    const state = (requests: PendingPermission[]) => ({
+      decisions:
+        where === "/app"
+          ? requests.map((permission, i) => ({ tabId: i, leafId: i, permission }))
+          : [],
+      entities:
+        where === "/app" ? {} : { "1": agent("needs-approval", requests) },
+    });
+    const [topic, setTopic] = createStore({ value: state([permission, second]) });
+    render(() => (
+      <NotificationBell
+        summary={summary}
+        webDecisions={topic.value.decisions}
+        entities={Object.values(topic.value.entities)}
+        onActivate={vi.fn()}
+      />
+    ));
+    screen.getByRole("button", { name: "Agent notifications" }).click();
+    const buttons = () =>
+      screen.getAllByRole<HTMLButtonElement>("button", { name: "Allow once" });
+    await screen.findByRole("dialog");
+    expect(buttons()).toHaveLength(2);
+    buttons()[0]?.click();
+    flush();
+    expect(buttons().map((button) => button.disabled)).toEqual([true, false]);
+    if (where === "/app") setTopic(reconcile({ value: state([second]) }));
+    else
+      setTopic((draft) => {
+        draft.value.entities = state([second]).entities;
+      });
+    flush();
+    expect(screen.getByText("two")).toBeDefined();
+    expect(buttons().map((button) => button.disabled)).toEqual([false]);
+    buttons()[0]?.click();
+    expect(native.agentDecisionRespond).toHaveBeenLastCalledWith("request-2", {
+      behavior: "allow",
+    });
+  },
+);
