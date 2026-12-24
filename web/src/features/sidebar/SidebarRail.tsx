@@ -27,7 +27,6 @@ const orderKey = (web?: boolean) =>
   web ? "terax.sidebar.web" : "terax.sidebar.native";
 
 export function SidebarRail(props: {
-  vertical?: boolean;
   view: SidebarView;
   onSelect: (view: SidebarView) => void;
   changedCount?: number;
@@ -59,12 +58,8 @@ export function SidebarRail(props: {
   const text = (n: number) => (n > 99 ? "99+" : String(n));
   return (
     <div
-      class={[
-        "flex shrink-0 items-stretch border-koma-border bg-koma-panel",
-        props.vertical
-          ? "w-11 flex-col overflow-y-auto border-r py-1"
-          : "h-11 border-t",
-      ]}
+      data-sidebar-switch=""
+      class="flex h-9 max-md:h-11 shrink-0 items-stretch gap-0.5 border-t border-koma-border bg-koma-panel p-1"
     >
       <For each={shown()}>
         {(view) => (
@@ -78,27 +73,16 @@ export function SidebarRail(props: {
             }
             onClick={() => props.onSelect(view.id)}
             class={[
-              "relative flex cursor-pointer items-center justify-center outline-none transition-colors duration-[var(--dur-base)] focus-visible:ring-2 focus-visible:ring-koma-accent/50",
-              props.vertical ? "h-10 shrink-0" : "flex-1",
+              "flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md text-[11px] font-medium outline-none transition-colors duration-[var(--dur-base)] focus-visible:ring-2 focus-visible:ring-koma-accent/50",
               view.id === props.view
-                ? "text-koma-accent"
+                ? "bg-koma-active text-koma-fg"
                 : "text-koma-dim hover:bg-koma-hover hover:text-koma-fg",
             ]}
           >
-            <span
-              class={
-                props.vertical
-                  ? "absolute left-0 inset-y-2 w-0.5 bg-current"
-                  : "absolute top-0 inset-x-3 h-0.5 bg-current"
-              }
-              style={{
-                visibility: view.id === props.view ? "visible" : "hidden",
-              }}
-            />
             <span class="relative inline-flex shrink-0">
               <Icon
                 icon={view.icon}
-                size={18}
+                size={15}
                 strokeWidth={view.id === props.view ? 2 : 1.6}
                 class="shrink-0"
               />
@@ -108,6 +92,9 @@ export function SidebarRail(props: {
                 </span>
               </Show>
             </span>
+            <Show when={shown().length <= 3}>
+              <span class="truncate">{view.label}</span>
+            </Show>
           </button>
         )}
       </For>
@@ -115,10 +102,10 @@ export function SidebarRail(props: {
         type="button"
         title="Customize sidebar"
         aria-label="Customize sidebar"
-        class="grid size-10 shrink-0 place-items-center self-center text-koma-dim hover:bg-koma-hover hover:text-koma-fg"
+        class="grid w-7 max-md:w-10 shrink-0 place-items-center rounded-md text-koma-dim hover:bg-koma-hover hover:text-koma-fg"
         onClick={() => edit(true)}
       >
-        <Icon icon={Settings01Icon} size={16} />
+        <Icon icon={Settings01Icon} size={14} />
       </button>
       <Show when={editing()}>
         <Loading>

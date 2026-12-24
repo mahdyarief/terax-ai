@@ -2385,6 +2385,10 @@ export function App(props: {
       </Show>
     </div>
   );
+  /** A split terminal draws its own frames, so it needs less room around it. */
+  const paneInset = (tab: Tab_Serialize) =>
+    tab.kind === "terminal" &&
+    (tab.tree.kind === "split" ? "p-1" : "px-3 pt-2 pb-2");
   const paneChildren = () => (
     <div class="h-full min-h-0">
       <div class="terax-pane flex h-full min-h-0 flex-col">
@@ -2415,6 +2419,7 @@ export function App(props: {
               >
                 <div
                   data-active-panel={String(tab().id === shownTabId())}
+                  data-current={tab().id === shownTabId() ? "" : undefined}
                   hidden={
                     tab().id !== shownTabId() &&
                     tab().id !== secondaryTabId()
@@ -2429,7 +2434,8 @@ export function App(props: {
                   )}
                   class={[
                     "absolute inset-0",
-                    tab().kind === "terminal" && "px-3 pt-2 pb-2",
+                    paneInset(tab()),
+                    secondaryTabId() != null && "workspace-card",
                   ]}
                 >
                   <PaneTree
@@ -2724,7 +2730,12 @@ export function App(props: {
           )}
         />
       </Show>
-      <main class="zoom-content relative flex min-h-0 flex-1">
+      <main
+        class={[
+          "zoom-content relative flex min-h-0 flex-1",
+          !drawerMode() && "gap-1.5 p-1.5",
+        ]}
+      >
         <div class="flex min-h-0 min-w-0 flex-1 flex-col">
           <Show
             when={!drawerMode()}
@@ -2762,7 +2773,7 @@ export function App(props: {
         <Show when={panelOpen() && panelColumn() && !drawerMode()}>
           <div
             data-panel-frame="column"
-            class="flex w-[360px] shrink-0 flex-col border-l border-koma-border bg-koma-panel"
+            class="terax-pane flex w-[360px] shrink-0 flex-col !bg-koma-panel"
           >
             {panelView()}
           </div>

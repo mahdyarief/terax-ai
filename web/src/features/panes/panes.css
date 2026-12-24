@@ -1,3 +1,28 @@
 [data-pane-hidden="true"] {
   display: none !important;
 }
+
+/* Card arrangement after upstream Terax 1.0.1. Corners keep --pane-radius. */
+[data-pane-split] [data-pane-leaf] {
+  padding: 3px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--pane-radius);
+  transition: border-color var(--dur-fast) var(--ease-soft);
+}
+[data-pane-split] [data-pane-focused] {
+  border-color: color-mix(in srgb, var(--foreground) 34%, var(--background));
+}
+.pane-divider[aria-orientation="vertical"] {
+  width: 6px;
+}
+.pane-divider[aria-orientation="horizontal"] {
+  height: 6px;
+}
+.workspace-card {
+  border: 1px solid var(--border);
+  border-radius: var(--pane-radius);
+  transition: border-color var(--dur-fast) var(--ease-soft);
+}
+.workspace-card[data-current] {
+  border-color: color-mix(in srgb, var(--foreground) 34%, var(--background));
+}

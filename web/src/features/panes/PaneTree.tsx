@@ -10,7 +10,7 @@ import {
   beginTerminalResizeInteraction,
   endTerminalResizeInteraction,
 } from "@/core/terminalResizeInteraction";
-import { Button } from "@/ui/button";
+import { MaximizeButton } from "./MaximizeButton";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -146,20 +146,14 @@ function TerminalLeaf(props: { leaf: PaneLeaf; terminal: TerminalProps }) {
         runtime={props.terminal.runtime}
       />
       <Show when={props.terminal.tab.tree.kind === "split"}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
+        <MaximizeButton
+          maximized={props.terminal.maximized === props.leaf.id}
           class={[
-            "absolute z-10 bg-background opacity-0 group-hover/pane:opacity-100 focus-visible:opacity-100",
-            props.terminal.tab.blocks ? "bottom-2 left-2" : "top-2 right-2",
+            "absolute z-10 bg-background opacity-0 group-hover/pane:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+            props.terminal.tab.blocks ? "bottom-1 left-1" : "top-1 right-1",
           ]}
           onClick={() => props.terminal.toggleMaximize(props.leaf.id)}
-        >
-          {props.terminal.maximized === props.leaf.id
-            ? "Restore panes"
-            : "Maximize pane"}
-        </Button>
+        />
       </Show>
     </div>
   );
@@ -256,7 +250,7 @@ function TerminalSplit(props: { node: PaneSplit; terminal: TerminalProps }) {
                 data-pane-hidden={
                   props.terminal.maximized !== undefined ? "true" : undefined
                 }
-                class="bg-border/50 transition-colors duration-[var(--dur-fast)] after:w-3 hover:bg-border"
+                class="pane-divider bg-frame transition-colors duration-[var(--dur-fast)] after:w-3 hover:bg-border"
               />
             </Show>
             <ResizablePanel
@@ -384,6 +378,7 @@ function TerminalTree(props: {
     <div
       ref={element}
       data-pane-tab={props.tab.id}
+      data-pane-split={props.tab.tree.kind === "split" ? "" : undefined}
       class="relative h-full w-full"
     >
       <TerminalNode

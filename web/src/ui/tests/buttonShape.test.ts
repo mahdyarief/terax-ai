@@ -13,8 +13,6 @@ const EXCEPTIONS: [file: string, classes: string, reason: string][] = [
     "gap-3 rounded-lg p-2.5",
     "theme card with a picture",
   ],
-  ["features/sidebar/SidebarRail.tsx", "h-10 shrink-0", "sidebar rail"],
-  ["features/sidebar/SidebarRail.tsx", "size-10 shrink-0", "sidebar rail"],
   [
     "features/source-control/ChangedFiles.tsx",
     "h-[30px]",
