@@ -71,6 +71,30 @@ it("maximizes the card in use and restores when the focus goes to another", () =
   expect(shown()).toEqual([1, 2, 3, 4]);
 });
 
+it("waits for the focus of a card that was not in use, and stays when a tab of it closes", () => {
+  const [tree, setTree] = createSignal<WorkspaceLayout>(split(1, "row", [0.5, 0.5], card(1), card(2, 6)));
+  const [active, setActive] = createSignal(1);
+  let model!: ReturnType<typeof createCardLayout>;
+  render(() => { model = createCardLayout(tree, active); return null; });
+  flush();
+  // As on a page: the button first, the tab in front later.
+  model.setMax(2);
+  flush();
+  expect(model.maximized()).toBe(false);
+  setActive(2);
+  flush();
+  expect(model.maximized()).toBe(true);
+  setTree(split(1, "row", [0.5, 0.5], card(1), card(6)));
+  setActive(6);
+  flush();
+  expect(model.maximized()).toBe(true);
+  setActive(1);
+  flush();
+  setActive(6);
+  flush();
+  expect(model.maximized()).toBe(false);
+});
+
 it("keeps the row of a single card, with split buttons and nothing to maximize", () => {
   const { setLayout, shown, view, divide } = setup(four);
   expect(view.container.querySelectorAll(".card-header")).toHaveLength(4);

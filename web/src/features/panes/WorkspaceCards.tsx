@@ -91,7 +91,7 @@ export function WorkspaceCards(props: {
                       maximized={model.maximized()}
                       onClick={() => {
                         props.focus(id());
-                        model.setMax(!model.maximized());
+                        model.setMax(model.maximized() ? undefined : id());
                       }}
                     />
                   </Show>

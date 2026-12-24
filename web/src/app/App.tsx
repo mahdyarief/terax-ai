@@ -730,7 +730,7 @@ export function App(props: {
       .catch(reportError);
     if (typeof id !== "number") return;
     await splitTab(id, edge, tabId);
-    cards.setMax(false);
+    cards.setMax(undefined);
     focusTab(id);
   };
   /** Splits a tab off its card, or opens a terminal beside a tab that is alone. */
@@ -915,12 +915,11 @@ export function App(props: {
     id: string;
     tabs: number;
   } | null>(null);
-  const [pendingTabClose, setPendingTabClose] = createSignal<number | null>(null);
-  const pendingTabCloseTab = () =>
-    panels().find((t) => t.id === pendingTabClose()) ??
-    (space()?.tabs ?? []).find((t) => t.id === pendingTabClose());
-  // Live-output dev-server URLs (row 188): enriched by the terminal
-  // feature, filtered here to the active space, shown by the StatusBar.
+  /** Tabs of a page the host asks about before it closes them. */
+  const [pendingTabClose, setPendingTabClose] = createSignal<{
+    ids: number[];
+    target: CloseTarget;
+  } | null>(null);
   const [devServers, setDevServers] = createSignal<
     ReadonlyMap<string, readonly string[]>
   >(new Map());
@@ -1288,44 +1287,57 @@ export function App(props: {
   async function requestClose(target: CloseTarget) {
     if (!remote) return void close.request(target);
     if (target.kind === "space") return removeSpace(target.spaceId, false);
-    const tab =
-      target.kind === "tab"
-        ? target.tabId
-        : active()?.kind === "terminal"
-          ? active()!.id
-          : null;
-    if (
-      tab != null &&
-      (target.kind === "tab" ||
-        target.kind === "leaf" ||
-        target.kind === "exitedLeaf")
-    ) {
-      const tabMeta = panels().find((t) => t.id === tab);
-      if (
-        tabMeta?.kind === "terminal" &&
-        remotePrefs?.value?.confirmCloseRunningTerminal === false
-      ) {
-        try {
-          await remoteTabs?.closeTab(tab, true);
-        } catch (error) {
-          reportError(error);
-        }
-        return;
-      }
+    const group = target.kind === "group";
+    const ids = closeIds(target);
+    const tabOf = (id: number) => panels().find((t) => t.id === id);
+    const asks: number[] = [];
+    // The host closes a main tab at once; the rest go one by one.
+    for (const id of group ? ids.slice(0, 1) : ids) {
+      const quiet =
+        remotePrefs?.value?.confirmCloseRunningTerminal === false &&
+        (group ? ids : [id]).every((each) => {
+          const tab = tabOf(each);
+          return group
+            ? !(tab?.kind === "editor" && tab.dirty)
+            : tab?.kind === "terminal";
+        });
       try {
-        await remoteTabs?.closeTab(tab);
+        await remoteTabs?.closeTab(id, quiet, group);
       } catch (error) {
-        const code =
-          typeof error === "object" && error !== null
-            ? (error as { code?: unknown }).code
-            : null;
-        if (code === "confirmation_required") {
-          setPendingTabClose(tab);
-        } else {
-          reportError(error);
-        }
+        if (
+          (error as { code?: unknown } | null)?.code !== "confirmation_required"
+        )
+          return reportError(error);
+        asks.push(id);
       }
     }
+    if (asks.length) setPendingTabClose({ ids: group ? ids : asks, target });
+  }
+  /** The tabs of a page that closing `target` closes. */
+  function closeIds(target: CloseTarget): number[] {
+    const all = (space()?.tabs ?? []).map((tab) => tab.id);
+    if (target.kind === "tab") return [target.tabId];
+    if (target.kind === "group")
+      return (
+        space()?.tabGroups?.find((g) => g.tabs.includes(target.tabId))?.tabs ?? [
+          target.tabId,
+        ]
+      ).slice();
+    if (target.kind === "otherTabs" || target.kind === "tabsToRight") {
+      // As the row shows them: on a phone it holds the tabs of every card.
+      const row = cards.cardOf(target.anchorId)?.tabs ?? [];
+      const at = all.indexOf(target.anchorId);
+      return all.filter(
+        (id, index) =>
+          row.includes(id) &&
+          (index > at || (index < at && target.kind === "otherTabs")),
+      );
+    }
+    const tab = active();
+    return (target.kind === "leaf" || target.kind === "exitedLeaf") &&
+      tab?.kind === "terminal"
+      ? [tab.id]
+      : [];
   }
   const explorerKey = createMemo(() => {
     const id = meta()?.id;
@@ -1399,6 +1411,20 @@ export function App(props: {
       remoteTerminals().find((t) => t.shown && t.spaceId === viewedSpace())?.tab
         .id,
   );
+  // Each page has its own tab in front, but the host remembers one sub tab per
+  // main tab, the desktop's. So a page keeps the ones it showed itself.
+  let shownBefore: number[] = [];
+  createEffect(
+    () => shownTabId(),
+    (id) => {
+      if (id != null) shownBefore = [id, ...shownBefore.filter((old) => old !== id)];
+    },
+  );
+  /** The sub tab that comes up with the main tab of `id`. */
+  const frontOf = (id: number) => {
+    const own = space()?.tabGroups?.find((g) => g.tabs.includes(id));
+    return (remote && shownBefore.find((tab) => own?.tabs.includes(tab))) || id;
+  };
   const panels = createMemo(() => {
     const tabs = space()?.tabs ?? [];
     const currentIds = new Set(tabs.map((tab) => tab.id));
@@ -2698,9 +2724,10 @@ export function App(props: {
           : undefined
       }
       onSelectTab={(id) => {
-        const inView = !!cards.rect(id);
-        focusTab(id);
-        if (inView) paneRuntime.focusTab(id);
+        const tab = view.groups ? frontOf(id) : id;
+        const inView = !!cards.rect(tab);
+        focusTab(tab);
+        if (inView) paneRuntime.focusTab(tab);
       }}
       spaceId={meta()?.id ?? null}
       spaces={workspace()?.spaces ?? []}
@@ -3484,17 +3511,27 @@ export function App(props: {
           />
         )}
       </Show>
-      <Show when={pendingTabClose() !== null}>
+      <Show when={pendingTabClose()}>
         {(() => {
-          const id = pendingTabClose()!;
-          const tab = pendingTabCloseTab();
-          const terminal = tab?.kind === "terminal";
+          const { ids, target } = pendingTabClose()!;
+          const group = target.kind === "group";
+          const files = ids.filter((id) => {
+            const tab = panels().find((t) => t.id === id);
+            return group || ids.length > 1
+              ? tab?.kind === "editor" && tab.dirty
+              : tab?.kind !== "terminal";
+          });
           const plan: ClosePlan = {
-            target: { kind: "tab", tabId: id },
-            closeTabIds: [id],
+            target,
+            closeTabIds: ids,
             leafIds: [],
-            dirtyTabIds: terminal ? [] : [id],
-            busyLeafIds: terminal ? [id] : [],
+            dirtyTabIds: files,
+            // The host does not say which of a main tab run something.
+            busyLeafIds: group
+              ? files.length
+                ? []
+                : [ids[0]]
+              : ids.filter((id) => !files.includes(id)),
             affectedSpaceIds: [],
             closeWindow: false,
           };
@@ -3515,7 +3552,8 @@ export function App(props: {
                     console.error("close-confirmation opt-out failed", error);
                   }
                 }
-                void remoteTabs?.closeTab(id, true).catch(reportError);
+                for (const id of group ? ids.slice(0, 1) : ids)
+                  void remoteTabs?.closeTab(id, true, group).catch(reportError);
               }}
             />
           );

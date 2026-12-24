@@ -189,6 +189,8 @@ export type TabAction =
     }
   | {
       action: "close";
+      /** The whole main tab that holds `tabId`. */
+      group?: boolean;
       window: string;
       spaceId?: string;
       tabId: number;

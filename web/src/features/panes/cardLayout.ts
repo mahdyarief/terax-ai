@@ -100,7 +100,8 @@ export function createCardLayout(
   active: () => number | undefined,
 ) {
   const [edit, setEdit] = createSignal<SizeEdit>();
-  const [max, setMax] = createSignal(false);
+  /** A tab of the maximized card. */
+  const [max, setMax] = createSignal<number>();
   const layout = createMemo(() => {
     const node = tree();
     return node && projectCards(node, edit());
@@ -108,18 +109,28 @@ export function createCardLayout(
   const many = () => (layout()?.cards.length ?? 0) > 1;
   const cardOf = (id: number | undefined) =>
     layout()?.cards.find((card) => id !== undefined && card.tabs.includes(id));
-  const maximized = () => max() && many();
-  // Going to a tab of another card shows it where it is.
+  // On a page the focus follows a moment after the button, so the card waits for it.
+  const maximized = () => {
+    const card = many() ? cardOf(max()) : undefined;
+    return !!card?.tabs.includes(active() ?? -1);
+  };
+  // Going to a tab of another card shows it where it is. Closing a tab of the
+  // maximized card does not.
   createEffect(
-    () => (max() ? cardOf(active())?.tabs.slice() : undefined),
-    (tabs, before) => {
-      if (tabs && before && !tabs.some((id) => before.includes(id)))
-        setMax(false);
+    () => ({
+      id: max(),
+      on: maximized(),
+      many: many(),
+      now: active(),
+      tabs: cardOf(active())?.tabs.slice() ?? [],
+    }),
+    ({ id, on, many, now, tabs }, before) => {
+      if (id === undefined || on || !before) return;
+      if (many && before.on && tabs.some((tab) => before.tabs.includes(tab)))
+        setMax(now);
+      else if (before.on || before.now !== now) setMax(undefined);
     },
   );
-  createEffect(many, (value) => {
-    if (!value) setMax(false);
-  });
   const rect = (id: number) =>
     maximized()
       ? id === active()

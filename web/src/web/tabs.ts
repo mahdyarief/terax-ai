@@ -676,7 +676,7 @@ export function createRemoteTabActions(
         true,
       ).catch(() => {});
     },
-    closeTab(tabId: number, confirmed = false) {
+    closeTab(tabId: number, confirmed = false, group = false) {
       return action(
         {
           action: "close",
@@ -684,6 +684,7 @@ export function createRemoteTabActions(
           spaceId: spaceId() ?? "",
           tabId,
           confirmed,
+          ...(group && { group }),
           bootId: stamp()?.bootId,
         },
         false,
