@@ -27,6 +27,7 @@ const summary: AgentsSummary = {
   unreadCount: 0,
   attentionQueue: [1],
   awaySince: null,
+  mutedAgents: [],
   history: [],
 };
 
@@ -194,4 +195,74 @@ it("uses the Skip token returned for a paired browser and sends it back to Undo"
     kind: "undo",
     token: "issued-token",
   });
+});
+
+it("mutes an agent whose hooks are installed, and turns it on again", async () => {
+  native.agentHooksStatus.mockImplementation(
+    async (agent) => agent === "codex" || agent === "claude",
+  );
+  native.agentAcknowledge.mockReset().mockResolvedValue(null);
+  const [mutedAgents, setMutedAgents] = createSignal(["claude"]);
+  render(() => (
+    <NotificationBell
+      summary={{ ...summary, mutedAgents: mutedAgents() }}
+      onActivate={vi.fn()}
+    />
+  ));
+  screen.getByRole("button", { name: "Agent notifications" }).click();
+  expect(await screen.findByText("1 on")).toBeDefined();
+  screen.getByRole("button", { name: /Agent alerts/ }).click();
+  const codex = await screen.findByRole<HTMLInputElement>("switch", {
+    name: "Codex alerts",
+  });
+  expect(codex.checked).toBe(true);
+  codex.click();
+  expect(native.agentAcknowledge).toHaveBeenLastCalledWith({
+    kind: "mute-agent",
+    agent: "codex",
+    muted: true,
+  });
+  // The switch follows the host.
+  expect(codex.checked).toBe(true);
+  await vi.waitFor(() => expect(codex.disabled).toBe(false));
+  setMutedAgents(["codex"]);
+  flush();
+  expect(codex.checked).toBe(false);
+  expect(screen.getByText("Muted")).toBeDefined();
+  codex.click();
+  expect(native.agentAcknowledge).toHaveBeenLastCalledWith({
+    kind: "mute-agent",
+    agent: "codex",
+    muted: false,
+  });
+  expect(screen.getByRole("button", { name: "Enable Gemini alerts" })).toBeDefined();
+});
+
+it("leaves a muted agent out of the count and the live rows, but not its permission", async () => {
+  const [entities, setEntities] = createSignal([agent("needs-input")]);
+  render(() => (
+    <NotificationBell
+      summary={{ ...summary, badge: 0, mutedAgents: ["codex"] }}
+      entities={entities()}
+      webDecisions={[
+        { tabId: 2, leafId: 3, agent: "codex", permission },
+        {
+          tabId: 4,
+          leafId: 5,
+          agent: "claude",
+          permission: { ...permission, requestId: "request-2" },
+        },
+      ]}
+      onActivate={vi.fn()}
+    />
+  ));
+  const bell = screen.getByRole("button", { name: "Agent notifications" });
+  expect(bell.textContent).toBe("1");
+  bell.click();
+  await screen.findByRole("dialog");
+  expect(await screen.findAllByRole("button", { name: "Allow once" })).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: "Codex waiting" })).toBeNull();
+  setEntities([agent("needs-approval", [permission])]);
+  flush();
+  expect(screen.getByRole("button", { name: "Codex waiting" })).toBeDefined();
 });

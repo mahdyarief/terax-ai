@@ -185,6 +185,7 @@ it("uses the Rust badge, acknowledges history and activates a notification", asy
         badge: badge(),
         attentionQueue: [],
         awaySince: null,
+        mutedAgents: [],
         history: [
           {
             id: "finished",

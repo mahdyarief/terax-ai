@@ -396,3 +396,18 @@ fn the_end_of_freebuff_is_told_once_and_a_closed_tab_tells_nothing() {
     let _ = model.apply(8, signal(SignalKind::Started, Some("claude"), 1), 1);
     assert!(model.apply(8, signal(SignalKind::Exited, None, 2), 2).notification.is_none());
 }
+
+#[test]
+fn a_muted_agent_keeps_its_state_and_leaves_the_badge() {
+    let mut model = WindowAgents::default();
+    start(&mut model, 1);
+    signal(&mut model, 1, Attention, 100);
+    let mut bell = NotificationState::default();
+    assert_eq!(model.summary(&bell, None, |_| true).badge, 1);
+    bell.mute_agent("codex", true);
+    let muted = model.summary(&bell, None, |_| true);
+    assert_eq!(muted.badge, 0);
+    assert_eq!((muted.waiting_count, muted.active_count), (1, 1));
+    assert_eq!(muted.next_waiting, Some(1));
+    assert!(muted.muted_agents.contains("codex"));
+}
