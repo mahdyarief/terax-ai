@@ -116,7 +116,7 @@ fn local_root<'a>(model: &'a Workspace, space_id: &str) -> Result<(&'a SpaceMeta
     Ok((meta, root))
 }
 
-fn ledger_path(workspace: &Path, space_id: &str, root: &str) -> Result<PathBuf, String> {
+pub(super) fn ledger_path(workspace: &Path, space_id: &str, root: &str) -> Result<PathBuf, String> {
     let key = super::worker_request::fingerprint((space_id, root))?;
     Ok(workspace.with_file_name(format!("usage-{key}.json")))
 }

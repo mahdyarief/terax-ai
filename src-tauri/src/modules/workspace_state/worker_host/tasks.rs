@@ -145,6 +145,13 @@ impl Tasks {
         self.finished.insert(space.to_owned(), entries);
     }
 
+    pub(super) fn forget(&mut self, space: &str) {
+        self.finished.remove(space);
+        self.paths.remove(space);
+        self.loaded.remove(space);
+        self.dirty.remove(space);
+    }
+
     pub(super) fn finished(&self, space: &str) -> &[Task] {
         self.finished
             .get(space)
@@ -446,6 +453,11 @@ impl TaskLists {
                 ..Default::default()
             },
         );
+    }
+
+    pub(super) fn forget(&mut self, space: &str) {
+        self.spaces.remove(space);
+        self.blocked.remove(space);
     }
 
     fn space_mut(&mut self, space: &str) -> &mut SpaceTasks {
