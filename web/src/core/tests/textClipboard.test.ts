@@ -109,3 +109,18 @@ describe("browser clipboard text", () => {
     expect(exec).not.toHaveBeenCalled();
   });
 });
+
+it("is the only way a text goes to the clipboard", () => {
+  // The plugin is refused to a browser, and plain HTTP has no navigator.clipboard.
+  const sources = import.meta.glob<string>(
+    ["/src/**/*.{ts,tsx}", "!/src/**/tests/**", "!/src/core/textClipboard.ts"],
+    { query: "?raw", import: "default", eager: true },
+  );
+  expect(Object.keys(sources).length).toBeGreaterThan(100);
+  const direct = Object.entries(sources).filter(([, code]) =>
+    /clipboard\??\s*\.writeText\b|import \{[^}]*\bwriteText\b[^}]*\} from "@tauri-apps\/plugin-clipboard-manager"/.test(
+      code,
+    ),
+  );
+  expect(direct.map(([path]) => path)).toEqual([]);
+});

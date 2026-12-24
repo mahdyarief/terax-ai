@@ -3,6 +3,7 @@ import { Icon } from "@/ui/Icon";
 import { Wifi01Icon, WifiOff01Icon } from "@hugeicons/core-free-icons";
 import { createSignal, onCleanup, Show } from "solid-js";
 import { errorMessage } from "@/core/errorMessage";
+import { writeClipboardText } from "@/core/textClipboard";
 import type { PairingInfo, RemoteBind } from "@/core/bindings";
 import { DeviceList } from "./DeviceList";
 import { readRemoteOptions } from "./lastOptions";
@@ -42,7 +43,8 @@ export function RemoteAccessPill(props: {
   const [error, setError] = createSignal<string | null>(null);
   const [pairing, setPairing] = createSignal<{ info: PairingInfo; at: number } | null>(null);
   const copyUrl = async (url: string) => {
-    try { await navigator.clipboard.writeText(url); } catch { /* clipboard unavailable */ }
+    setError(null);
+    try { await writeClipboardText(url); } catch (e) { setError(`Couldn't copy: ${errorMessage(e)}`); }
   };
 
   const refresh = async () => {

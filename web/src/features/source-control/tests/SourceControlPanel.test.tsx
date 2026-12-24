@@ -554,6 +554,36 @@ it("passes a host UNC path to the native opener for WSL reveal", async () => {
   );
 });
 
+it.each([
+  ["Copy Relative Path", file.path],
+  ["Copy Absolute Path", `/repo/${file.path}`],
+])("copies with the browser's own copy: %s", async (name, text) => {
+  // jsdom has no navigator.clipboard, like a page over plain HTTP.
+  const setData = vi.fn();
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: () => {
+      const event = new Event("copy", { cancelable: true });
+      Object.assign(event, { clipboardData: { setData } });
+      document.dispatchEvent(event);
+      return true;
+    },
+  });
+  const ui = panel();
+  const choose = async () => {
+    fireEvent.click(
+      ui.getByRole("button", { name: `Actions for ${file.path}` }),
+    );
+    flush();
+    fireEvent.click(await screen.findByRole("menuitem", { name }));
+  };
+  await choose();
+  expect(setData).toHaveBeenCalledExactlyOnceWith("text/plain", text);
+  Reflect.deleteProperty(document, "execCommand");
+  await choose();
+  expect(await ui.findByText(/Clipboard is unavailable/)).toBeTruthy();
+});
+
 it("keeps running actions and timed feedback scoped to their repository", async () => {
   vi.useFakeTimers();
   try {

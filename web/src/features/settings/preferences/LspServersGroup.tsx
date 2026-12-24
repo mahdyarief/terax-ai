@@ -4,6 +4,7 @@ import {
   type LspCustomServer,
 } from "@/core/commands";
 import { allServers, type LspPreset } from "@/core/lspPresets";
+import { writeClipboardText } from "@/core/textClipboard";
 import { resolveLspSwitchState } from "@/features/settings/components/lspSwitchState";
 import { Button } from "@/ui/button";
 import { Dialog } from "@/ui/dialog";
@@ -350,7 +351,7 @@ function InstallDialog(props: {
     }
   };
   const copy = async (command: string) => {
-    await navigator.clipboard.writeText(command);
+    await writeClipboardText(command);
     if (!active) return;
     setCopied(true);
     clearTimeout(copyTimer);

@@ -10,6 +10,7 @@ import {
   isRemoteWorkspace,
 } from "@/core/remoteWorkspace";
 import { useTopic } from "@/core/state";
+import { writeClipboardText } from "@/core/textClipboard";
 import { relayDeviceId } from "@/features/spaces/lib/windows";
 import { DeviceList } from "@/features/web-remote/DeviceList";
 import {
@@ -78,7 +79,7 @@ function CopyButton(props: { text: string; label: string; of?: string }) {
         props.of && `${copied() ? "Copied" : props.label} ${props.of}`
       }
       onClick={() =>
-        void navigator.clipboard.writeText(props.text).then(
+        void writeClipboardText(props.text).then(
           () => {
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
@@ -455,9 +456,9 @@ export function OtherHostsInBrowser() {
                     label: "Copy address",
                     icon: Copy01Icon,
                     select: () =>
-                      void navigator.clipboard
-                        .writeText(host.origin)
-                        .catch(() => toast.error("Could not copy")),
+                      void writeClipboardText(host.origin).catch(() =>
+                        toast.error("Could not copy"),
+                      ),
                   },
                   {
                     label: "Remove",

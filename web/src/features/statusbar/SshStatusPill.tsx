@@ -1,3 +1,4 @@
+import { writeClipboardText } from "@/core/textClipboard";
 import { Icon } from "@/ui/Icon";
 import { CloudIcon } from "@hugeicons/core-free-icons";
 import { createSignal, Show } from "solid-js";
@@ -15,7 +16,7 @@ export function SshStatusPill(props: { status?: SshStatus | null; onError?(e: un
   const copy = () => {
     const text = err();
     if (!text) return;
-    void navigator.clipboard?.writeText(text).catch((e) => props.onError?.(e));
+    void writeClipboardText(text).catch((e) => props.onError?.(e));
   };
   return (
     <Show when={props.status}>

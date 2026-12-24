@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { parentDir, pathBasename } from "../pathParent";
+import { parentDir, pathBasename, relativePathForCopy } from "../pathParent";
 
 it.each([
   ["C:/README.md", "C:/", true],
@@ -22,4 +22,16 @@ it("uses POSIX separators for a path starting with a double slash", () => {
   const path = "//repo/notes\\draft.md";
   expect(parentDir(path, false)).toBe("//repo");
   expect(pathBasename(path, false)).toBe("notes\\draft.md");
+});
+
+// The cases of terax-state's planner tests: both sides copy the same text.
+it.each([
+  ["/a/b", "/a/b", "."],
+  ["/a/b", "/a/b/c/d", "c/d"],
+  ["/a/b", "/a/bc/d", "/a/bc/d"],
+  ["/a/b", "/x/y", "/x/y"],
+  ["/", "/etc/hosts", "etc/hosts"],
+  ["C:/", "C:/data/file", "data/file"],
+])("copies under root %s the path %s as %s", (root, path, copied) => {
+  expect(relativePathForCopy(root, path)).toBe(copied);
 });

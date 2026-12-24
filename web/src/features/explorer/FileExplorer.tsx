@@ -9,7 +9,8 @@ import {
 import { hostRevealPath, revealLabel } from "@/core/desktopPaths";
 import { errorMessage } from "@/core/errorMessage";
 import { isRemoteWorkspace } from "@/core/remoteWorkspace";
-import { parentDir } from "@/core/pathParent";
+import { parentDir, relativePathForCopy } from "@/core/pathParent";
+import { writeClipboardText } from "@/core/textClipboard";
 import { IS_MAC, IS_WINDOWS, isPrimaryModifierPressed } from "@/core/platform";
 import { excludeNestedSources } from "@/features/explorer/lib/batchMove";
 import { isWithinRoot } from "@/features/explorer/lib/cwdFollow";
@@ -37,7 +38,6 @@ import {
   Refresh01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   createEffect,
@@ -943,7 +943,10 @@ function Explorer(props: ExplorerProps) {
   }
 
   function clipboard(text: string) {
-    perform(async () => writeText(text), "Could not copy path");
+    // Not through perform(), which is silent while the folder is not live.
+    void writeClipboardText(text).catch((error) =>
+      reportError(`Could not copy path: ${errorMessage(error)}`),
+    );
   }
 
   let uploadInput: HTMLInputElement | undefined;
@@ -1095,10 +1098,8 @@ function Explorer(props: ExplorerProps) {
       separator("Copy paths");
       item("Copy Path", () => clipboard(path));
       item("Copy Relative Path", () =>
-        perform(async (id) => {
-          const relative = await commands.explorerRelativePath(id, path);
-          if (explorer.isCurrent(id)) await writeText(relative);
-        }, "Could not copy relative path"),
+        // Known here: a browser may refuse a copy that first waits for the host.
+        clipboard(relativePathForCopy(root(), path)),
       );
 
       separator("Rename actions");

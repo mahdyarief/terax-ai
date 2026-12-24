@@ -1,4 +1,5 @@
 import { commands } from "@/core/commands";
+import { writeClipboardText } from "@/core/textClipboard";
 import { Popover } from "@/ui/Popover";
 import { Icon } from "@/ui/Icon";
 import { toast } from "@/ui/toast";
@@ -80,8 +81,7 @@ function InstallPill(props: {
   onCleanup(() => clearTimeout(timer));
 
   const copy = (command: string) => {
-    void navigator.clipboard
-      .writeText(command)
+    void writeClipboardText(command)
       .then(() => {
         setCopied(true);
         clearTimeout(timer);

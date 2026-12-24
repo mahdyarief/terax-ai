@@ -24,10 +24,10 @@ const ipc = vi.hoisted(() => ({
   explorerDelete: vi.fn(),
   explorerClipboardSet: vi.fn(),
   explorerPaste: vi.fn(),
-  explorerRelativePath: vi.fn(),
   fsSearch: vi.fn(),
 }));
 const native = vi.hoisted(() => ({
+  isTauri: true,
   listen: vi.fn(),
   detach: vi.fn(),
   reveal: vi.fn(),
@@ -55,7 +55,7 @@ vi.mock("@/core/state", async () => {
 });
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
-  isTauri: () => true,
+  isTauri: () => native.isTauri,
 }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: native.listen }),
@@ -141,7 +141,6 @@ beforeEach(() => {
   });
   native.reveal.mockResolvedValue(undefined);
   native.writeText.mockResolvedValue(undefined);
-  ipc.explorerRelativePath.mockResolvedValue("index.ts");
   places.clear();
   keepExplorerSpaces(new Set(["space", "other"]));
   setSession("session");
@@ -598,11 +597,54 @@ it("reveals WSL paths through the host and writes relative paths through the nat
   fireEvent.click(
     await screen.findByRole("menuitem", { name: "Copy Relative Path" }),
   );
-  expect(ipc.explorerRelativePath).toHaveBeenCalledWith("root-id", file);
   await waitFor(() =>
     expect(native.writeText).toHaveBeenCalledWith("index.ts"),
   );
 });
+it.each([
+  ["Copy Path", file],
+  ["Copy Relative Path", "index.ts"],
+])("copies inside the click over plain HTTP: %s", async (name, text) => {
+  native.isTauri = false;
+  const setData = vi.fn();
+  let allowed = true;
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: () => {
+      if (!allowed) return false;
+      const event = new Event("copy", { cancelable: true });
+      Object.assign(event, { clipboardData: { setData } });
+      document.dispatchEvent(event);
+      return true;
+    },
+  });
+  const failed = vi.spyOn(toast, "error");
+  try {
+    const view = mount();
+    const row = await view.findByRole("treeitem", { name: "index.ts" });
+    const choose = async () => {
+      fireEvent.contextMenu(row);
+      flush();
+      fireEvent.click(await screen.findByRole("menuitem", { name }));
+    };
+    await choose();
+    // No await before this line: a browser refuses a copy after the click.
+    expect(setData).toHaveBeenCalledExactlyOnceWith("text/plain", text);
+    expect(native.writeText).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    allowed = false;
+    await choose();
+    await waitFor(() =>
+      expect(failed).toHaveBeenCalledWith(
+        "Could not copy path: Clipboard is unavailable",
+      ),
+    );
+  } finally {
+    native.isTauri = true;
+    Reflect.deleteProperty(document, "execCommand");
+  }
+});
+
 it("requires a fresh Space press to confirm trash", async () => {
   const view = mount();
   const row = await view.findByRole("treeitem", { name: "index.ts" });

@@ -21,3 +21,10 @@ export function parentDir(
   if (i === 0 || i + 1 === driveRoot?.length) return path.slice(0, i + 1);
   return path.slice(0, i);
 }
+
+/** As `relative_path_for_copy` of terax-state: "." for the root, a path outside it unchanged. */
+export function relativePathForCopy(root: string, path: string): string {
+  if (path === root) return ".";
+  const prefix = root.endsWith("/") ? root : `${root}/`;
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}

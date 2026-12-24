@@ -11,7 +11,10 @@ const harness = vi.hoisted(() => ({
   listen: vi.fn(async () => () => {}),
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: harness.invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: harness.invoke,
+  isTauri: () => false,
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: harness.listen }));
 vi.mock("@/core/remoteWorkspace", () => ({
   isRemoteWorkspace: () => harness.remote,

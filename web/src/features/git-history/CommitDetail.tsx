@@ -3,6 +3,7 @@ import type {
   GitLogEntry,
   RemoteWebInfo,
 } from "@/core/commands";
+import { writeClipboardText } from "@/core/textClipboard";
 import { Button } from "@/ui/button";
 import { FileIcon } from "@/ui/FileIcon";
 import { Icon } from "@/ui/Icon";
@@ -56,7 +57,7 @@ export function CommitDetail(props: {
   async function copySha() {
     setActionError(undefined);
     try {
-      await navigator.clipboard.writeText(props.commit.sha);
+      await writeClipboardText(props.commit.sha);
       if (disposed) return;
       setCopied(true);
       window.clearTimeout(copyTimer);

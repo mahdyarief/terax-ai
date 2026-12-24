@@ -5,6 +5,7 @@ import { cn } from "@/core/utils";
 import type { HastNode } from "@/features/markdown/lib/assetPath";
 import type { CalloutKind } from "@/features/markdown/lib/callouts";
 import { buttonVariants } from "@/ui/button";
+import { toast } from "@/ui/toast";
 import {
   Alert02Icon,
   ArrowRight01Icon,
@@ -205,7 +206,9 @@ function codeBlock(code: HastNode, language: string, options: RenderOptions) {
   copy.addEventListener("click", () => {
     void writeClipboardText(text)
       .then(() => copied(codeIcon(CheckmarkCircle01Icon, 16)))
-      .catch(() => {});
+      .catch((error) =>
+        toast.error("Couldn't copy", { description: String(error) }),
+      );
   });
 
   if (prompt) {

@@ -3,7 +3,10 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const tauriInvoke = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriInvoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: tauriInvoke,
+  isTauri: () => false,
+}));
 
 import {
   RemoteAccessPill,
@@ -84,6 +87,21 @@ describe("RemoteAccessPill", () => {
       }),
     );
     expect(await view.findByText("Remote")).toBeTruthy();
+  });
+
+  it("says so when an address could not be copied", async () => {
+    // jsdom has neither navigator.clipboard nor the copy command.
+    const { bridge } = makeBridge({
+      running: true,
+      viewers: 0,
+      urls: ["http://box:1"],
+    });
+    const view = render(() => <RemoteAccessPill bridge={bridge} />);
+    fireEvent.click(await view.findByRole("button", { name: /^Remote access/ }));
+    fireEvent.click(await view.findByRole("button", { name: "Copy http://box:1" }));
+    expect((await view.findByRole("alert")).textContent).toContain(
+      "Couldn't copy",
+    );
   });
 
   it("toggling a grant calls remote_device_update", async () => {
