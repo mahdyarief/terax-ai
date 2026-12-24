@@ -113,3 +113,21 @@ it("compact keeps the breadcrumb, dev servers and environment, as the React bar 
   expect(view.getByRole("button", { name: "Workspace environment" })).toBeDefined();
   expect(await view.findByRole("button", { name: "Host resources" })).toBeDefined();
 });
+
+it("gives a narrow bar to the current folder and keeps the others in the menu", () => {
+  render(() => (
+    <StatusBar cwd="/srv/project" home="/home/dev" onCd={vi.fn()} privateActive={false} />
+  ));
+  const crumbs = screen.getByRole("navigation", { name: "breadcrumb" });
+  expect(
+    [...crumbs.querySelectorAll("li")]
+      .filter((item) => !item.classList.contains("max-md:hidden"))
+      .map((item) => item.textContent)
+      .filter(Boolean),
+  ).toEqual(["project"]);
+  fireEvent.click(screen.getByRole("button", { name: "Show hidden folders" }));
+  flush();
+  expect(
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["/", "srv"]);
+});

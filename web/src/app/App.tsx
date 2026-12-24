@@ -956,6 +956,11 @@ export function App(props: {
   const root = createMemo(
     () => cwd() ?? lastTerminal() ?? meta()?.root ?? home(),
   );
+  const statusFolder = createMemo(() => {
+    const tab = active();
+    const repoRoot = tab && "repoRoot" in tab ? tab.repoRoot : null;
+    return cwd() ?? (repoRoot || lastTerminal());
+  });
   // Git, search and authorization stay on the Space's folder; only the file
   // tree follows the terminal, and never outside that folder. /app/ may read
   // nothing without a Space folder, so it has no tree then.
@@ -3093,7 +3098,7 @@ export function App(props: {
         <StatusBar
           compact={drawerMode()}
           spaceName={meta()?.name}
-          cwd={cwd()}
+          cwd={statusFolder()}
           explorerFolder={viewRoot()}
           filePath={filePath(active())}
           diagnostics={paneRuntime.editor()?.diagnostics?.()}
