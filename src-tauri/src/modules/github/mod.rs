@@ -5,12 +5,12 @@
 pub mod commands;
 mod diff;
 mod gh;
+#[cfg(test)]
+mod github_tests;
 mod item;
 mod list;
 mod merge;
 mod repository;
-#[cfg(test)]
-mod tests;
 pub mod types;
 
 use std::collections::{HashMap, HashSet};
