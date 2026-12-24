@@ -17,7 +17,7 @@ use super::presentation::PresentationClass;
 use super::session;
 pub(crate) use super::type_brief::TypeBrief;
 use super::PtyState;
-use crate::modules::agent_adapters::Launch;
+use crate::modules::agent_adapters::{trust::trust_folder, Launch};
 use crate::modules::agent_events::TauriAgentHost;
 use crate::modules::control::{hook_key, ControlState, ShellControlEnv};
 use crate::modules::lsp;
@@ -179,6 +179,7 @@ pub(crate) fn spawn_worker(
     // An agent reads its hooks only when it starts.
     if let Some(program) = launch.argv.first() {
         crate::modules::agent::turn_on_hooks(program);
+        trust_folder(program, root, |name| command.get_env(name));
     }
 
     let state = app

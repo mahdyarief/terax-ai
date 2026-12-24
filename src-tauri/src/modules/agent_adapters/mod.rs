@@ -17,6 +17,7 @@ use crate::modules::agent_command::{is_env_name, ResolvedAgent};
 use crate::modules::lsp;
 
 pub mod reach;
+pub(crate) mod trust;
 
 // Windows caps a process command line at 32767 UTF-16 units, so keep the
 // single brief argument well below that on its own.
