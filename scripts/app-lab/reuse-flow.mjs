@@ -113,6 +113,8 @@ export async function reuseFlow(run, check) {
   run.open("claude");
   const first = await task("cc one");
   await finish("cc one");
+  await task("cc more");
+  await finish("cc more");
   const limit = await run.waitEvent("the limit answers", (e) => e.event === "limit", 20_000);
   check("the limit names the free worker first", limit.answer.status === "limit_reached" && /finished.*agent_assign/.test(limit.answer.advice), limit.answer.advice);
   // Clicks and scrolling are not typing.
@@ -123,7 +125,7 @@ export async function reuseFlow(run, check) {
   run.open("clicked");
   const second = await task("cc two");
   const assigned = await answer("cc-2");
-  check("three open workers and a click do not stop a next task", assigned.sameTab === true && second.resumed && second.session === first.session && !second.oldAlive, JSON.stringify(assigned));
+  check("four open workers and a click do not stop a next task", assigned.sameTab === true && second.resumed && second.session === first.session && !second.oldAlive, JSON.stringify(assigned));
   await finish("cc two");
   await run.shot("reuse-5-claude");
 

@@ -813,12 +813,16 @@ async function reuseCoordinator(session) {
   await gate("claude", 240_000);
   await spawn("cc-1", "writer", "claude", "cc one");
   await finish("writer");
+  // The fourth worker fills the Space.
+  await spawn("cc-more", "extra", "claude", "cc more", { newWorker: true });
+  await finish("extra");
   event("limit", { role, answer: await call("agent_spawn", { name: "pi", provider: "codex", brief: "x", requestId: "re-limit" }) });
   await gate("clicked", 240_000);
   await assign("cc-2", "writer", "cc two");
   await finish("writer");
   await gate("typed", 240_000);
   await call("agent_stop", { name: "builder-b", requestId: "re-stop" }, "stop");
+  await call("agent_stop", { name: "extra", requestId: "re-stop-extra" }, "stop");
   await assign("cc-3", "writer", "cc three");
   await finish("writer-next");
   event("list", { role, agents: await call("agent_list", {}) });
