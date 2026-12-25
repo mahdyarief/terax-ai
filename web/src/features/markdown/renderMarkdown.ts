@@ -293,14 +293,30 @@ function configureLink(
 ) {
   anchor.setAttribute("href", link.href);
   anchor.rel = "noreferrer";
-  anchor.target = "_blank";
-  anchor.addEventListener("auxclick", (event) => event.preventDefault());
-  anchor.addEventListener("click", (event) => {
+  const activate = (event: MouseEvent) => {
     if (event.defaultPrevented) return;
     event.preventDefault();
-    if (link.kind === "external") void openExternalUrl(link.href);
-    else options.openFile?.(link.path, true, link.fragment);
-  });
+    if (options.signal.aborted) return;
+    // Middle-click may open external links, but must never navigate the webview.
+    if (event.type === "auxclick") {
+      if (event.button !== 1 || link.kind !== "external") return;
+    } else if (event.button !== 0) return;
+    event.stopPropagation();
+    if (link.kind === "local") {
+      options.openFile?.(link.path, true, link.fragment);
+      return;
+    }
+    void openExternalUrl(link.href, (opened) => {
+      if (!opened && !options.signal.aborted) {
+        toast.error("Could not open link", {
+          id: "markdown-open-link",
+          description: "Copy the link address or check your default app.",
+        });
+      }
+    });
+  };
+  anchor.addEventListener("click", activate);
+  anchor.addEventListener("auxclick", activate);
 }
 
 export function renderMarkdown(tree: HastNode, options: RenderOptions) {
