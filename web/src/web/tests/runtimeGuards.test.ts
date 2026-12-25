@@ -220,3 +220,32 @@ describe("internals 403 classification (command policy vs access loss)", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("external links in /app", () => {
+  const invoke = () =>
+    createTauriInternals({
+      getSession: () => {
+        throw new Error("no session is needed");
+      },
+      waitForSession: () => new Promise(() => {}),
+      fetchFn: vi.fn(),
+    }).tauriInternals.invoke("plugin:opener|open_url", {
+      url: "https://example.com/guide",
+    });
+  it("opens a tab without an opener and reports a blocked one", async () => {
+    const tab = { opener: window, location: { replace: vi.fn() } };
+    const open = vi.spyOn(window, "open").mockReturnValueOnce(tab as never);
+    try {
+      await expect(invoke()).resolves.toBeNull();
+      expect(open).toHaveBeenCalledExactlyOnceWith("", "_blank");
+      expect(tab.opener).toBeNull();
+      expect(tab.location.replace).toHaveBeenCalledExactlyOnceWith(
+        "https://example.com/guide",
+      );
+      open.mockReturnValueOnce(null);
+      await expect(invoke()).rejects.toThrow("blocked");
+    } finally {
+      open.mockRestore();
+    }
+  });
+});

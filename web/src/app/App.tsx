@@ -1936,6 +1936,7 @@ export function App(props: {
       scopedTabs={scopedTabs}
       context={remoteContext}
       grant={remoteGrant}
+      env={environment}
       allowInput={remoteTabs?.allowInput}
       typingBar={remoteGrant.input && narrow()}
       warmRank={warmRank(pane.tab.id)}

@@ -42,6 +42,13 @@ import {
 } from "@/features/terminal/ghostty/webgl/WebGlCellRenderer";
 import { commands, type TerminalColors } from "@/core/commands";
 import { writeClipboardText } from "@/core/textClipboard";
+import { isPrimaryModifierPressed } from "@/core/platform";
+import type { WorkspaceEnv } from "@/core/commands";
+import {
+  type DeferredTerminalLinks,
+  deferTerminalLinks,
+} from "@/features/terminal/ghostty/core/terminalLinksLoader";
+import type { TerminalLinkHit } from "@/features/terminal/ghostty/core/terminalLinks";
 import { TerminalSelectionController } from "@/features/terminal/ghostty/selection/TerminalSelectionController";
 import { toast } from "@/ui/toast";
 import type { RemoteTab } from "@/web/tabs";
@@ -212,6 +219,8 @@ export function RemoteTerminal(props: {
   cursorBlink?: boolean;
   /** The desktop's setting: Ctrl+C copies a selection. Defaults true. */
   smartCopyPaste?: boolean;
+  /** Ctrl/Cmd+click on a link or a path, as in the desktop window. */
+  onOpenLink?: (hit: TerminalLinkHit) => void;
 }) {
   const [background, setBackground] = createSignal<string | undefined>();
   const [mods, setMods] = createSignal<StickyMods>(NO_MODS);
@@ -265,6 +274,7 @@ export function RemoteTerminal(props: {
   );
   const [hostEl, setHostEl] = createSignal<HTMLDivElement | null>(null);
   let modelRef: AdaptedGhosttyTerminalModel | null = null;
+  let gridBox: HTMLDivElement | undefined;
   let selectionRef: TerminalSelectionController | null = null;
   const [restarts, setRestarts] = createSignal(0);
   let syncStream: (() => void) | null = null;
@@ -502,6 +512,9 @@ export function RemoteTerminal(props: {
     let renderer: WebGlCellRenderer | null = null;
     let model: AdaptedGhosttyTerminalModel | null = null;
     let selectionController: TerminalSelectionController | null = null;
+    let links: DeferredTerminalLinks | null = null;
+    let linkPress = false;
+    let unbindLinkPress: (() => void) | null = null;
     let m: TerminalFontMetrics | null = null;
     let theme = fallbackTheme();
     if (props.app) setBackground(`rgb(${theme.background.join(" ")})`);
@@ -581,6 +594,9 @@ export function RemoteTerminal(props: {
       unsubDamage?.();
       unsubDamage = null;
       setBlockSurface(null);
+      links?.dispose();
+      links = null;
+      unbindLinkPress?.();
       const previousSelection = selectionController;
       selectionController = null;
       if (selectionRef === previousSelection) selectionRef = null;
@@ -620,6 +636,7 @@ export function RemoteTerminal(props: {
     const paint = () => {
       frame = 0;
       if (!renderer || !model || disposed) return;
+      links?.invalidate();
       if (replacing && snapshotFeed) return;
       // The last picture stays until the shell has this size.
       if (feedRef?.waiting && drawn) return;
@@ -709,7 +726,9 @@ export function RemoteTerminal(props: {
             width: cellWidth * fitScale(),
             height: cellHeight * fitScale(),
           }),
-          shouldIgnoreTarget: () => false,
+          // The selection listens on the input, above the box the links listen
+          // on: a press it takes never reaches them.
+          shouldIgnoreTarget: () => linkPress,
           selectWhileMouseTracking: true,
           touchSelection: true,
           onSelectionPress: activate,
@@ -719,6 +738,35 @@ export function RemoteTerminal(props: {
           },
         });
         selectionRef = selectionController;
+        const shown = model;
+        if (props.onOpenLink && gridBox) {
+          // The unscaled box: its corner is the grid's, and a cell there has
+          // the size the pointer sees.
+          const box = gridBox;
+          // Before the input hears the press: is it a click on a shown link?
+          const onPress = (event: PointerEvent) => {
+            linkPress =
+              isPrimaryModifierPressed(event) && box.style.cursor === "pointer";
+          };
+          box.addEventListener("pointerdown", onPress, true);
+          unbindLinkPress = () =>
+            box.removeEventListener("pointerdown", onPress, true);
+          links = deferTerminalLinks({
+            target: gridBox,
+            keyTarget: window,
+            isModifier: isPrimaryModifierPressed,
+            model: shown,
+            // This pane has no scrollbar of its own.
+            scrollbar: document.createElement("div"),
+            geometry: () => ({
+              cellWidth: cellWidth * fitScale(),
+              cellHeight: cellHeight * fitScale(),
+              shiftY: 0,
+              color: `rgb(${theme.foreground.join(" ")})`,
+            }),
+            onActivate: (hit) => props.onOpenLink?.(hit),
+          });
+        }
         // Showing a hidden pane registers it.
         if (props.leafId != null && !hidden)
           setRemotePtyModel(props.leafId, model);
@@ -1227,6 +1275,10 @@ export function RemoteTerminal(props: {
           }}
         >
           <div
+            ref={(el) => {
+              gridBox = el;
+            }}
+            class="relative"
             style={
               {
                 width: natural().width
@@ -1437,6 +1489,8 @@ export function RemoteTerminalView(props: {
   workerEnd?: WorkerEnd;
   onOpenTask?: (runId: string) => void;
   onClose?: () => void;
+  /** Where the shown Space's files are; without it links are not opened. */
+  env?: () => WorkspaceEnv | undefined;
 }) {
   // The PTY this pane last showed; it stays open while the pane is hidden.
   const [kept, setKept] = createSignal<number | null>(null);
@@ -1469,6 +1523,21 @@ export function RemoteTerminalView(props: {
     // The screen of a terminal that ended stays while it is shown.
     return live ?? (gone(tab) ? (last ?? null) : null);
   });
+  const openLink = (hit: TerminalLinkHit) => {
+    const spaceId = props.spaceId();
+    const env = props.env?.();
+    const shown = ptyId();
+    if (!spaceId || !env || !props.visible) return;
+    const isCurrent = () =>
+      props.visible && props.spaceId() === spaceId && ptyId() === shown;
+    // shortcut: the tab's folder, not the folder of this pane of a split; take
+    // the pane's when the host sends one per pane.
+    const cwd = liveTab()?.cwd ?? null;
+    void import("@/features/terminal/openTerminalLink").then(
+      ({ openTerminalLink }) =>
+        openTerminalLink(hit, { cwd, focus: () => {}, isCurrent }, spaceId, env),
+    );
+  };
   const [exited, setExited] = createSignal<number | null>(null);
   const over = () =>
     gone(liveTab()) || (ptyId() !== null && exited() === ptyId());
@@ -1643,6 +1712,7 @@ export function RemoteTerminalView(props: {
                     cursorStyle={props.cursorStyle}
                     cursorBlink={props.cursorBlink}
                     smartCopyPaste={props.smartCopyPaste}
+                    onOpenLink={openLink}
                   />
                 </Loading>
               </div>

@@ -220,12 +220,14 @@ export function wrapMarkdownTable(
           const clipboard = navigator.clipboard as Clipboard | undefined;
           if (clipboard?.write && typeof ClipboardItem !== "undefined") {
             const html = `<table>${exported.innerHTML}</table>`;
-            await clipboard.write([
-              new ClipboardItem({
-                "text/plain": new Blob([serialized], { type: "text/plain" }),
-                "text/html": new Blob([html], { type: "text/html" }),
-              }),
-            ]);
+            const item = new ClipboardItem({
+              "text/plain": new Blob([serialized], { type: "text/plain" }),
+              "text/html": new Blob([html], { type: "text/html" }),
+            });
+            // The rich copy waits its turn among the copies of this window.
+            await writeClipboardText(serialized, {
+              write: () => clipboard.write([item]),
+            });
           } else {
             await writeClipboardText(serialized);
           }

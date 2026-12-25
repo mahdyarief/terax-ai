@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { type Accessor, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { writeClipboardText } from "@/core/textClipboard";
 import { MarkdownPreviewPane } from "../MarkdownPreviewPane";
 import type { MarkdownStatus } from "../markdownDocument";
 
@@ -10,6 +11,8 @@ const mock = vi.hoisted(() => ({
   error: vi.fn(),
   retry: vi.fn(),
   openUrl: vi.fn().mockResolvedValue(undefined),
+  notify: vi.fn(),
+  writeText: vi.fn(),
 }));
 vi.mock("../markdownDocument", () => ({ createMarkdownDocument: mock.status }));
 vi.mock("@/core/assetGrant", () => ({
@@ -20,6 +23,12 @@ vi.mock("@/core/assetGrant", () => ({
   }),
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mock.openUrl }));
+vi.mock("@/ui/toast", () => ({
+  toast: { error: mock.notify, success: vi.fn() },
+}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: mock.writeText,
+}));
 
 function showDocument(content: string) {
   const [status, setStatus] = createSignal<MarkdownStatus>({
@@ -42,6 +51,92 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+
+it("routes external links through the native opener exactly once without webview navigation", () => {
+  showDocument("[**site**](https://example.com/guide) and [local](./notes.md)");
+  const openFile = vi.fn();
+  const view = render(() => (
+    <MarkdownPreviewPane
+      path="/w/readme.md"
+      workspaceRoot="/w"
+      visible
+      onOpenFile={openFile}
+      onSetView={vi.fn()}
+    />
+  ));
+  const site = view.getByRole("link", { name: "site" });
+  const local = view.getByRole("link", { name: "local" });
+  expect(site.hasAttribute("target")).toBe(false);
+  expect(local.hasAttribute("target")).toBe(false);
+  const bubble = vi.fn();
+  view.container.addEventListener("click", bubble);
+  view.container.addEventListener("auxclick", bubble);
+  const click = (element: Element, button: number) => {
+    const event = new MouseEvent(button ? "auxclick" : "click", {
+      button,
+      bubbles: true,
+      cancelable: true,
+    });
+    element.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  };
+  click(view.getByText("site"), 0);
+  click(site, 1);
+  click(local, 0);
+  expect(bubble).not.toHaveBeenCalled();
+  click(local, 1);
+  click(site, 2);
+  fireEvent.click(site, { button: 1 });
+  fireEvent.click(site, { button: 2 });
+  site.addEventListener("click", (event) => event.preventDefault(), true);
+  click(site, 0);
+  expect(mock.openUrl.mock.calls).toEqual([
+    ["https://example.com/guide"],
+    ["https://example.com/guide"],
+  ]);
+  expect(openFile.mock.calls).toEqual([["/w/notes.md", true, undefined]]);
+});
+
+it.each(["current", "closed"] as const)(
+  "reports an unavailable link handler only for the current preview (%s)",
+  async (state) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      showDocument("Open https://example.com/guide.");
+      const view = render(() => (
+        <MarkdownPreviewPane
+          path="/w/readme.md"
+          workspaceRoot="/w"
+          visible
+          onSetView={vi.fn()}
+        />
+      ));
+      const link = view.getByRole("link", {
+        name: "https://example.com/guide",
+      });
+      mock.openUrl.mockRejectedValueOnce(new Error("No default browser"));
+      fireEvent.click(link);
+      if (state === "closed") view.unmount();
+      await waitFor(() => expect(log).toHaveBeenCalledOnce());
+      if (state === "closed") {
+        expect(mock.notify).not.toHaveBeenCalled();
+        fireEvent.click(link);
+        expect(mock.openUrl).toHaveBeenCalledTimes(1);
+      } else {
+        expect(mock.notify).toHaveBeenCalledExactlyOnceWith(
+          "Could not open link",
+          expect.objectContaining({
+            description: expect.stringMatching(/default app/i),
+          }),
+        );
+        fireEvent.click(link);
+        expect(mock.openUrl).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      log.mockRestore();
+    }
+  },
+);
 
 it("renders GFM, sanitized HTML and lazily highlighted fences", async () => {
   showDocument(
@@ -251,6 +346,32 @@ function stubResizeObserver(width: number) {
   }
   vi.stubGlobal("ResizeObserver", RO);
 }
+
+it("copies a table as rich text only after an older copy of the window", async () => {
+  showDocument("| Name |\n| ---- |\n| Cable |");
+  vi.stubGlobal("isTauri", true);
+  const write = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { write } });
+  vi.stubGlobal("ClipboardItem", class {});
+  let release!: () => void;
+  mock.writeText.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const older = writeClipboardText("older");
+  const view = render(() => (
+    <MarkdownPreviewPane path="/w/readme.md" visible onSetView={vi.fn()} />
+  ));
+  fireEvent.click(view.getByTitle("Copy table"));
+  fireEvent.click(view.getByRole("button", { name: "Copy table as CSV" }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(write).not.toHaveBeenCalled();
+  release();
+  await older;
+  await waitFor(() => expect(write).toHaveBeenCalledOnce());
+});
 
 it("BA2-1: pt-11 on aside when reserveCorner", () => {
   showDocument("# H\n\nbody");
