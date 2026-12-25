@@ -176,7 +176,12 @@ pub async fn lsp_probe(app: tauri::AppHandle, command: String, refresh: bool) ->
         .clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut value = probe.lock().unwrap();
-        if refresh || value.is_none() {
+        if refresh {
+            // The user asked again: also what was installed since Terax opened.
+            *value = Some(
+                env::resolve_new_binary(&command).map(|path| path.to_string_lossy().into_owned()),
+            );
+        } else if value.is_none() {
             *value = Some(resolve_binary_path(&command));
         }
         value.clone().flatten()

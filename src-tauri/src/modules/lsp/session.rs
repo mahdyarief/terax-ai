@@ -129,6 +129,8 @@ pub fn spawn(
     cmd.args(args)
         .current_dir(root)
         .envs(super::env::server_env_overlay())
+        // The PATH the binary was found on, so the server finds its own tools.
+        .envs(super::env::login_path().map(|path| ("PATH", path)))
         .envs(extra_env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
