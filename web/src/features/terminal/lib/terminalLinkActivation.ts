@@ -49,7 +49,7 @@ export async function activateTerminalLink(
   if (!context.isCurrent()) return;
   const plan = planLinkActivation(hit);
   try {
-    await runPlan(plan, context, deps);
+    await runPlan(plan, context, deps, hit.alternatives);
   } catch (error) {
     console.error("[terax] terminal link failed:", error);
     context.focus();
@@ -60,6 +60,7 @@ async function runPlan(
   plan: LinkPlan,
   context: LinkActivationContext,
   deps: LinkActivationDeps,
+  alternatives: TerminalLinkHit["alternatives"],
 ): Promise<void> {
   switch (plan.type) {
     case "open-url":
@@ -101,20 +102,28 @@ async function runPlan(
     }
     case "path": {
       const home = plan.path.startsWith("~") ? await deps.home() : null;
-      const candidates = pathCandidates(plan.path)
-        .map((candidate) =>
-          resolveLinkPath(candidate, { cwd: context.cwd, home }),
+      // The longest reading of a spaced or wrapped path first, then shorter ones.
+      const seen = new Set<string>();
+      for (const target of [plan, ...(alternatives ?? [])]) {
+        if (!context.isCurrent() || seen.size >= 24) break;
+        const candidates = pathCandidates(target.path)
+          .map((candidate) =>
+            resolveLinkPath(candidate, { cwd: context.cwd, home }),
+          )
+          .filter((path): path is string => path !== null && !seen.has(path));
+        for (const path of candidates) seen.add(path);
+        if (
+          await openLocalPath(
+            candidates,
+            target.line,
+            target.column,
+            deps,
+            context.isCurrent,
+          )
         )
-        .filter((candidate): candidate is string => candidate !== null);
-      if (candidates.length === 0) return;
-      const opened = await openLocalPath(
-        candidates,
-        plan.line,
-        plan.column,
-        deps,
-        context.isCurrent,
-      );
-      if (!opened && context.isCurrent())
+          return;
+      }
+      if (seen.size > 0 && context.isCurrent())
         deps.inform("File not found", truncate(plan.path));
       return;
     }
