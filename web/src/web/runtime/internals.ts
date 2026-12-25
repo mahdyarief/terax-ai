@@ -268,7 +268,13 @@ export function createTauriInternals(options: {
           ? (args as { url?: unknown }).url
           : undefined;
       if (typeof url === "string" && typeof window !== "undefined") {
-        window.open(url, "_blank", "noopener,noreferrer");
+        // "noopener" would hide a blocked tab: window.open then returns null
+        // either way. The opener is cut before the address loads, and the
+        // server's Referrer-Policy already sends no referrer.
+        const tab = window.open("", "_blank");
+        if (!tab) throw new Error("The browser blocked the new tab");
+        tab.opener = null;
+        tab.location.replace(url);
       }
       return null;
     }
