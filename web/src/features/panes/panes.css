@@ -23,6 +23,10 @@
   --card-bar: 29px;
   margin: -3px;
 }
+/* That overhang holds nothing: unclipped, it let the panel around the cards scroll by 3px. */
+:has(> [data-cards=""]) {
+  overflow: clip;
+}
 /* A phone shows one card, and the pane around it has the frame. */
 [data-cards="phone"] {
   margin: 0;

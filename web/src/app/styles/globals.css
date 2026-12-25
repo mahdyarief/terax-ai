@@ -314,6 +314,11 @@ html[data-chrome="borderless"] #settings-root {
 html[data-chrome="borderless"] #root {
   background: var(--frame);
 }
+/* The app is as high as the window (h-dvh); inside the 1px border that was 2px too many,
+ * so #root could be scrolled by them (focus does that, a wheel does not). */
+html[data-chrome="borderless"] #root > .h-dvh {
+  height: 100%;
+}
 
 /* Modal backdrops are portaled to body, outside the rounded app root. */
 html[data-chrome="borderless"] :is([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"]) {
