@@ -249,4 +249,3 @@ describe("external links in /app", () => {
     }
   });
 });
-
